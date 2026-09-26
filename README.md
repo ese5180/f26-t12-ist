@@ -1,17 +1,16 @@
 # ESE5180: IoT Venture
 
-**Team Number:**
+**Team Number: 12**
 
-**Team Name:**
+**Team Name: #XII**
 
-| Team Member Name | Email Address       |
-|------------------|---------------------|
-| [Name 1]         | [Email 1]           |
-| [Name 2]         | [Email 2]           |
-| [Name 3]         | [Email 3]           |
-| [Name 4]         | [Email 4]           |
+| Team Member Name | Email Address                 |
+|------------------|-------------------------------|
+| Ben Sirota       | sirotab@engineering.upenn.edu |
+| Alexander Yu     | ayu2126@engineering.upenn.edu |
+| Bowen Wang       | wangbw@engineering.upenn.edu  |
 
-**GitHub Repository URL:**
+**GitHub Repository URL: https://github.com/ese5180/Team_XII**
 
 ## Concept Development
 
