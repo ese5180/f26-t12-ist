@@ -39,6 +39,30 @@ We have communicated with:
 
 ### Security Requirements Specification
 
+| ID | Requirement |
+|---|---|
+| SEC-01 | User data shall not be easily tracked from transactions. |
+| SEC-02 | User identifiable data collect shall not be tampered with or intercepted. |
+| SEC-03 | Messages from tampered systems shall be ignored. |
+| SEC-04 | All key information shall be stored in a secure hardware region. |
+
 ### Hardware Requirements Specification
 
+| ID | Requirement |
+|---|---|
+| HRS-01 | Any wireless link should operate in an environment heavily congested by cell phones (Avoid WiFi, Bluetooth, and cellular bands). |
+| HRS-02 | Any wireless link should not transmit on any frequencies commonly used by wireless microphones, such as 470-608 MHz, 614-616 MHz, and 653-657 MHz. |
+| HRS-03 | The tracking hardware shall support simultaneous operation of at least four uniquely identified mobile tags throughout the defined 15 m by 15 m test area. |
+| HRS-04 | The installed tracking system shall achieve horizontal position error of at most 1 ft for at least 95% of samples. |
+| HRS-05 | Each mobile tag shall operate for at least four hours on one battery set or charge. |
+| HRS-06 | The system shall work in a dark/blackout environment. |
+| HRS-07 | Any external on-the-fly control should follow the DMX512 specification. |
+
 ### Software Requirements Specification
+
+| ID | Requirement |
+|---|---|
+| SRS-01 | The local application shall publish at least 10 distinct position updates per second per tag, including device ID, measurement timestamp, and stage coordinates. |
+| SRS-02 | The operator interface shall display each tag's assigned label and current position on a calibrated stage map. |
+| SRS-03 | The application shall mark a tag's position as stale within 100 ms after its measurement age exceeds 500 ms and exclude stale positions from any automated-control output. |
+| SRS-04 | The system shall report each embedded device's ID, firmware version, and uptime to the selected device-management platform at least once every 60 seconds while internet access is available, without requiring internet access for local tracking. |
