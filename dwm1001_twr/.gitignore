@@ -1,0 +1,29 @@
+# Zephyr / nRF Connect SDK build directories (both ranging roles)
+/build/
+/build_*/
+/build-*/
+
+# CMake and Ninja output from in-source builds
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
+/build.ninja
+/.ninja_deps
+/.ninja_log
+/compile_commands.json
+
+# Local editor state
+/.vscode/
+/.idea/
+*.swp
+*.swo
+*~
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Operating system metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
