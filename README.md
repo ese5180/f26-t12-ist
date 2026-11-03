@@ -70,3 +70,35 @@ We have communicated with:
 | SRS-02 | The operator interface shall display each tag's assigned label and current position on a calibrated stage map.                                                                                                                                      |
 | SRS-03 | The application shall mark a tag's position as stale within 100 ms after its measurement age exceeds 500 ms and exclude stale positions from any automated-control output.                                                                          |
 | SRS-04 | The system shall report each embedded device's ID, firmware version, and uptime to the selected device-management platform at least once every 60 seconds while internet access is available, without requiring internet access for local tracking. |
+
+(3.5.1) Draw and describe your bootloading process. Answer the following questions:
+
+![1793681289071](image/README/1793681289071.png)
+● How large is your bootloader?
+
+48 KB
+● How large is your existing application code?
+
+The application has a 200 KB. Our signed firmware image is 192 KB
+● Does the bootloader or application code handle the firmware image download?
+
+The application handles the firmware download. The downloaded image is written to Slot 1. After a reset, MCUboot verifies the image and performs the firmware update.
+● What wireless communication is used to download the images to your device?
+
+We use Bluetooth to download firmware images, because the DWM1001 supportsBluetooth, and it allows firmware updates directly from a smartphone using nRF Connect Device Manager without additional network.
+○ If you have multiple wireless communications at your disposal, why did you choose this
+method?
+● Where are the downloaded firmware images stored?
+
+The downloaded firmware images are stored in Slot 1
+● What features have you enabled to handle firmware update failures?
+○ Failures can include, but are not limited to, invalid signatures, faulty code with a valid
+signature, and corrupted firmware downloads.
+
+MCUboot verifies the signature of firmware image before booting it.
+
+The Test and Confirm mechanism allows the device to temporarily boot the new firmware
+
+(3.4.1) Commit the updated code to your GitHub repository and provide the URL
+
+[https://github.com/ese5180/f26-t12-invisible-spike-tape.git](https://github.com/ese5180/f26-t12-invisible-spike-tape.git)
