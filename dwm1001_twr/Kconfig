@@ -1,0 +1,22 @@
+mainmenu "DWM1001 DS-TWR"
+
+choice TWR_ROLE
+	prompt "Ranging role"
+	default TWR_ROLE_INITIATOR
+
+config TWR_ROLE_INITIATOR
+	bool "Initiator (sends poll and final)"
+
+config TWR_ROLE_RESPONDER
+	bool "Responder (computes and reports the distance)"
+
+endchoice
+
+# Distinct advertised names so Device Manager can tell the two boards apart.
+if BT
+config BT_DEVICE_NAME
+	default "twr-init" if TWR_ROLE_INITIATOR
+	default "twr-resp"
+endif
+
+source "Kconfig.zephyr"

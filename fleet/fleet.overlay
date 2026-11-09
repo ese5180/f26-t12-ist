@@ -1,4 +1,6 @@
-/* Reuse the board's former 24 KB LittleFS partition for persistent coredumps. */
+/* Reuse the board's former 24 KB storage partition (0x7a000) for persistent
+ * Memfault coredumps. Works for both the DWM1001-DEV and the nRF52 DK.
+ */
 memfault_coredump_partition: &storage_partition {
 	label = "memfault_coredump_partition";
 };

@@ -11,11 +11,39 @@ Extract this folder separately from your working `dwm1001_test` project.
 Use the same nRF Connect SDK terminal that successfully built the SPI probe.
 Change into this folder (the one containing CMakeLists.txt).
 
-Build both roles in separate directories:
+Both roles include the shared [`../fleet`](../fleet) layer (MCUboot, BLE OTA,
+Memfault), exactly like `overAir`. Build both roles in separate directories:
 
 ```powershell
-west build -p always -b decawave_dwm1001_dev -d build_init . -- -DTWR_ROLE=initiator
-west build -p always -b decawave_dwm1001_dev -d build_resp . -- -DTWR_ROLE=responder
+west build -p always -b decawave_dwm1001_dev --sysbuild -d build_init .
+west build -p always -b decawave_dwm1001_dev --sysbuild -d build_resp . -- -DCONFIG_TWR_ROLE_RESPONDER=y
+```
+
+The role is a Kconfig choice (`CONFIG_TWR_ROLE_INITIATOR` is the default), so it reaches
+the app under sysbuild. The old `-DTWR_ROLE=` CMake variable is gone; under sysbuild
+it never reached the app.
+
+| | Initiator | Responder |
+|---|---|---|
+| BLE name (Device Manager) | `twr-init` | `twr-resp` |
+| Memfault software type | `invisible-spike-tape-initiator` | `invisible-spike-tape-responder` |
+| Metrics | `tracking_active`, `uwb_range_failures` | also `uwb_range_samples`, `last_uwb_range_mm` |
+
+Separate software types give each role its own Memfault release track, so a fleet
+OTA never sends a responder image to an initiator. The version comes from
+[`VERSION`](VERSION). It starts at 2.0.0 so it is clearly newer than the overAir
+1.x demo images.
+
+After the first cable flash, update with `build_*/dwm1001_twr/zephyr/zephyr.signed.bin`
+through nRF Connect Device Manager, as in the overAir README. To move a board that runs
+overAir to ranging, upload that file to the `overAir` device. It works because both
+use the same MCUboot, layout and key.
+
+Quick cable-only iteration without fleet (this **overwrites MCUboot**; flash a sysbuild
+build again before using OTA):
+
+```powershell
+west build -p always --no-sysbuild -b decawave_dwm1001_dev -d build_dev . -- -DFLEET=OFF -DCONFIG_TWR_ROLE_RESPONDER=y
 ```
 
 Connect ONLY board A, then:
@@ -63,7 +91,11 @@ exchanges while the responder is absent. An idle responder stays quiet.
   handles rollover; all exchange intervals must remain below about 67 ms.
 - Each exchange uses one sequence number, echoed by the responder and checked
   in the final frame. Exact frame lengths and expected headers are checked.
-- Single radio-owning thread, polling, no IRQ callback, no BLE/network stack.
+- Single radio-owning thread, polling, no IRQ callback. BLE (OTA/diagnostics) runs
+  in its own threads and never touches the DW1000. Polls sleep 100 us instead of
+  spinning so lower-priority threads (shell, Memfault upload) still get CPU time.
+- Ranging stalls during an OTA upload: nRF52 flash erases halt the CPU. Expect
+  failed exchanges (`uwb_range_failures`) while an image is being written.
 - SPI2 uses the board's existing pinctrl and GPIO definitions. Startup at
   2 MHz; after LDE microcode initialization, 8 MHz. Reset is released to input,
   never actively driven high. RX reset and bounded waits recover failed rounds.

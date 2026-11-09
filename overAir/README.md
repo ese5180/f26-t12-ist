@@ -31,7 +31,6 @@ Only the Bluetooth transport is kept, and two things are added to make updates e
 | | DWM1001-DEV (DWM1001C) | nRF52 DK |
 |---|---|---|
 | Zephyr board name | `decawave_dwm1001_dev` | `nrf52dk/nrf52832` |
-| Board config in this project | `boards/decawave_dwm1001_dev.conf` | `boards/nrf52dk_nrf52832.conf` |
 | Application slot size | 200 KB | 220 KB |
 | Default `west flash` runner | `jlink` (on-board J-Link OB) | `nrfutil` |
 | Serial console | J-Link virtual COM port, 115200 8N1 | J-Link virtual COM port, 115200 8N1 |
@@ -83,23 +82,19 @@ Decawave's PANS firmware, and flashing this project **replaces PANS**.
    old firmware. This protects you from a bad update.
 
 The DWM1001C's UWB radio (DW1000) and accelerometer are not used directly by this
-demo. `fleet_record_uwb_range_mm()` is the integration point for the ranging firmware.
+demo. The ranging firmware in [`../dwm1001_twr`](../dwm1001_twr) uses the same
+[`../fleet`](../fleet) layer and reports real UWB ranges.
 
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `CMakeLists.txt` | Application build file |
-| `prj.conf` | MCUmgr, image management and Bluetooth SMP transport (upstream `prj.conf` + `bt.conf` merged) |
-| `boards/decawave_dwm1001_dev.conf` | Shrinks the image to fit the DWM1001 slots and turns off the board's default RTT console |
-| `boards/nrf52dk_nrf52832.conf` | Shrinks the image for the nRF52 DK |
+| `CMakeLists.txt` | Application build file; pulls in `../fleet/fleet.cmake` |
+| `prj.conf` | App-only settings: device name, stack size, LEDs |
 | `sysbuild.conf` | Tells sysbuild to build MCUboot as well (`SB_CONFIG_BOOTLOADER_MCUBOOT=y`) |
 | `VERSION` | Application version, used for the LED, the boot banner and the image header |
 | `src/main.c` | Starts BLE advertising, prints the version, blinks the version LED |
-| `src/bluetooth.c` | Advertising and connection handling for the SMP service |
-| `src/fleet_management.c` | Unique device identity, fleet metadata, power status and UWB metrics |
-| `config/` | Memfault custom metrics and platform settings |
-| `boards/*.overlay` | Reassigns the old 24 KB file-system area to persistent coredumps |
+| `../fleet/` | Shared layer: MCUmgr/BLE SMP, Memfault, coredump partition, size trims, metrics. See [its README](../fleet/README.md) |
 
 ## Fleet-management setup
 
@@ -109,7 +104,7 @@ provide the `CONFIG_MEMFAULT_NCS_*` integration options used here.
 
 1. Create or open the project in nRF Cloud and copy **Settings → General → Memfault
    Project Key**.
-2. Set the empty `CONFIG_MEMFAULT_NCS_PROJECT_KEY` value in [`prj.conf`](prj.conf).
+2. Set `CONFIG_MEMFAULT_NCS_PROJECT_KEY` in [`../fleet/fleet.conf`](../fleet/fleet.conf).
    The project key is the device-side ingestion/routing token; do not paste an account
    password or API access token.
 3. Build and flash normally with sysbuild:
@@ -139,13 +134,13 @@ on the same version.
 | Reboot reasons | Memfault's nRF/Zephyr reboot tracking |
 | Power status | `power_source`: 0 unknown, 1 external, 2 battery |
 | Zephyr defaults | CPU usage, task CPU/stack health, uptime, and BLE connection metrics |
-| Critical product data | `tracking_active`, `uwb_range_samples`, and `last_uwb_range_mm` |
+| Critical product data | `tracking_active`, `uwb_range_samples`, `uwb_range_failures`, and `last_uwb_range_mm` |
 
 The OTA demo is USB-powered, so it reports `power_source=1`. When the product gets a
 battery/power detector, call `fleet_set_power_source(FLEET_POWER_BATTERY)` or
-`FLEET_POWER_EXTERNAL` from that driver. Call `fleet_record_uwb_range_mm(range_mm)`
-after every valid ranging exchange and set tracking state with
-`fleet_set_tracking_active()`.
+`FLEET_POWER_EXTERNAL` from that driver. `dwm1001_twr` already calls
+`fleet_record_uwb_range_mm()`, `fleet_record_uwb_failure()` and
+`fleet_set_tracking_active()` from its ranging loop.
 
 ### In-class checkoff
 

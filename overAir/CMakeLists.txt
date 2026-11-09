@@ -7,10 +7,11 @@ cmake_minimum_required(VERSION 3.28.0)
 #
 # SPDX-License-Identifier: Apache-2.0
 
+# Shared OTA + Memfault layer; must be included before find_package(Zephyr).
+include(${CMAKE_CURRENT_LIST_DIR}/../fleet/fleet.cmake)
+
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(overAir)
 
-zephyr_include_directories(config)
-
-target_sources(app PRIVATE src/main.c src/fleet_management.c)
-target_sources_ifdef(CONFIG_MCUMGR_TRANSPORT_BT app PRIVATE src/bluetooth.c)
+target_sources(app PRIVATE src/main.c)
+fleet_add_to_app()

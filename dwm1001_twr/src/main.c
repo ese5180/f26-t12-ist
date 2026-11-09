@@ -11,6 +11,7 @@
 #include "deca_device_api.h"
 #include "deca_regs.h"
 #include "dw_port.h"
+#include "fleet_management.h"
 
 #define ANT_DELAY 16436
 #define REPLY_UUS 6000ULL
@@ -57,7 +58,10 @@ static int wait_event(uint32_t mask, int timeout_ms, uint32_t *status)
     do {
         *status = (uint32_t)dwt_read32bitreg(SYS_STATUS_ID);
         if (*status & mask) { return 0; }
-        k_busy_wait(100);
+        /* Sleep rather than spin so the shell and other threads below
+         * main's priority still run; hardware timestamps do not depend on
+         * when this poll notices the event. */
+        k_usleep(100);
     } while (k_uptime_get() < deadline);
     return -ETIMEDOUT;
 }
@@ -137,7 +141,9 @@ static int exchange(void)
               DWT_START_TX_DELAYED | DWT_RESPONSE_EXPECTED);
     if (rc) { printk("Late response TX\n"); return rc; }
     rc = receive(received, final_msg, FINAL_LEN, seq, 40);
-    if (rc) { printk("Final missing/invalid: %d\n", rc); return rc; }
+    /* A missing final after a valid poll is a failed exchange, unlike the
+     * idle poll timeout above, so do not report it as -ETIMEDOUT. */
+    if (rc) { printk("Final missing/invalid: %d\n", rc); return rc == -ETIMEDOUT ? -ENOMSG : rc; }
 
     uint32_t resp_tx = (uint32_t)timestamp(1);
     uint32_t final_rx = (uint32_t)timestamp(0);
@@ -160,12 +166,18 @@ static int exchange(void)
     uint32_t magnitude = mm < 0 ? (uint32_t)-mm : (uint32_t)mm;
     printk("seq=%u distance=%s%u.%03u m\n", seq, mm < 0 ? "-" : "",
            (unsigned int)(magnitude / 1000), (unsigned int)(magnitude % 1000));
+    fleet_record_uwb_range_mm(mm);
     return 0;
 }
 #endif
 
 int main(void) {
     printk("\nDWM1001 DS-TWR / %s\n", TWR_INITIATOR ? "INITIATOR" : "RESPONDER");
+    /* Start OTA/diagnostics first so a board whose DW1000 fails to come up
+     * can still be updated and still uploads its reboot reason. */
+    fleet_set_power_source(FLEET_POWER_EXTERNAL);
+    fleet_set_tracking_active(false);
+    fleet_bt_start();
     int rc = dw_port_init();
     if (rc) { printk("Port initialization failed: %d\n", rc); return 0; }
     uint32_t id = (uint32_t)dwt_readdevid();
@@ -186,8 +198,13 @@ int main(void) {
     uint8_t seq = 0;
     while (1) {
         rc = exchange(seq);
-        if (rc) { printk("seq=%u exchange failed: %d\n", seq, rc); }
-        else { printk("seq=%u final sent; distance is on responder\n", seq); }
+        if (rc) {
+            printk("seq=%u exchange failed: %d\n", seq, rc);
+            fleet_record_uwb_failure();
+        } else {
+            printk("seq=%u final sent; distance is on responder\n", seq);
+        }
+        fleet_set_tracking_active(rc == 0);
         recover();
         seq++;
         k_msleep(500);
@@ -195,7 +212,13 @@ int main(void) {
 #else
     while (1) {
         rc = exchange();
-        if (rc && rc != -ETIMEDOUT) { printk("Exchange reset: %d\n", rc); }
+        if (rc && rc != -ETIMEDOUT) {
+            printk("Exchange reset: %d\n", rc);
+            fleet_record_uwb_failure();
+        }
+        /* An idle timeout means no initiator in range: not a failure, but
+         * the tag is not tracking. */
+        fleet_set_tracking_active(rc == 0);
         recover();
         k_msleep(1);
     }

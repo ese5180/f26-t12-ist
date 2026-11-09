@@ -6,4 +6,5 @@ MEMFAULT_METRICS_KEY_DEFINE_WITH_RANGE(power_source,
 MEMFAULT_METRICS_KEY_DEFINE_WITH_RANGE(tracking_active,
 				       kMemfaultMetricType_Unsigned, 0, 1)
 MEMFAULT_METRICS_KEY_DEFINE(uwb_range_samples, kMemfaultMetricType_Unsigned)
+MEMFAULT_METRICS_KEY_DEFINE(uwb_range_failures, kMemfaultMetricType_Unsigned)
 MEMFAULT_METRICS_KEY_DEFINE(last_uwb_range_mm, kMemfaultMetricType_Signed)

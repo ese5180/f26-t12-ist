@@ -11,9 +11,11 @@
 #include <zephyr/bluetooth/hci.h>
 #include <zephyr/mgmt/mcumgr/transport/smp_bt.h>
 
+#include "fleet_management.h"
+
 #define LOG_LEVEL LOG_LEVEL_DBG
 #include <zephyr/logging/log.h>
-LOG_MODULE_REGISTER(smp_bt_sample);
+LOG_MODULE_REGISTER(fleet_bt);
 
 static struct k_work advertise_work;
 
@@ -74,7 +76,7 @@ static void bt_ready(int err)
 	}
 }
 
-void start_smp_bluetooth_adverts(void)
+void fleet_bt_start(void)
 {
 	int rc;
 

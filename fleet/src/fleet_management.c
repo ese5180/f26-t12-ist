@@ -58,7 +58,7 @@ void memfault_platform_get_device_info(sMemfaultDeviceInfo *info)
 {
 	*info = (sMemfaultDeviceInfo) {
 		.device_serial = fleet_device_serial(),
-		.software_type = "invisible-spike-tape",
+		.software_type = FLEET_SOFTWARE_TYPE,
 		.software_version = APP_VERSION_STRING,
 		.hardware_version = "dwm1001c-rev1",
 	};
@@ -81,21 +81,31 @@ void fleet_record_uwb_range_mm(int32_t range_mm)
 	(void)MEMFAULT_METRIC_ADD(uwb_range_samples, 1);
 }
 
+void fleet_record_uwb_failure(void)
+{
+	(void)MEMFAULT_METRIC_ADD(uwb_range_failures, 1);
+}
+
 /* Memfault calls this just before serializing every heartbeat. Values set here
  * are therefore present even in intervals with no UWB measurements.
  */
 void memfault_metrics_heartbeat_collect_data(void)
 {
-	uint32_t range_samples;
+	uint32_t count;
 
 	(void)MEMFAULT_METRIC_SET_UNSIGNED(power_source,
 		(uint32_t)atomic_get(&power_source));
 	(void)MEMFAULT_METRIC_SET_UNSIGNED(tracking_active,
 		(uint32_t)atomic_get(&tracking_active));
 
+	/* Report zero rather than "no data" for intervals without exchanges. */
 	if (memfault_metrics_heartbeat_read_unsigned(
-		    MEMFAULT_METRICS_KEY(uwb_range_samples), &range_samples) != 0) {
+		    MEMFAULT_METRICS_KEY(uwb_range_samples), &count) != 0) {
 		(void)MEMFAULT_METRIC_SET_UNSIGNED(uwb_range_samples, 0);
+	}
+	if (memfault_metrics_heartbeat_read_unsigned(
+		    MEMFAULT_METRICS_KEY(uwb_range_failures), &count) != 0) {
+		(void)MEMFAULT_METRIC_SET_UNSIGNED(uwb_range_failures, 0);
 	}
 
 	if (atomic_get(&last_range_valid) != 0) {

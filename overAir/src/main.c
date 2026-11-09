@@ -13,7 +13,6 @@
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(smp_sample);
 
-#include "common.h"
 #include "fleet_management.h"
 
 /* The minor version picks which of the four DK LEDs blinks, so a
@@ -44,9 +43,7 @@ int main(void)
 	fleet_set_power_source(FLEET_POWER_EXTERNAL);
 	fleet_set_tracking_active(false);
 
-#ifdef CONFIG_MCUMGR_TRANSPORT_BT
-	start_smp_bluetooth_adverts();
-#endif
+	fleet_bt_start();
 
 	/* printk is used rather than LOG_INF because the nRF52832 board
 	 * config limits logging to warnings to save flash. Using __TIME__
