@@ -1,9 +1,14 @@
-# overAir – Bluetooth LE OTA firmware update demo (DWM1001C / nRF52832)
+# overAir – Bluetooth OTA and fleet management (DWM1001C / nRF52832)
 
 This project shows over-the-air (OTA) firmware updates on the **Qorvo/Decawave
 DWM1001C** (on the **DWM1001-DEV** board) using **MCUboot** as the bootloader and
 **MCUmgr (SMP) over Bluetooth LE** as the update protocol. The DWM1001C's Bluetooth chip
 is a Nordic **nRF52832**, so the same project also builds for the **nRF52 DK**.
+
+It also integrates **Memfault / nRF Cloud fleet management**. The nRF Connect Device
+Manager phone app acts as the Internet gateway for this BLE-only device: MDS sends
+diagnostics and metrics to the cloud, while the Memfault MCUmgr group supplies the
+device identity and current version needed for fleet-targeted OTA releases.
 
 It is a trimmed copy of the Zephyr sample `zephyr/samples/subsys/mgmt/mcumgr/smp_svr`.
 Only the Bluetooth transport is kept, and two things are added to make updates easy to see:
@@ -27,7 +32,7 @@ Only the Bluetooth transport is kept, and two things are added to make updates e
 |---|---|---|
 | Zephyr board name | `decawave_dwm1001_dev` | `nrf52dk/nrf52832` |
 | Board config in this project | `boards/decawave_dwm1001_dev.conf` | `boards/nrf52dk_nrf52832.conf` |
-| Application slot size | 200 KB (app uses ~177 KB, 90 %) | 220 KB (app uses ~177 KB, 82 %) |
+| Application slot size | 200 KB | 220 KB |
 | Default `west flash` runner | `jlink` (on-board J-Link OB) | `nrfutil` |
 | Serial console | J-Link virtual COM port, 115200 8N1 | J-Link virtual COM port, 115200 8N1 |
 
@@ -63,7 +68,7 @@ Decawave's PANS firmware, and flashing this project **replaces PANS**.
  +------------------+ 0x70000
  | scratch  (40 KB) |  defined by the board, not used in swap-using-offset mode
  +------------------+ 0x7A000
- | storage  (24 KB) |  LittleFS (MCUmgr file-system commands)
+ | diagnostics (24 KB) | persistent Memfault coredumps
  +------------------+ 0x80000
 ```
 
@@ -77,7 +82,8 @@ Decawave's PANS firmware, and flashing this project **replaces PANS**.
 5. If a *test* image is not confirmed before the next reset, MCUboot **reverts** to the
    old firmware. This protects you from a bad update.
 
-The DWM1001C's UWB radio (DW1000) and accelerometer are not used by this demo.
+The DWM1001C's UWB radio (DW1000) and accelerometer are not used directly by this
+demo. `fleet_record_uwb_range_mm()` is the integration point for the ranging firmware.
 
 ## Files
 
@@ -91,6 +97,84 @@ The DWM1001C's UWB radio (DW1000) and accelerometer are not used by this demo.
 | `VERSION` | Application version, used for the LED, the boot banner and the image header |
 | `src/main.c` | Starts BLE advertising, prints the version, blinks the version LED |
 | `src/bluetooth.c` | Advertising and connection handling for the SMP service |
+| `src/fleet_management.c` | Unique device identity, fleet metadata, power status and UWB metrics |
+| `config/` | Memfault custom metrics and platform settings |
+| `boards/*.overlay` | Reassigns the old 24 KB file-system area to persistent coredumps |
+
+## Fleet-management setup
+
+This project targets **nRF Connect SDK 3.4.x**. Its workspace already contains the
+Memfault SDK and Nordic's MDS service; a plain upstream Zephyr workspace does not
+provide the `CONFIG_MEMFAULT_NCS_*` integration options used here.
+
+1. Create or open the project in nRF Cloud and copy **Settings → General → Memfault
+   Project Key**.
+2. Set the empty `CONFIG_MEMFAULT_NCS_PROJECT_KEY` value in [`prj.conf`](prj.conf).
+   The project key is the device-side ingestion/routing token; do not paste an account
+   password or API access token.
+3. Build and flash normally with sysbuild:
+
+   ```powershell
+   west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir/build overAir
+   west flash -d overAir/build
+   ```
+
+4. In nRF Cloud, upload `overAir/build/overAir/zephyr/zephyr.elf` under **Software →
+   Symbol Files**. Symbols must match the exact firmware version for coredumps and
+   metrics to decode.
+5. In nRF Connect Device Manager, connect to **overAir** and open **Diagnostics** (or
+   **Logs and Stats**). The app automatically relays queued MDS chunks to nRF Cloud.
+
+Each chip derives a stable device serial from its factory hardware ID. Fleet metadata
+uses software type `invisible-spike-tape`, hardware version `dwm1001c-rev1`, and the
+software version from [`VERSION`](VERSION), so the MCUboot image and cloud record stay
+on the same version.
+
+### What is collected
+
+| Requirement | Implementation |
+|---|---|
+| OTA management + version | Existing signed MCUboot/SMP update path plus Memfault MCUmgr metadata (`CONFIG_MEMFAULT_MCUMGR_GRP`) |
+| Coredumps | Memfault fatal handler and a persistent 24 KB flash partition |
+| Reboot reasons | Memfault's nRF/Zephyr reboot tracking |
+| Power status | `power_source`: 0 unknown, 1 external, 2 battery |
+| Zephyr defaults | CPU usage, task CPU/stack health, uptime, and BLE connection metrics |
+| Critical product data | `tracking_active`, `uwb_range_samples`, and `last_uwb_range_mm` |
+
+The OTA demo is USB-powered, so it reports `power_source=1`. When the product gets a
+battery/power detector, call `fleet_set_power_source(FLEET_POWER_BATTERY)` or
+`FLEET_POWER_EXTERNAL` from that driver. Call `fleet_record_uwb_range_mm(range_mm)`
+after every valid ranging exchange and set tracking state with
+`fleet_set_tracking_active()`.
+
+### In-class checkoff
+
+With a serial terminal open at 115200 baud:
+
+```text
+fleet_info
+fleet_sample 4250
+fleet_heartbeat
+```
+
+Open Device Manager's Diagnostics page to upload the heartbeat, then verify the device
+and its `power_source`, `tracking_active`, `uwb_range_samples`, and
+`last_uwb_range_mm` values in nRF Cloud.
+
+To demonstrate reboot reasons and coredump collection:
+
+```text
+fleet_crash
+```
+
+The device intentionally faults and reboots. Reconnect Device Manager, open
+Diagnostics, and verify the reboot event and symbolicated crash under the device
+timeline / Issues page.
+
+For fleet OTA, create a release whose version exactly matches the updated `VERSION`,
+attach that build's `zephyr.signed.bin` and `zephyr.elf`, activate it for the device's
+cohort, then use **Image → Check for Updates** in Device Manager. The downloaded image
+still passes through MCUboot signature verification and test/confirm rollback.
 
 ## What you need
 
@@ -217,12 +301,10 @@ You can also send the original `overAir\build\overAir\zephyr\zephyr.signed.bin`
   images with that key. For a real product, generate your own key and set
   `SB_CONFIG_BOOT_SIGNATURE_KEY_FILE="path/to/key.pem"` in `sysbuild.conf`. MCUboot and
   every update image must be built with the same key.
-* **Image size.** On the DWM1001 the app fills about 90 % of its 200 KB slot, so there is
-  only ~19 KB spare. The board config keeps the image small by using minimal logging
-  (warnings and errors only), which is why the version banner uses `printk`. If you add
-  features (for example UWB ranging) and the build no longer fits, first turn off unused
-  groups in `prj.conf`, such as `CONFIG_MCUMGR_GRP_FS`, `CONFIG_FILE_SYSTEM_LITTLEFS`,
-  `CONFIG_MCUMGR_GRP_STAT` and the shell (`CONFIG_SHELL`, `CONFIG_MCUMGR_TRANSPORT_SHELL`).
+* **Image size.** The DWM1001 application slot is limited to 200 KB. Fleet management
+  reuses space freed by removing LittleFS and MCUmgr file-system commands, but you should
+  still check the build's memory report whenever adding UWB features. Keep the Memfault
+  shell for checkoff; after validation, it can be disabled in a production-size build.
 * **Every build is different.** `main.c` prints `__DATE__ __TIME__`, so each rebuild gives
   a new image hash, even if the version number stays the same.
 * **Same board for every image.** An update image must be built for the same board as the
