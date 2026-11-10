@@ -102,3 +102,5 @@ The Test and Confirm mechanism allows the device to temporarily boot the new fir
 (3.4.1) Commit the updated code to your GitHub repository and provide the URL
 
 [https://github.com/ese5180/f26-t12-invisible-spike-tape.git](https://github.com/ese5180/f26-t12-invisible-spike-tape.git)
+
+(3.11.3) Submit a PDF of your current GitHub README to Gradescope
