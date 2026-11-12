@@ -8,3 +8,18 @@ MEMFAULT_METRICS_KEY_DEFINE_WITH_RANGE(tracking_active,
 MEMFAULT_METRICS_KEY_DEFINE(uwb_range_samples, kMemfaultMetricType_Unsigned)
 MEMFAULT_METRICS_KEY_DEFINE(uwb_range_failures, kMemfaultMetricType_Unsigned)
 MEMFAULT_METRICS_KEY_DEFINE(last_uwb_range_mm, kMemfaultMetricType_Signed)
+
+/* Board position in the hub anchor's frame (origin = hub, millimetres).
+ * Tags report the last fix pushed back by the host; anchors and the hub
+ * report their stored layout position. Coordinates are only present while
+ * uwb_pos_valid is 1.
+ */
+MEMFAULT_METRICS_KEY_DEFINE_WITH_RANGE(uwb_pos_valid,
+				       kMemfaultMetricType_Unsigned, 0, 1)
+MEMFAULT_METRICS_KEY_DEFINE(uwb_pos_x_mm, kMemfaultMetricType_Signed)
+MEMFAULT_METRICS_KEY_DEFINE(uwb_pos_y_mm, kMemfaultMetricType_Signed)
+MEMFAULT_METRICS_KEY_DEFINE(uwb_pos_z_mm, kMemfaultMetricType_Signed)
+
+/* Calibration state: stored antenna delay and its session ID, 0 = none. */
+MEMFAULT_METRICS_KEY_DEFINE(uwb_ant_delay, kMemfaultMetricType_Unsigned)
+MEMFAULT_METRICS_KEY_DEFINE(uwb_cal_id, kMemfaultMetricType_Unsigned)
