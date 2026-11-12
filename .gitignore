@@ -1,2 +1,77 @@
-build*
+#build*
 bv11*
+
+# ==============================================================================
+# 1. Standard Zephyr & nRF Build Artifacts (Ignore compiled binaries and logs)
+# ==============================================================================
+# Core compiled objects and listings
+*.o
+*.o.cmd
+*.d
+*.cmd
+*.log
+*.lst
+
+# Firmware binaries, images, and maps
+*.elf
+*.hex
+*.bin
+*.map
+*.exe
+*.out
+*.img
+
+# Build tool caches
+.cache/
+__pycache__/
+*.pyc
+
+# Python virtual environment if created locally
+.venv/
+venv/
+
+# ==============================================================================
+# 2. Inside the Build Directory (Ignore output, but KEEP configuration presets)
+# ==============================================================================
+# Ignore all actual build outputs inside the build folder
+build/zephyr/
+build/modules/
+build/CMakeFiles/
+build/mcuboot/
+build/tfm/
+build/**/kconfig/
+
+# Explicitly ignore files generated on every compile pass
+build/*.ninja
+build/*.cmake
+build/CMakeCache.txt
+build/compile_commands.json
+
+# PRESERVE your build configuration presets (VS Code / CMake targets)
+!build/CMakePresets.json
+!build/CMakeUserPresets.json
+
+# ==============================================================================
+# 3. Workspace / IDE Environment Configurations
+# ==============================================================================
+# Keep workspace settings, but ignore user-specific machine states
+.vscode/tasks.json
+.vscode/launch.json
+.vscode/extensions.json
+!.vscode/settings.json
+
+# Local workspace specific tools (like Claude Code local caches)
+.claude/
+.cursor/
+.nordic-skills-library
+
+# OS specific files
+.DS_Store
+Thumbs.db
+
+# Output of host/istcal.py (logs, results, simulator state)
+cal_out/
+
+# "build*" and "*.cmd" above also match these source files; keep them
+!BUILDING.md
+!tools/*.cmd
