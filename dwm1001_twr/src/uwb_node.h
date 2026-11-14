@@ -1,0 +1,113 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Behaviour common to every role: the one-poll, many-responses DS-TWR
+ * exchange, calibration and position handling, and the listen loop that
+ * anchors and tags run.
+ *
+ * One exchange, initiator I with responders R0..Rn-1 (n <= UWB_MAX_RESP):
+ *
+ *   I  -> all   POLL    names R0..Rn-1 and the timing
+ *   Rk -> I     RESP    at poll_rx  + resp + k * slot
+ *   I  -> all   FINAL   at poll_tx  + resp + n * slot + final, with I's
+ *                       POLL and FINAL TX times and every RESP RX time
+ *   Rk -> hub   REPORT  at final_rx + resp + k * slot, with Rk's POLL RX,
+ *                       RESP TX and FINAL RX times and FINAL diagnostics
+ *
+ * The hub overhears or takes part in every exchange, so it holds all four
+ * DS-TWR intervals for each pair and forwards them to the PC. With n
+ * responders an exchange costs 2n + 2 frames instead of 3n.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "uwb_radio.h"
+
+/* Everything one board learns about one exchange. */
+struct uwb_exch {
+	uint8_t seq;
+	uint16_t init;
+	uint8_t n;
+	uint16_t resp[UWB_MAX_RESP];
+	struct uwb_timing tm;
+
+	/* Initiator side: own, or from the FINAL frame. */
+	bool have_poll;
+	bool have_final;
+	uint8_t rxmask; /* bit k: initiator received Rk's RESP */
+	uint32_t poll_tx;
+	uint32_t final_tx;
+	uint32_t resp_rx[UWB_MAX_RESP];
+	uint64_t poll_tx40;  /* initiator only: full POLL TX time */
+	uint64_t final_ref;  /* FINAL TX (initiator) or RX time, 40 bits */
+
+	/* Responder side: own, or from REPORT frames. */
+	uint8_t repmask; /* bit k: Rk's timestamps are known */
+	uint32_t poll_rx[UWB_MAX_RESP];
+	uint32_t resp_tx[UWB_MAX_RESP];
+	uint32_t final_rx[UWB_MAX_RESP];
+	struct uwb_diag diag[UWB_MAX_RESP];
+
+	/* Extra fields in R0's RESP, used by the hub to steer a tracking tag. */
+	bool have_next;
+	uint32_t next_uus;
+	bool have_pos;
+	int32_t pos[3];
+};
+
+/* Encode the timing and responder list (shared by CMD and POLL payloads);
+ * returns the end of the written data.
+ */
+uint8_t *exch_put_plan(uint8_t *p, const struct uwb_exch *x);
+
+/* Decode a plan written by exch_put_plan(); false if malformed. */
+bool exch_get_plan(const uint8_t *p, uint16_t len, struct uwb_exch *x);
+
+/* Slot of addr in the exchange's responder list, or -1. */
+int exch_slot(const struct uwb_exch *x, uint16_t addr);
+
+/* Run an exchange as initiator (x: seq, n, resp, tm filled in). poll_at is
+ * the 40-bit time for the POLL, or 0 for now. Fills the initiator side.
+ */
+int exch_initiate(struct uwb_exch *x, uint64_t poll_at);
+
+/* Fill x from a received POLL. Returns this board's slot, or -1 if it is not
+ * named, or -2 if the POLL is malformed.
+ */
+int exch_from_poll(struct uwb_exch *x, const struct uwb_rx *poll);
+
+/* Answer a POLL in `slot` and wait for the FINAL. resp_pl/resp_len is the
+ * RESP payload (NULL for the plain one). With report, also send the REPORT
+ * frame. Fills this board's responder entry and the initiator side.
+ */
+int exch_respond(struct uwb_exch *x, const struct uwb_rx *poll, int slot,
+		 const uint8_t *resp_pl, uint8_t resp_len, bool report);
+
+/* Hub: after the FINAL (sent, received or overheard at x->final_ref),
+ * collect the REPORT frames of all responders not in skip_mask.
+ */
+void exch_collect(struct uwb_exch *x, uint8_t skip_mask);
+
+/* Hub: overhear an exchange it is not part of, from its POLL on. */
+int exch_observe(struct uwb_exch *x, const struct uwb_rx *poll);
+
+/* Intervals and distance for responder k; false if data is missing or bad. */
+bool exch_range(const struct uwb_exch *x, int k, uint32_t iv[4], int32_t *mm);
+
+/* Reload the stored calibration into the radio (nominal delay without
+ * one), and on fixed boards report the stored position to the fleet layer.
+ */
+void node_apply_calibration(void);
+
+/* Format the @I identity line (no newline). */
+int node_identity(char *buf, size_t len);
+
+/* Build the HELLO payload; returns its length. */
+uint16_t node_hello_payload(uint8_t *p);
+
+/* tracking_active bookkeeping: true while good exchanges keep coming. */
+void node_note_result(bool ok);
+
+/* Anchor and tag main loop; never returns. */
+void node_run(void);

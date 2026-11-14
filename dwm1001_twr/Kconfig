@@ -1,22 +1,81 @@
-mainmenu "DWM1001 DS-TWR"
+mainmenu "ist DWM1001 DS-TWR"
 
+# One firmware, three roles. Pick one per build directory with
+# -DCONFIG_TWR_ROLE_HUB=y, -DCONFIG_TWR_ROLE_ANCHOR=y or -DCONFIG_TWR_ROLE_TAG=y.
+# A Kconfig choice reaches the app under sysbuild as well as without it.
 choice TWR_ROLE
-	prompt "Ranging role"
-	default TWR_ROLE_INITIATOR
+	prompt "Board role"
+	default TWR_ROLE_HUB
 
-config TWR_ROLE_INITIATOR
-	bool "Initiator (sends poll and final)"
+config TWR_ROLE_HUB
+	bool "Hub (anchor at the origin; runs every exchange for the PC)"
 
-config TWR_ROLE_RESPONDER
-	bool "Responder (computes and reports the distance)"
+config TWR_ROLE_ANCHOR
+	bool "Anchor (fixed board)"
+
+config TWR_ROLE_TAG
+	bool "Tag (tracked board; sleeps between polls while tracking)"
 
 endchoice
 
-# Distinct advertised names so Device Manager can tell the two boards apart.
+config TWR_ROLE_NAME
+	string
+	default "hub" if TWR_ROLE_HUB
+	default "anchor" if TWR_ROLE_ANCHOR
+	default "tag" if TWR_ROLE_TAG
+	help
+	  Role name used in the boot banner, the @I identity line, the
+	  Bluetooth name (ist-<role>) and the nRF Cloud Software Type
+	  (ist-<role>).
+
+config TWR_HUB_BLE
+	bool "Hub: PC link over the Nordic UART service"
+	default y
+	depends on TWR_ROLE_HUB && BT
+	select BT_NUS
+	help
+	  Lets the PC program reach the hub over Bluetooth as well as over
+	  USB. About 2 KB of flash; turn it off if the hub image does not
+	  fit, and use the USB serial link.
+
+config TWR_RESP_UUS
+	int "Delay from POLL to the first response slot (UWB us)"
+	default 1500
+	range 300 20000
+	help
+	  Default timing; the hub sends its current values in every exchange
+	  and the PC can change them at run time (`uwb timing`). 1 UWB us is
+	  1.0256 us. Raise it if responses come too late (@F ... 2).
+
+config TWR_SLOT_UUS
+	int "Spacing of response and report slots (UWB us)"
+	default 1000
+	range 300 20000
+
+config TWR_FINAL_UUS
+	int "Gap from the last response slot to the FINAL (UWB us)"
+	default 1000
+	range 300 20000
+
+config TWR_TRACK_PERIOD_MS
+	int "Tracking period per tag (ms)"
+	default 100
+	range 10 10000
+	help
+	  Each tracked tag polls once per period, on a schedule the hub sets.
+	  With many tags the hub stretches the period so their exchanges never
+	  overlap.
+
+# Distinct advertised names so Device Manager can tell the boards apart.
 if BT
 config BT_DEVICE_NAME
-	default "twr-init" if TWR_ROLE_INITIATOR
-	default "twr-resp"
+	default "ist-hub" if TWR_ROLE_HUB
+	default "ist-anchor" if TWR_ROLE_ANCHOR
+	default "ist-tag" if TWR_ROLE_TAG
 endif
+
+# Thread priorities: main (the radio thread) runs at 0, the hub's output
+# thread at 7 and the shell at Zephyr's default, the lowest application
+# priority, so neither can delay a UWB slot.
 
 source "Kconfig.zephyr"

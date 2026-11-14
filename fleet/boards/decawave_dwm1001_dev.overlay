@@ -1,0 +1,35 @@
+/* Fleet board layer for the DWM1001-DEV (Zephyr board decawave_dwm1001_dev).
+ *
+ * Defines the two partitions the fleet layer needs, under the fixed labels
+ * that fleet.overlay points its chosen nodes at. Both lie outside the MCUboot
+ * image slots (slot0 0x0c000, slot1 0x3e000, 200 KB each), so they survive
+ * every OTA update.
+ *
+ *   memfault_coredump_partition  0x7a000, 24 KB  the board's former storage
+ *   settings_partition           0x70000, 16 KB  per-board UWB calibration
+ */
+
+/* Reuse the board's 24 KB storage partition for persistent coredumps. */
+memfault_coredump_partition: &storage_partition {
+	label = "memfault_coredump_partition";
+};
+
+/* Settings in the first 16 KB of the former 40 KB MCUboot scratch area,
+ * 0x70000-0x73fff.
+ *
+ * The installed MCUboot uses swap-using-move, which never opens the scratch
+ * partition (bootutil only touches it under MCUBOOT_SWAP_USING_SCRATCH), so
+ * this needs no bootloader change and ships with an ordinary OTA update.
+ * Do NOT switch MCUboot to swap-using-scratch while this is in use.
+ * 0x74000-0x79fff (24 KB) stays unused for now.
+ */
+/delete-node/ &scratch_partition;
+
+&flash0 {
+	partitions {
+		settings_partition: partition@70000 {
+			label = "settings";
+			reg = <0x00070000 0x00004000>;
+		};
+	};
+};

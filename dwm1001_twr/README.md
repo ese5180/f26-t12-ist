@@ -1,145 +1,266 @@
-# DWM1001-DEV DS-TWR for Zephyr
+# dwm1001_twr – hub, anchor and tag firmware (DWM1001-DEV)
 
-Two-board double-sided ranging starter for Ben's nRF Connect SDK v3.4.0
-(Zephyr v4.4.0-bf801e4e3d19), Windows, and the upstream
-`decawave_dwm1001_dev` board. The SPI probe has already worked on both boards.
-This package has NOT been built with that SDK or tested over the air.
+dwm1001_twr is one firmware for every DWM1001-DEV board in the system, built in three
+roles. It ranges with asymmetric double-sided two-way ranging (DS-TWR) in a
+**one poll, many responses** exchange, stores its calibration, and leaves all math to
+the PC program in [`host/`](../host/README.md). It carries the [fleet layer](../fleet),
+so every role image is delivered **over the air** through nRF Cloud and can itself be
+updated again.
 
-## Build and flash
+The procedure is in the [firmware guide](../README_USER_GUIDE.md): **Part 3** builds
+the three role images (do not flash them), **Part 4** releases and installs them
+through nRF Cloud on boards that already run overAir from **Part 2**. This file is the
+reference for the firmware and matches the guide's *Reference: dwm1001\_twr roles,
+commands and testing*.
 
-Extract this folder separately from your working `dwm1001_test` project.
-Use the same nRF Connect SDK terminal that successfully built the SPI probe.
-Change into this folder (the one containing CMakeLists.txt).
+**Status:** written for NCS v3.4.0 and checked with the toolchain's compiler against
+stub headers only; **not yet built or tested on hardware**. The host program and its
+simulator pass their tests (`host/tests`).
 
-Both roles include the shared [`../fleet`](../fleet) layer (MCUboot, BLE OTA,
-Memfault), exactly like `overAir`. Build both roles in separate directories:
+## Roles
+
+| Role | How many | What it does | Bluetooth name | Power metric |
+| --- | --- | --- | --- | --- |
+| **hub** | 1 | Anchor at the origin of the coordinate frame. Takes commands from the PC over USB or Bluetooth, runs every exchange, forwards the raw results to the PC, and passes the PC's results (antenna delays, positions) back to the boards over UWB. | `ist-hub` | external |
+| **anchor** | 1 or more | Fixed board. Listens; ranges when the hub asks; stores its antenna delay and position. | `ist-anchor` | external |
+| **tag** | 1 or more | Tracked board. Same UWB behaviour as an anchor while idle. During tracking it starts the exchanges on the hub's schedule and **sleeps between them**, and reports the position the PC computes for it to nRF Cloud. | `ist-tag` | battery |
+
+Each role has its own Memfault Software Type (`ist-hub`, `-anchor`,
+`-tag`), so each has its own OTA release track in nRF Cloud and a hub image is never
+offered to a tag.
+
+The smallest set is **three boards: one hub, one anchor, one tag**. Every command works
+with it, and more anchors and tags only add data: the calibration and layout solves on
+the PC use every board that answers.
+
+Every board takes its 16-bit UWB address from its factory hardware ID, so boards of the
+same role need no configuration. `scan` lists them.
+
+## Building (guide Part 3)
+
+The version is in [`VERSION`](VERSION) (1.2.0). It must be higher than what the boards
+run: overAir 1.1.0 the first time, the previous role build after that, because nRF Cloud
+does not offer downgrades. Leave `EXTRAVERSION` empty. After changing `VERSION`, use
+**Pristine Build**.
+
+In VS Code: **APPLICATIONS → dwm1001\_twr → + Add build configuration**, one per role:
+
+| Field | Value |
+| --- | --- |
+| SDK / Toolchain | nRF Connect SDK v3.4.0 / v3.4.0 |
+| Board target | `decawave_dwm1001_dev` |
+| Base configuration files | `prj.conf` |
+| Extra Kconfig fragments, Devicetree overlays | leave empty |
+| Extra CMake arguments | `-DCONFIG_TWR_ROLE_HUB=y`, `-DCONFIG_TWR_ROLE_ANCHOR=y` or `-DCONFIG_TWR_ROLE_TAG=y` |
+| Build directory name | `build_hub`, `build_anchor` or `build_tag` (matching the role; keep the repository path short because of the Windows 259-character path limit) |
+| System build (sysbuild) | **Use sysbuild** |
+
+The build log shows `dwm1001_twr role: hub` (or `anchor`, `tag`). **Do not click Flash.**
+Never add `-DFLEET=OFF` to these configurations, or the boards lose OTA.
+
+Then collect the labelled files at the repository root:
 
 ```powershell
-west build -p always -b decawave_dwm1001_dev --sysbuild -d build_init .
-west build -p always -b decawave_dwm1001_dev --sysbuild -d build_resp . -- -DCONFIG_TWR_ROLE_RESPONDER=y
+$env:TWR_COLLECT_ONLY=1
+tools\build_twr.cmd
 ```
 
-The role is a Kconfig choice (`CONFIG_TWR_ROLE_INITIATOR` is the default), so it reaches
-the app under sysbuild. The old `-DTWR_ROLE=` CMake variable is gone; under sysbuild
-it never reached the app.
+Without the first line, `tools\build_twr.cmd` builds all three roles itself and then
+collects them. Result: `dwm1001_twr\dist\ist-<role>-v1.2.0.signed.bin` (the nRF Cloud
+payload) and `ist-<role>-v1.2.0.elf` (the symbol file).
 
-| | Initiator | Responder |
-|---|---|---|
-| BLE name (Device Manager) | `twr-init` | `twr-resp` |
-| Memfault software type | `invisible-spike-tape-initiator` | `invisible-spike-tape-responder` |
-| Metrics | `tracking_active`, `uwb_range_failures` | also `uwb_range_samples`, `last_uwb_range_mm` |
-
-Separate software types give each role its own Memfault release track, so a fleet
-OTA never sends a responder image to an initiator. The version comes from
-[`VERSION`](VERSION). It starts at 2.0.0 so it is clearly newer than the overAir
-1.x demo images.
-
-After the first cable flash, update with `build_*/dwm1001_twr/zephyr/zephyr.signed.bin`
-through nRF Connect Device Manager, as in the overAir README. To move a board that runs
-overAir to ranging, upload that file to the `overAir` device. It works because both
-use the same MCUboot, layout and key.
-
-Quick cable-only iteration without fleet (this **overwrites MCUboot**; flash a sysbuild
-build again before using OTA):
+Command-line equivalent of one VS Code configuration:
 
 ```powershell
-west build -p always --no-sysbuild -b decawave_dwm1001_dev -d build_dev . -- -DFLEET=OFF -DCONFIG_TWR_ROLE_RESPONDER=y
+tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d dwm1001_twr\build_hub dwm1001_twr -- -DCONFIG_TWR_ROLE_HUB=y
 ```
 
-Connect ONLY board A, then:
+If the hub image does not fit its 200 KB slot, drop its Bluetooth link to the PC with
+`-DCONFIG_TWR_HUB_BLE=n` (about 2 KB) and use the USB link.
 
-```powershell
-west flash -d build_init --runner jlink
-```
+### Board layer
 
-Disconnect A. Connect ONLY board B, then:
+The code names no board. It finds the DW1000 through the devicetree alias `uwb0`, set in
+[`boards/decawave_dwm1001_dev.overlay`](boards/decawave_dwm1001_dev.overlay), which also
+keeps Zephyr's own IEEE 802.15.4 driver off the chip. Zephyr picks
+`boards/<board>.overlay` automatically. A board without one stops at CMake with
+`dwm1001_twr: no 'uwb0' devicetree alias`. To support another DW1000 board, add its
+overlay with the alias; the node needs `reset-gpios`, and `int-gpios` (the IRQ line) lets
+the radio thread sleep instead of polling. Its fleet partitions come from the fleet layer's
+own board layer (`fleet/boards/`).
 
-```powershell
-west flash -d build_resp --runner jlink
-```
+## Checking a board (guide Part 4.7)
 
-Power both boards. Keep antennas 1–2 m apart with clear line of sight,
-away from large metal objects. Open board B's serial port at 115200 8N1,
-no flow control. Reset B if you missed its startup output.
-
-Expected startup (illustrative):
+After the update the board advertises as `ist-hub`, `ist-anchor` or `ist-tag`. On the
+serial console (115200 8N1) the boot banner shows the role and version, followed by the
+identity line once the DW1000 is up:
 
 ```text
-DWM1001 DS-TWR / RESPONDER
-DW1000 ID: 0xdeca0130
-Ready: channel 5, PRF64, 6.8 Mbps; antenna delay uncalibrated
-seq=0 distance=1.234 m
+*** ist hub v1.2.0 ***
+@I 3265 c386bbc4cd613e30 404c404c 16436 1500 0 hub 2
 ```
 
-The last line illustrates formatting, not a tested reading or promised accuracy.
-The responder prints distance; the initiator prints `final sent`.
-That initiator message confirms its own final transmission only, not receipt
-by the responder. There is no fourth result/acknowledgement packet.
-Ranging repeats approximately twice per second. The initiator logs failed
-exchanges while the responder is absent. An idle responder stays quiet.
+The `@I` fields are: UWB address, hardware ID (the nRF Cloud device serial), factory
+antenna-delay word from the DW1000 OTP, antenna delay in use, reply delay (UWB µs, the
+first response slot), calibration ID (0 = not calibrated), role, protocol version (2).
+`uwb id` prints the line again; `fleet_info` prints `software: ist-hub 1.2.0`.
 
-## Implementation
+## How a measurement works
 
-- Poll -> response -> final, using DW1000 hardware timestamps and delayed TX.
-- Channel 5, PRF 64 MHz, 6.8 Mbps, preamble 128, PAC8, code 9, standard SFD.
-- 6000 UWB microseconds from poll reception to response transmission and
-  from response reception to final transmission. One UWB microsecond is
-  approximately 1.026 actual microseconds.
-- RX starts 300 UWB microseconds after TX; response/final RX timeout 15000 UUS.
-- Hardware scheduling provides timestamps; Zephyr uptime only bounds waits.
-- The final frame carries three low-32-bit timestamps. Unsigned subtraction
-  handles rollover; all exchange intervals must remain below about 67 ms.
-- Each exchange uses one sequence number, echoed by the responder and checked
-  in the final frame. Exact frame lengths and expected headers are checked.
-- Single radio-owning thread, polling, no IRQ callback. BLE (OTA/diagnostics) runs
-  in its own threads and never touches the DW1000. Polls sleep 100 us instead of
-  spinning so lower-priority threads (shell, Memfault upload) still get CPU time.
-- Ranging stalls during an OTA upload: nRF52 flash erases halt the CPU. Expect
-  failed exchanges (`uwb_range_failures`) while an image is being written.
-- SPI2 uses the board's existing pinctrl and GPIO definitions. Startup at
-  2 MHz; after LDE microcode initialization, 8 MHz. Reset is released to input,
-  never actively driven high. RX reset and bounded waits recover failed rounds.
-- Default antenna delay is 16436 for TX and RX on both boards. This is a starting
-  value, not calibration. A stable distance offset or small negative readings at
-  close range may require antenna-delay calibration. Multipath also affects range.
-- TX settings are nominal channel-5/PRF64 values, not calibrated RF settings.
-- `app.overlay` disables the native network driver's device; this app owns the
-  radio using the vendor register API. Do not run both drivers together.
-- Critical-section hooks intentionally do nothing because all radio operations
-  are in one thread and no DW1000 interrupt handler exists. They must be redesigned
-  if adding another radio thread or IRQ driver. CPU interrupts remain enabled
-  during synchronous SPI operations.
+One exchange: an initiator I and up to 8 responders R0..Rn-1.
+
+```text
+I  -> all    POLL     names R0..Rn-1 and the slot timing
+Rk -> I      RESP     at poll_rx  + resp + k * slot
+I  -> all    FINAL    at poll_tx  + resp + n * slot + final, with I's POLL and
+                      FINAL TX times and every RESP RX time
+Rk -> hub    REPORT   at final_rx + resp + k * slot, with Rk's POLL RX, RESP TX
+                      and FINAL RX times and its FINAL RX diagnostics
+```
+
+All transmissions are delayed TX at absolute DW1000 times, so CPU latency (SPI, Bluetooth
+interrupts) only decides whether a slot is met, never the timestamps. The hub takes part
+in or overhears every exchange, so it holds all four DS-TWR intervals for each pair: it
+prints the integer range and the responder's signal diagnostics as one `@R` line, and the
+PC does the rest. With n responders an exchange is 2n + 2 frames instead of 3n for n
+separate exchanges; with four anchors, about 12 ms.
+
+Default timing (UWB µs, 1 UWB µs = 1.026 µs): resp 1500, slot 1000, final 1000. The hub
+sends its current values in every exchange, so `uwb timing` retunes all boards at run
+time. Raise them if `@F ... 2` (late responses) shows up.
+
+Other frames: DISCOVER / HELLO (who is there: role, hardware ID, factory and current
+delay, calibration ID, stored position), CMD (hub tells a board to run an exchange),
+SETCAL (store this antenna delay), SETPOS (this is your position) and ACK. Radio
+settings are channel 5, 64 MHz PRF, 6.8 Mbps, preamble 128, the same as the factory
+firmware.
+
+### Tracking and tag power
+
+`track` makes each tag the initiator of one exchange per period (default 100 ms) with
+the hub (always slot 0) and the listed anchors. The hub's RESP tells the tag when to poll
+next, so the hub sets every tag's phase and corrects clock drift each cycle, and the tags'
+exchanges never overlap. Between its polls a tag keeps the DW1000 idle (about 13 mA) and
+the CPU asleep, instead of receiving all the time (134 mA): with four anchors the radio
+receives for about 6 ms in each 100 ms, roughly **20 mA average instead of 134 mA**. Two
+polls in a row without the hub's answer, or the hub's stop, return the tag to listening.
+With many tags the hub stretches the period so their exchanges fit.
+
+## The hub's commands
+
+The PC program sends these. By hand: `uwb <command>` on the hub's USB serial port, or
+the bare command line over the Nordic UART service. Answers go back on the link the
+command came from. Addresses are the 4-digit hex addresses of `@I` and `@N`.
+
+| Command | Effect | Answer |
+| --- | --- | --- |
+| `id` | This board's identity | `@I ...` |
+| `scan [rounds]` | Discover every listening board | `@N addr hwid otp delay cal_id role has_pos x y z version proto` per board, `@S round count` per round, `@D scan <boards>` |
+| `pair <a> <b> <n>` | n exchanges, a initiates to b | `@R` or `@F` per exchange, then `@D pair <ok> <n>` |
+| `ring <rounds> <a,b,c,...>` | All-to-all: each listed board initiates once per round, all others respond (each pair is ranged twice per round) | `@R` / `@F`, then `@D ring <ok> <total>` |
+| `track <rounds> <tags> <anchors>` | Hub-scheduled tracking; rounds 0 runs until `stop` | `@A <period_ms> <anchors>`, `@R` / `@F`, `@K <cycle> <tag> <ok> <n>` per tag cycle, `@T <cycles>` |
+| `setcal <addr> <delay\|0> [cal_id]` | Store a board's antenna delay (0 clears it) | `@C addr result delay_in_use` |
+| `setpos <addr> <x> <y> <z> [flags]` | Send a board its position in mm. Flags: 1 store in flash, 2 capture a heartbeat, 4 clear, 8 keep (tags: no 5 s expiry). During `track`, a tag's position rides in the hub's next response to it | `@P addr result` when stored or cleared |
+| `timing [resp slot final [period_ms]]` | Show or set the exchange timing | `@G resp slot final period_ms raw` |
+| `raw <0\|1>` | Append the four DS-TWR intervals to `@R` lines | `@G ...` |
+| `stop` | Abort the running command |  |
+
+Result lines:
+
+```text
+@R <seq> <init> <resp> <mm> <fp1> <fp2> <fp3> <cir> <pacc> [<Ra> <Rb> <Da> <Db>]
+@F <seq> <init> <resp> <reason>     1 no poll, 2 no response, 3 no final,
+                                    4 no report, 5 inconsistent timestamps
+```
+
+`mm` is the DS-TWR range with the delays in use; `fp1..pacc` are the responder's raw
+receive diagnostics, which the PC turns into first-path and total receive power (a gap
+above about 10 dB flags a blocked path). Other lines: `@E` error, `@W dropped <n> lines`
+(the link was slower than the results).
+
+On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and change the
+stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags also have
+`uwb id`.
+
+## Testing with three boards
+
+1. Install the role images (guide Part 4) and power all three boards. Only the hub needs
+   to be connected to the PC (USB, or Bluetooth in range); the others only need power.
+2. Put them in a triangle with clear line of sight, at least 1 m above the floor, about
+   2 to 5 m apart. Measure the three sides with a tape.
+3. Run the steps (details in [`host/README.md`](../host/README.md)):
+
+```powershell
+python host\istcal.py scan
+python host\istcal.py delay --dist hub-anchor=2.000 --dist hub-tag=1.500 --dist anchor-tag=1.800
+python host\istcal.py layout
+python host\istcal.py track --seconds 30
+```
+
+The whole flow can be rehearsed with no boards: `python host\istcal.py --sim 3 all`.
+
+## Implementation notes
+
+- **One radio thread.** `main` owns the DW1000. The DW1000 interrupt (P0.19) only gives a
+  semaphore that wakes it; it never touches the chip, so the vendor driver's critical
+  sections stay empty on this single-core nRF52832. On the hub, command lines from the
+  shell or Bluetooth reach the radio thread through a message queue, and its answers
+  leave through a single-producer, single-consumer line queue drained by a low-priority
+  output thread, so a slow UART (about 4 ms per line) never delays a UWB slot. No atomics
+  or locks are used anywhere.
+- **No floating point on the boards.** Responders compute their own range for the fleet
+  metrics with integer math (one 64-bit division); the hub does the same for `@R`.
+  Calibration and positions are solved on the PC.
+- Source layout: `src/uwb_radio` (frames, transmit, receive, timestamps), `src/uwb_node`
+  (the exchange engine and the anchor/tag loop), `src/hub` (command set, scheduling,
+  output queue), `src/hub_ble` (the Nordic UART service link), `src/dw_port` (SPI, reset
+  and IRQ port for the vendored driver). Every function is described at its declaration.
+- Antenna delay: a board uses its stored calibration, or the nominal 16436 without one.
+  A change (`setcal`, `cal set`, BLE settings) takes effect at once, without a reboot.
+- Positions: the hub and anchors keep theirs in flash (`cal/pos`); a tag's is held in RAM
+  and expires 5 s after the last update unless flag 8 is set.
+- Ranging stalls during an OTA upload: nRF52 flash erases halt the CPU. Stop tracking
+  before updating a board.
+- A tag in tracking does not hear SETCAL or SETPOS frames (except positions in the hub's
+  response); stop tracking first.
+- The Bluetooth link is unauthenticated, like the OTA service it shares the connection
+  with. Anyone in range can command the hub.
+- Next steps not done yet: DW1000 deep sleep between tag polls (12 µA instead of 13 mA,
+  needs a wake-up and re-configuration per poll), TX power from OTP, and anchors re-ranging
+  each other during tracking to detect a moved anchor.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `CMakeLists.txt` | Picks the role and Software Type, checks the `uwb0` alias, pulls in `../fleet/fleet.cmake` |
+| `Kconfig` | Role choice, role name, Bluetooth name, hub Bluetooth link, default timing and tracking period |
+| `prj.conf` | App settings: GPIO, SPI, console, shell, stack size, hardware ID |
+| `sysbuild.conf` | Builds MCUboot as well, with the same layout and key as overAir |
+| `VERSION` | Image version: boot banner, MCUboot header, nRF Cloud Software Version |
+| `boards/decawave_dwm1001_dev.overlay` | Board layer: the `uwb0` alias, Zephyr's DW1000 driver off |
+| `src/` | See *Implementation notes* |
+| `vendor/decadriver/` | Decawave DW1000 driver (unchanged) |
 
 ## Troubleshooting
 
-- Build failure: capture the first error and its nearby lines, not just the final
-  Ninja failure. Verify you are in the nRF Connect SDK terminal used for the probe.
-- ID other than 0xdeca0130: return to the working probe to distinguish project
-  configuration from board/cable problems.
-- `exchange failed`: verify one initiator and one responder, both powered,
-  and built from this package. Read the responder console too.
-- `Late response TX` or error -ETIME: delayed TX was not armed before its deadline.
-  Keep logging, BLE, debugging breakpoints, and other work out of the exchange.
-- `Final missing/invalid`: response was scheduled but no valid matching final
-  arrived. Compare both consoles and check positioning/role pairing.
-- Stationary offset: obtain several measurements at known separations before
-  adjusting antenna delay; do not tune it to a single noisy measurement.
+| Symptom | Fix |
+| --- | --- |
+| `dwm1001_twr: no 'uwb0' devicetree alias` | The board target has no `boards/<board>.overlay`. Use `decawave_dwm1001_dev`, or add an overlay for the new board |
+| `dwm1001_twr role:` line missing or wrong in the build log | Check the Extra CMake argument (`-DCONFIG_TWR_ROLE_<ROLE>=y`) and do a **Pristine Build** |
+| `UWB unavailable (...)` at boot | The DW1000 did not come up. The board still runs Bluetooth and OTA. Power-cycle it |
+| `scan` misses a board | It is off, out of range, or tracking. Run `scan 5`; a board that never answers is not running a role image |
+| Many `@F ... 2` (no response) | Responses miss their slots. Raise the timing: `uwb timing 2500 1500 1500` |
+| `@F ... 4` (no report) for one board | The hub does not hear that board well. Move the hub or the board |
+| `@W dropped` lines during `track` | The link is slower than the results (UART: about 11 KB/s). Track fewer tags, or use a longer period (`uwb timing 1500 1000 1000 200`) |
+| Ranges too long by a constant | Uncalibrated antenna delay: run `istcal.py delay` |
+| A range reads tens of cm long, with a large rx-fp gap | Blocked path or reflection; clear the line of sight |
 
-## Source and validation
+## Source
 
-Bundled driver copied from https://github.com/foldedtoad/dwm1001
-commit 9c652504a0bd4794786e56f00b5408d8c45a411d, directory decadriver.
-Vendor source files are unchanged and retain original notices. See LICENSE
-and vendor/disclaimer.txt. Main protocol code adapts that repository's
-Decawave/RTLOC examples 05a/05b, with a new Zephyr platform port.
-
-Checks performed before delivery:
-- Host C syntax checks of both application roles against the actual vendor API
-  headers, using minimal Zephyr declarations (not a Zephyr build).
-- Host compilation of the vendor driver to inspect its external dependencies.
-- 45 synthetic DS-TWR calculations with 32/40-bit timestamp rollover and
-  +/-20 ppm clock skew; numerical error below 1 cm. This tests arithmetic only,
-  not achievable radio accuracy.
-
-Still required: build/link with your NCS toolchain, then the two-board RF test.
-This is a bench demonstration, not a calibrated or production ranging stack.
+The bundled driver is copied from [foldedtoad/dwm1001](https://github.com/foldedtoad/dwm1001),
+commit 9c652504a0bd4794786e56f00b5408d8c45a411d, directory `decadriver`. Vendor source
+files are unchanged and retain original notices; see `LICENSE` and `vendor/disclaimer.txt`.
+The ranging exchange adapts that repository's Decawave/RTLOC examples 05a/05b. The
+calibration design follows `docs/uwb-calibration-algorithms.md` and the
+"Self-Calibrating DWM1001 UWB Network on Zephyr" notes.

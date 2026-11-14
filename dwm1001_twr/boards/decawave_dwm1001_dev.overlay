@@ -1,0 +1,24 @@
+/* dwm1001_twr board layer for the DWM1001-DEV (decawave_dwm1001_dev).
+ *
+ * The app finds its UWB radio only through the `uwb0` alias, so supporting
+ * another DW1000 board means adding boards/<board>.overlay with the same
+ * alias; nothing in the code names a board. The node must provide
+ * reset-gpios; int-gpios (the DW1000 IRQ line) is optional but lets the
+ * radio thread sleep instead of polling.
+ *
+ * Zephyr uses this file instead of app.overlay for this board.
+ */
+/ {
+	aliases {
+		uwb0 = &ieee802154;
+	};
+};
+
+/* The app drives the DW1000 itself through the vendor register API; keep
+ * Zephyr's IEEE 802.15.4 driver off the chip. spi-max-frequency is the
+ * speed used after the DW1000's PLL locks; start-up runs at 2 MHz.
+ */
+&ieee802154 {
+	status = "disabled";
+	spi-max-frequency = <8000000>;
+};

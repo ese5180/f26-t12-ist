@@ -1,6 +1,6 @@
 # UWB anchor calibration and tag tracking: algorithm options
 
-Research notes for the invisible-spike-tape stage tracker (Team XII), written 2026-11-09.
+Research notes for the ist stage tracker (Team XII), written 2026-11-09.
 
 This is a survey to choose an approach from. No firmware and no new Zephyr project
 accompany it.

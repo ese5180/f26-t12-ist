@@ -1,20 +1,25 @@
 # fleet – shared OTA + Memfault layer
 
-Everything an image needs to be part of the fleet, shared by [`overAir`](../overAir)
-and [`dwm1001_twr`](../dwm1001_twr). The layer targets the **DWM1001-DEV** only
-(board target `decawave_dwm1001_dev`): its partitions and size trims assume that
-board's flash layout, and `fleet_add_to_app()` stops the build for any other board.
+The fleet layer is everything an image needs to be part of the fleet, and both
+[`overAir`](../overAir) and [`dwm1001_twr`](../dwm1001_twr) use it. Board specifics
+are kept in a devicetree board layer (below); the code assumes only a single-core
+SoC. The board in use is the **DWM1001-DEV** (`decawave_dwm1001_dev`).
+
+The step-by-step workflow (set-up, flashing overAir, building the role images,
+releasing them through nRF Cloud) is in the
+[firmware guide](../README_USER_GUIDE.md). This file is the reference for the
+layer itself and matches the guide's *Reference: the fleet layer*.
 
 * MCUboot image format and the MCUmgr (SMP) Bluetooth transport that receives the
   **next** OTA update
 * Memfault SDK, device identity, MDS diagnostics relay over BLE
 * Persistent coredump partition (the 24 KB `storage_partition` at `0x7A000`)
-* Per-board UWB calibration in a 16 KB settings partition at `0x70000` (see below)
+* Per-board UWB calibration in a 16 KB settings partition at `0x70000` (see
+  *Calibration storage*)
 * Product metrics: `power_source`, `tracking_active`, `uwb_range_samples`,
   `uwb_range_failures`, `last_uwb_range_mm`, the board position in the hub
   anchor's frame (`uwb_pos_valid`, `uwb_pos_x_mm`, `uwb_pos_y_mm`,
-  `uwb_pos_z_mm`) and the calibration state (`uwb_ant_delay`, `uwb_cal_id`).
-  [docs/nrf-cloud-setup.md](../docs/nrf-cloud-setup.md) shows how to chart them
+  `uwb_pos_z_mm`) and the calibration state (`uwb_ant_delay`, `uwb_cal_id`)
 * Checkoff shell commands: `fleet_info`, `fleet_sample`, `fleet_heartbeat`, `fleet_crash`
 
 **Every image that is sent over the air must include this layer.** MCUboot boots any
@@ -22,18 +27,76 @@ correctly signed image, so an image without it still runs, but the device can th
 longer be updated over BLE and reports nothing to nRF Cloud. Recovering it needs the
 SWD cable.
 
+## Device identity
+
+What every fleet image reports to nRF Cloud, and what `fleet_info` prints:
+
+| Field | Value | Set by |
+|---|---|---|
+| Device serial | the nRF52832 factory hardware ID, lowercase hex | `src/fleet_management.c` |
+| Software Type | `FLEET_SOFTWARE_TYPE` (default `ist`) | the app's CMakeLists.txt or the command line |
+| Software Version | `APP_VERSION_STRING` from the app's `VERSION` file | Zephyr |
+| Hardware Version | `dwm1001c-rev1` (not the Zephyr board name) | `src/fleet_management.c` |
+
+```text
+uart:~$ fleet_info
+device: c386bbc4cd613e30
+software: ist-hub 1.2.0
+hardware: dwm1001c-rev1
+```
+
+nRF Cloud only offers a release to a board whose Software Type, Hardware Version
+and (lower) Software Version match it, so the Software Type is the board's update
+track. The CMake log prints it as `fleet: software type ...`.
+
+`dwm1001_twr` sets it from its role (`ist-hub`, `-anchor`,
+`-tag`). overAir takes it from the command line; under sysbuild the variable needs
+the image-name prefix, `-DoverAir_FLEET_SOFTWARE_TYPE=ist-hub`
+(guide Part 2.2).
+
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `fleet.cmake` | Adds the files below to an app; `FLEET` option |
+| `fleet.cmake` | Adds the files below to an app; `FLEET` option; finds the board layer |
 | `fleet.conf` | Kconfig for MCUmgr, BLE, Memfault and the 200 KB-slot size trims. Holds the **Memfault project key** |
-| `fleet.overlay` | Coredump and settings partitions in the DWM1001-DEV flash layout |
+| `fleet.overlay` | Board-independent devicetree: points the Memfault coredump and settings `chosen` nodes at the board layer's partitions |
+| `boards/<board>.overlay` | Board layer: the coredump and settings partitions for that board's flash layout. `boards/decawave_dwm1001_dev.overlay` is the DWM1001-DEV |
 | `include/fleet_management.h` | App API. Without `FLEET` every call compiles to nothing |
 | `src/fleet_management.c` | Device info, heartbeat metrics, shell commands. Values shared between threads are plain `volatile` words: the nRF52832 is single-core and reads or writes an aligned word in one instruction, so no atomics are needed |
 | `src/fleet_bluetooth.c` | Advertising for SMP and MDS: `fleet_bt_start()` |
 | `src/fleet_calibration.c` | Stored antenna delay and position: `fleet_cal_get/set/clear()`, `fleet_cal_*_position()`, `cal` shell command |
 | `config/` | Memfault metric definitions and platform config |
+
+## Memfault project key
+
+The key is compiled into every image. Set `CONFIG_MEMFAULT_NCS_PROJECT_KEY` in
+[`fleet.conf`](fleet.conf) to the 32-character key from nRF Cloud
+**Settings → General → Memfault Project Key** before the first build (guide
+Part 1). It is the device-side ingestion token; never paste an account password
+or API token there. overAir and all three dwm1001_twr roles pick it up from this
+one file.
+
+## Board layer
+
+`fleet.cmake` applies `boards/<board>.overlay` for the board being built, named
+like Zephyr's own `boards/` overlays (`decawave_dwm1001_dev.overlay`, or with
+qualifiers, `decawave_dwm1001_dev_nrf52832.overlay`), followed by `fleet.overlay`.
+A board layer defines two partitions under fixed labels, both outside the MCUboot
+image slots:
+
+| Label | Use |
+|---|---|
+| `memfault_coredump_partition` | Persistent Memfault coredumps |
+| `settings_partition` | Zephyr settings: the per-board UWB calibration |
+
+A board without a layer stops the build with `fleet: no board layer for ...`.
+Builds with `-DFLEET=OFF` need no layer.
+
+The code itself is board-independent but assumes a **single-core SoC**: values
+shared between threads are plain `volatile` words, with no atomics or locks.
+`fleet_management.h` enforces this with `BUILD_ASSERT(CONFIG_MP_MAX_NUM_CPUS == 1)`.
+The size trims in `fleet.conf` are sized for the DWM1001-DEV's 200 KB image slot.
 
 ## Adding it to an app
 
@@ -70,45 +133,42 @@ these differences:
 | Build directory name | `build_dev` |
 
 From the command line, in the app's folder, using the nRF Connect SDK toolchain
-([BUILDING.md](../BUILDING.md)):
+(guide, *Reference: command-line builds*):
 
 ```powershell
 ..\tools\ncs.cmd west build -p always --no-sysbuild -b decawave_dwm1001_dev -d build_dev . -- -DFLEET=OFF
 ```
 
 This makes a plain image linked at address 0. Flashing it with the cable **overwrites
-MCUboot**. Flash a normal (sysbuild) build again before testing OTA. `-DFLEET` only
-works with `--no-sysbuild`; sysbuild builds always include fleet.
+MCUboot**. Flash a normal (sysbuild) build again before testing OTA (guide Part 2).
+`-DFLEET` only works with `--no-sysbuild`; sysbuild builds always include fleet.
 
 ## Flash budget
 
-The DWM1001 app slot holds 196,272 bytes. Sizes on NCS 3.4.0 (Nov 2026), with
-calibration storage (about 8.5 KB: settings, NVS, the MCUmgr settings group):
+The DWM1001 app slot holds 196,272 bytes. Sizes measured on NCS 3.4.0 (Nov 2026),
+with calibration storage (about 8.5 KB: settings, NVS, the MCUmgr settings group):
 
 | Image | Flash used | Free |
 |---|---|---|
 | overAir | 174,992 B (89%) | 20.8 KB |
-| dwm1001_twr hub | 191,636 B (98%) | 4.5 KB |
-| dwm1001_twr anchor | 186,332 B (95%) | 9.7 KB |
-| dwm1001_twr tag | 186,396 B (95%) | 9.6 KB |
+| dwm1001\_twr anchor | 186,332 B (95%) | 9.7 KB |
+| dwm1001\_twr tag | 186,396 B (95%) | 9.6 KB |
 
-The hub figure is from the current source. The anchor and tag figures were
-measured just before a 4-byte change to the discovery frame, and the overAir
-figure before position storage and the position metrics were added, so
-expect each to differ by a few hundred bytes after the next build.
-
-The hub is the tight one. It carries the host command set and the Nordic UART
-service on top of what the other roles have.
+These figures predate the current dwm1001\_twr ranging code and the overAir banner,
+so measure again. The ranging code dropped the software `double` math and added the
+multi-responder exchange; the hub also carries the PC command set and the Nordic
+UART service (about 2 KB, `CONFIG_TWR_HUB_BLE`), so it is the tightest image. Check
+the `FLASH:` and `RAM:` lines after every build and every feature you add.
 
 Asserts stay enabled, but their strings are stripped (`CONFIG_ASSERT_NO_*_INFO`).
-Without that the ranging images do not fit. Check the `FLASH:` line after every
-feature you add.
+Without that the ranging images do not fit.
 
 ## Calibration storage
 
 Each board keeps its UWB antenna delay in Zephyr settings (NVS) in a 16 KB
 `settings_partition` at `0x70000`, carved out of the 40 KB MCUboot scratch area
-by `fleet.overlay`. It survives OTA updates and reflashing of the image slots.
+by the board layer (`boards/decawave_dwm1001_dev.overlay`). It survives OTA
+updates and reflashing of the image slots.
 
 **Why this ships over the air:** the installed MCUboot uses swap-using-move,
 which never opens the scratch partition (MCUboot only touches it in
@@ -128,10 +188,10 @@ scratch. If it does not mount as settings, it is erased once and formatted.
 
 Three ways to write it:
 
-* **UWB, from the PC** (normal path): `host/istcal.py` sends each result to
-  the hub over Bluetooth, and the hub passes it to the board over UWB. The
-  `delay` step writes the antenna delay, the `layout` step the position. See
-  [`host`](../host/README.md).
+* **UWB, from the PC** (normal path): `host/istcal.py` sends each result to the
+  hub over USB or Bluetooth, and the hub passes it to the board over UWB
+  (`setcal`, `setpos`). The `delay` step writes the antenna delay, the `layout`
+  step the position. See [`host`](../host/README.md).
 * **Shell** on the board's USB serial port: `cal show`, `cal set <delay> [id]`,
   `cal clear` (erases the delay and the position).
 * **BLE**, with any SMP client that supports the MCUmgr settings group
@@ -149,6 +209,6 @@ there is no stored value, and storing returns `-ENOTSUP`.
 
 ## Requirements
 
-Needs **nRF Connect SDK 3.4.x**, which provides the Memfault SDK, `CONFIG_BT_MDS` and the
-`CONFIG_MEMFAULT_NCS_*` options. A plain upstream Zephyr workspace stops at Kconfig with
-"undefined symbol MEMFAULT…".
+The fleet layer needs **nRF Connect SDK 3.4.x**, which provides the Memfault SDK,
+`CONFIG_BT_MDS` and the `CONFIG_MEMFAULT_NCS_*` options. A plain upstream Zephyr
+workspace stops at Kconfig with "undefined symbol MEMFAULT…".

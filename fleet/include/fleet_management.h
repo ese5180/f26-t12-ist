@@ -37,6 +37,13 @@ struct fleet_uwb_cal {
 
 #ifdef FLEET_ENABLED
 
+#include <zephyr/toolchain.h>
+
+/* Values shared between threads are plain `volatile` words, with no atomics
+ * or locks. That is only safe on a single-core SoC such as the nRF52832.
+ */
+BUILD_ASSERT(CONFIG_MP_MAX_NUM_CPUS == 1, "the fleet layer assumes a single-core SoC");
+
 /* ---- Calibration storage (fleet_calibration.c) ---- */
 
 /* Read the stored antenna-delay calibration into *cal.

@@ -1,4 +1,8 @@
 {
     "terminal.integrated.stickyScroll.enabled": false,
-    "cmake.ignoreCMakeListsMissing": true
+    "cmake.ignoreCMakeListsMissing": true,
+    "nrf-connect.applications": [
+        "${workspaceFolder}/overAir",
+        "${workspaceFolder}/dwm1001_twr"
+    ]
 }
