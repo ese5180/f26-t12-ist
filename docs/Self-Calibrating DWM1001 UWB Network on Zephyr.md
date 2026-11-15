@@ -1,6 +1,6 @@
 # Self-Calibrating DWM1001 UWB Network on Zephyr
 
-Nov 8, 2026 · @Alex
+Nov 8, 2026
 
 ## Summary
 

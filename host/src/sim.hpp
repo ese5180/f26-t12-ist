@@ -1,0 +1,122 @@
+// A simulated hub and boards that speak the hub's `@` line protocol.
+//
+// Used by `istcal --sim ...` and the tests, so the whole host flow (identify,
+// bench calibration, field calibration, tracking) runs without hardware. Each
+// simulated board has a true position and a true antenna delay; measured
+// ranges follow the same model as the firmware's: true distance plus both
+// boards' delay errors, Gaussian noise and occasional multipath outliers.
+//
+// Like the real hub, the simulated one only works with boards it has
+// identified (`scan`) and has the `mode` command.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "generator.hpp"
+#include "protocol.hpp"
+#include "solve.hpp"
+
+namespace ist {
+
+constexpr const char* SIM_FW_VERSION = "1.3.0";
+
+class Rng {
+public:
+    explicit Rng(uint64_t seed) : e_(seed) {}
+    double random();                          // [0, 1)
+    double uniform(double a, double b);
+    double gauss(double mu, double sigma);
+    int randint(int a, int b);                // a..b inclusive
+    uint64_t bits64() { return e_(); }
+
+private:
+    std::mt19937_64 e_;
+    std::optional<double> spare_;
+};
+
+struct SimBoard {
+    int addr = 0;
+    std::string hwid;
+    std::string role;
+    Vec3 pos{};
+    double true_delay = 0;                 // per-direction delay that would be exact
+    int delay = ANT_DELAY_NOMINAL;         // programmed
+    long long cal_id = 0;
+    uint32_t otp = 0;
+    std::optional<std::array<int, 3>> stored;
+    // While tracking: an ellipse (cx, cy, rx, ry, rad/s). ry = 0 moves the tag
+    // back and forth along x, for the one-dimensional setup.
+    std::optional<std::array<double, 5>> motion;
+
+    // Position at time t; no t (calibration) means standing still.
+    Vec3 where(std::optional<double> t) const;
+};
+
+// One hub, then anchors, then tags. Give the counts, or just the total n (at
+// least 3), which is split about evenly. Throws std::invalid_argument.
+std::vector<SimBoard> default_layout(std::optional<int> n, int seed = 1,
+                                     std::optional<int> anchors = std::nullopt,
+                                     std::optional<int> tags = std::nullopt);
+
+class SimHub {
+public:
+    explicit SimHub(std::vector<SimBoard> boards, int seed = 2, bool pace = false);
+
+    std::vector<SimBoard> boards;
+    double noise = 0.02;
+    double outlier_rate = 0.02;
+    double fail_rate = 0.01;
+    int period_ms = 100;
+    double t = 0.0;
+    int seq = 0;
+    bool raw = false;
+    bool moving = false;   // tags move only while tracking
+    bool pace = false;     // run tracking in real time (interactive use)
+    bool stop = false;     // set by the link: end the running command
+    std::string mode = "idle";
+    std::set<int> identified;  // filled by scan
+    std::set<int> silent;      // boards that do not answer a scan
+
+    SimBoard& hub() { return boards[0]; }
+    SimBoard& board(int addr);
+    double truth(int a, int b) const;   // true distance between two still boards
+
+    // The answer lines of one command, produced as they are read.
+    Generator<std::string> handle(std::string line);
+
+private:
+    Rng rng_;
+
+    std::string id_line();
+    std::string hello(const SimBoard& b);
+    std::string diag(double dist, bool nlos);
+    std::pair<double, bool> measure(const SimBoard& a, const SimBoard& b);
+    std::pair<std::vector<std::string>, int> exchange(const SimBoard& init,
+                                                      const std::vector<SimBoard*>& resp);
+    SimBoard* use_board(const std::string& s);
+    std::vector<SimBoard*> use_boards(const std::string& s);
+    std::pair<std::vector<SimBoard*>, std::vector<SimBoard*>> roster();
+    std::string status();
+
+    Generator<std::string> dispatch(std::string cmd, std::vector<std::string> args);
+    Generator<std::string> cmd_scan(std::vector<std::string> args);
+    Generator<std::string> cmd_mode(std::vector<std::string> args);
+    Generator<std::string> cmd_pair(std::vector<std::string> args);
+    Generator<std::string> cmd_ring(std::vector<std::string> args);
+    Generator<std::string> cmd_track(std::vector<std::string> args);
+    Generator<std::string> cmd_setcal(std::vector<std::string> args);
+    Generator<std::string> cmd_setpos(std::vector<std::string> args);
+    Generator<std::string> ring(int rounds, std::vector<SimBoard*> bs, std::string name,
+                                std::vector<SimBoard*> tags);
+    Generator<std::string> track(int rounds, std::vector<SimBoard*> tags,
+                                 std::vector<SimBoard*> anchors);
+};
+
+}  // namespace ist

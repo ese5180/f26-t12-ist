@@ -1,0 +1,1591 @@
+#include "app.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <iostream>
+#include <limits>
+#include <set>
+#include <sstream>
+
+#include "sim.hpp"
+
+namespace ist {
+
+namespace {
+
+const char* AXES = "xyz";
+const double RANGE_SIGMA = 0.10;  // range noise assumed by the tracking filter (m)
+const double NaN = std::numeric_limits<double>::quiet_NaN();
+
+std::string dim_name(int dim) {
+    switch (dim) {
+        case 1: return "1D (a line)";
+        case 2: return "2D (a plane)";
+        default: return "3D";
+    }
+}
+
+std::string names_of(const std::vector<Board*>& bs) {
+    std::vector<std::string> n;
+    for (auto b : bs) n.push_back(b->name);
+    return join(n, ", ");
+}
+
+void write_text(const fs::path& p, const std::string& text) {
+    std::ofstream f(p, std::ios::binary);
+    f << text;
+}
+
+std::string read_text(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+Json vec_json(const Vec3& v) {
+    Json a = Json::array();
+    for (double x : v) a.push_back(x);
+    return a;
+}
+
+Vec3 json_vec(const Json& j) { return {j[0].as_double(), j[1].as_double(), j[2].as_double()}; }
+
+}  // namespace
+
+Done is_done(char kind, const char* first) {
+    std::string f = first ? first : "";
+    bool has_first = first != nullptr;
+    return [kind, f, has_first](const Message& m) {
+        return as_simple(m, kind, has_first ? f.c_str() : nullptr) != nullptr;
+    };
+}
+
+// --------------------------------------------------------------------------
+// Session
+// --------------------------------------------------------------------------
+
+Session::Session(std::shared_ptr<Link> l, fs::path o, const std::string& command, bool v)
+    : link(std::move(l)), out(std::move(o)), verbose(v) {
+    fs::create_directories(out);
+    begin(command);
+    load_roster();
+    set_verbose(v);
+}
+
+Session::~Session() { close(); }
+
+void Session::begin(const std::string& command) {
+    std::string stamp = local_time("%Y%m%d-%H%M%S");
+    fs::path dir = out / std::format("{}-{}", stamp, command);
+    int n = 1;
+    while (fs::exists(dir)) {
+        ++n;
+        dir = out / std::format("{}-{}-{}", stamp, command, n);
+    }
+    fs::create_directories(dir);
+    run_dir = dir;
+    link->set_log(nullptr);
+    if (log_.is_open()) log_.close();
+    log_.open(run_dir / "raw.log", std::ios::binary);
+    link->set_log(&log_);
+}
+
+void Session::set_verbose(bool on) {
+    verbose = on;
+    if (on)
+        link->set_echo([](const std::string& line) { say("    hub " + line); });
+    else
+        link->set_echo({});
+}
+
+void Session::close() {
+    if (link) {
+        link->set_log(nullptr);
+        link->set_echo({});
+    }
+    if (log_.is_open()) log_.close();
+}
+
+void Session::load_roster() {
+    fs::path p = out / "roster.json";
+    if (!fs::exists(p)) return;
+    try {
+        auto j = Json::parse(read_text(p));
+        roster.clear();
+        for (auto& d : j.elements()) roster.push_back(Board::from_json(d));
+    } catch (const std::exception& e) {
+        warn(std::format("{} is unreadable ({}): ignored", p.string(), e.what()));
+        roster.clear();
+    }
+}
+
+void Session::save_roster() {
+    Json a = Json::array();
+    for (auto& b : roster) a.push_back(b.to_json());
+    std::string data = a.dump(2);
+    write_text(out / "roster.json", data);
+    write_text(run_dir / "roster.json", data);
+}
+
+Board& Session::board(const std::string& key_) {
+    std::string key = lower(trim(key_));
+    for (auto& b : roster) {
+        int same_role = 0;
+        for (auto& x : roster) same_role += x.role == b.role;
+        if (key == b.name || key == hex4(b.addr) || (key == b.role && same_role == 1)) return b;
+    }
+    std::vector<std::string> n;
+    for (auto& b : roster) n.push_back(b.name);
+    throw Abort(std::format("unknown board '{}'; identified: {}", key, join(n, ", ")));
+}
+
+std::string Session::name(int addr) const {
+    for (auto& b : roster)
+        if (b.addr == addr) return b.name;
+    return hex4(addr);
+}
+
+Board& Session::hub() {
+    for (auto& b : roster)
+        if (b.role == "hub") return b;
+    throw Abort("no hub in the roster; run scan");
+}
+
+static std::vector<Board*> by_role(std::vector<Board>& roster, const std::string& role) {
+    std::vector<Board*> out;
+    for (auto& b : roster)
+        if (b.role == role) out.push_back(&b);
+    std::stable_sort(out.begin(), out.end(), [](Board* a, Board* b) { return a->addr < b->addr; });
+    return out;
+}
+
+std::vector<Board*> Session::anchors() { return by_role(roster, "anchor"); }
+std::vector<Board*> Session::tags() { return by_role(roster, "tag"); }
+
+std::vector<Board*> Session::fixed() {
+    std::vector<Board*> res;
+    for (auto& b : roster)
+        if (b.role == "hub") res.push_back(&b);
+    for (auto a : anchors()) res.push_back(a);
+    return res;
+}
+
+std::map<int, int> Session::delays() const {
+    std::map<int, int> d;
+    for (auto& b : roster) d[b.addr] = b.delay;
+    return d;
+}
+
+std::vector<Message> Session::run(const std::string& cmd, const Done& done, double idle, const OnMsg& on_msg) {
+    link->drain();
+    try {
+        link->send(cmd);
+    } catch (const LinkError& e) {
+        throw Abort(e.what());
+    }
+    std::vector<Message> msgs;
+    double last = now();
+    auto words = split_ws(cmd);
+    while (true) {
+        check_interrupt();
+        auto line = link->read_line(0.2);
+        if (!line) {
+            if (!link->alive) throw Abort(std::format("the {} link to the hub was lost", link->name));
+            if (now() - last > idle)
+                throw Abort(std::format("no answer from the hub for {:.0f} s after '{}'", idle, cmd));
+            continue;
+        }
+        auto msg = parse_line(*line, now());
+        if (!msg) continue;
+        last = now();
+        if (auto e = as_simple(*msg, 'E')) {
+            std::string text = join(e->fields, " ");
+            if (text.find("unknown command") != std::string::npos && !words.empty() && words[0] == "mode")
+                throw Abort("the hub firmware has no `mode` command: update the hub to dwm1001_twr 1.3.0 or later");
+            throw Abort(std::format("hub: {} (command '{}')", text, cmd));
+        }
+        if (auto w = as_simple(*msg, 'W')) warn("hub: " + join(w->fields, " "));
+        msgs.push_back(*msg);
+        if (on_msg) on_msg(msgs.back());
+        if (done(msgs.back())) return msgs;
+    }
+}
+
+void Session::stop_hub(double wait) {
+    try {
+        link->send("mode idle");
+    } catch (const LinkError&) {
+        return;
+    }
+    double end = now() + wait;
+    double quiet = now();
+    while (now() < end && now() - quiet < 1.0) {
+        auto line = link->read_line(0.1);
+        if (!line) continue;
+        quiet = now();
+        auto m = parse_line(*line);
+        // @T is followed by @M idle when a mode was running.
+        if (m && (as_simple(*m, 'T') || as_simple(*m, 'M', "idle"))) end = std::min(end, now() + 0.3);
+    }
+}
+
+std::vector<Board>& Session::identify(int rounds, bool quiet) {
+    auto done = is_done('D', "scan");
+    std::string cmd = std::format("scan {}", rounds);
+    std::vector<Message> msgs;
+    try {
+        msgs = run(cmd, done, 5.0);
+    } catch (const Abort& e) {
+        if (std::string(e.what()).find("busy") == std::string::npos) throw;
+        say("the hub is busy (a mode is running): stopping it first");
+        stop_hub();
+        msgs = run(cmd, done, 5.0);
+    }
+    std::vector<Board> boards;
+    for (auto& m : msgs) {
+        if (auto b = std::get_if<Board>(&m)) {
+            auto it = std::find_if(boards.begin(), boards.end(), [&](const Board& x) { return x.addr == b->addr; });
+            if (it != boards.end())
+                *it = *b;
+            else
+                boards.push_back(*b);
+        }
+    }
+    roster = boards;
+    assign_names(roster);
+    save_roster();
+    if (!quiet) print_roster(*this);
+    return roster;
+}
+
+std::vector<std::string> Session::hub_mode() {
+    auto msgs = run("mode", is_done('M'), 3.0);
+    return std::get<Simple>(msgs.back()).fields;
+}
+
+// --------------------------------------------------------------------------
+// scan: identify the boards
+// --------------------------------------------------------------------------
+
+void assign_names(std::vector<Board>& boards) {
+    for (const char* role : {"anchor", "tag"}) {
+        auto group = by_role(boards, role);
+        for (size_t i = 0; i < group.size(); ++i)
+            group[i]->name = group.size() > 1 ? std::format("{}{}", role, i + 1) : role;
+    }
+    for (auto& b : boards)
+        if (b.role == "hub") b.name = "hub";
+}
+
+static int role_rank(const std::string& r) {
+    if (r == "hub") return 0;
+    if (r == "anchor") return 1;
+    if (r == "tag") return 2;
+    return 3;
+}
+
+void print_roster(Session& s) {
+    say(std::format("{} boards identified:", s.roster.size()));
+    say(std::format("  {:<9} {:<5} {:<7} {:<17} {:>6} {:>7} {:>10}  field position (mm)", "name", "addr",
+                    "role", "hardware id", "delay", "factory", "bench cal"));
+    std::vector<const Board*> sorted;
+    for (auto& b : s.roster) sorted.push_back(&b);
+    std::stable_sort(sorted.begin(), sorted.end(), [](const Board* a, const Board* b) {
+        return std::make_pair(role_rank(a->role), a->addr) < std::make_pair(role_rank(b->role), b->addr);
+    });
+    for (auto b : sorted) {
+        auto fac = b->factory_delay();
+        std::string pos = b->has_pos ? std::format("{} {} {}", b->pos_mm[0], b->pos_mm[1], b->pos_mm[2]) : "-";
+        say(std::format("  {:<9} {:04x}  {:<7} {:<17} {:>6} {:>7} {:>10}  {}", b->name, b->addr, b->role,
+                        b->hwid, b->delay, fac ? std::to_string(*fac) : "-",
+                        b->cal_id ? std::to_string(b->cal_id) : "-", pos));
+    }
+    int na = static_cast<int>(s.anchors().size()), nt = static_cast<int>(s.tags().size());
+    int dim = max_dim(na);
+    if (dim)
+        say(std::format("  {} anchor(s), {} tag(s): calibration and tracking in {}", na, nt, dim_name(dim)));
+    int hubs = 0;
+    for (auto& b : s.roster) hubs += b.role == "hub";
+    if (na < 1 || nt < 1 || hubs != 1)
+        warn("the smallest working set is one hub, one anchor and one tag (one more dimension per extra "
+             "anchor, up to three)");
+    std::set<std::string> hw;
+    std::set<int> ad;
+    for (auto& b : s.roster) {
+        hw.insert(b.hwid);
+        ad.insert(b.addr);
+    }
+    if (hw.size() != s.roster.size()) warn("two boards report the same hardware ID");
+    if (ad.size() != s.roster.size()) warn("two boards have the same UWB address");
+}
+
+static void identify_briefly(Session& s) {
+    s.identify(3, true);
+    int na = static_cast<int>(s.anchors().size()), nt = static_cast<int>(s.tags().size());
+    int dim = max_dim(na);
+    say(std::format("{} boards identified: hub, {} anchor(s), {} tag(s){}", s.roster.size(), na, nt,
+                    dim ? " -> " + dim_name(dim) : ""));
+}
+
+int pick_dim(Session& s, int requested, std::optional<int> n_anchors) {
+    int na = n_anchors ? *n_anchors : static_cast<int>(s.anchors().size());
+    int most = max_dim(na);
+    if (most < 1) throw Abort("no anchor identified: one hub, one anchor and one tag are the minimum");
+    if (requested && requested > most)
+        throw Abort(std::format("--dim {} needs {} anchors besides the hub; {} identified", requested,
+                                requested, na));
+    return requested ? requested : most;
+}
+
+void cmd_status(Session& s, const Args&) {
+    s.identify();
+    auto f = s.hub_mode();
+    while (f.size() < 4) f.push_back("?");
+    say(std::format("\nhub mode: {}   (hub firmware reports {} dimension(s), {} anchor(s), {} tag(s))", f[0],
+                    f[1], f[2], f[3]));
+    std::vector<std::string> uncal;
+    for (auto& b : s.roster)
+        if (!b.cal_id) uncal.push_back(b.name);
+    size_t ncal = s.roster.size() - uncal.size();
+    say(std::format("bench calibration (antenna delays): {} of {} boards{}", ncal, s.roster.size(),
+                    uncal.empty() ? "" : "; not calibrated: " + join(uncal, ", ")));
+    auto lay = load_layout(s);
+    if (!lay) {
+        say("field calibration (anchor positions): none");
+        return;
+    }
+    say(std::format("field calibration (anchor positions): {}, {}, fit rms {:.1f} cm",
+                    dim_name(static_cast<int>(lay->at("dim").as_int())), lay->at("time").as_string(),
+                    lay->at("rms_m").as_double() * 100));
+    for (auto& [name, d] : lay->at("boards").items()) {
+        Vec3 p = json_vec(d.at("pos_m"));
+        std::vector<std::string> parts;
+        for (int i = 0; i < 3; ++i) parts.push_back(std::format("{} {:7.3f}", AXES[i], p[i]));
+        say(std::format("  {:<9} {}", name, join(parts, "  ")));
+    }
+}
+
+// --------------------------------------------------------------------------
+// Ranging: bench and field modes
+// --------------------------------------------------------------------------
+
+static fs::path write_ranges(Session& s, const std::vector<Range>& ranges, const std::string& name = "ranges.csv") {
+    fs::path p = s.run_dir / name;
+    std::ofstream f(p, std::ios::binary);
+    f << "t,seq,init,resp,init_name,resp_name,mm,fp_dbm,rx_dbm,nlos_db,ra,rb,da,db\r\n";
+    for (auto& r : ranges) {
+        auto [fp, rx] = r.diag.powers_dbm();
+        f << std::format("{:.3f},{},{:04x},{:04x},{},{},{},{:.1f},{:.1f},{:.1f}", r.t, r.seq, r.init, r.resp,
+                         s.name(r.init), s.name(r.resp), r.mm, fp, rx, rx - fp);
+        if (r.raw)
+            f << std::format(",{},{},{},{}", (*r.raw)[0], (*r.raw)[1], (*r.raw)[2], (*r.raw)[3]);
+        else
+            f << ",,,,";
+        f << "\r\n";
+    }
+    return p;
+}
+
+// Diagnostics are kept as powers in the CSV; rebuild a Diag that reproduces
+// them (the solver only needs the difference).
+static Diag diag_for(double nlos_db) {
+    long long pacc = 100, cir = 10000;
+    double rx_lin = static_cast<double>(cir) * 131072.0;
+    double fp_sum = rx_lin / std::pow(10, nlos_db / 10);
+    long long f = static_cast<long long>(std::sqrt(fp_sum / 3));
+    return Diag{f, f, f, cir, pacc};
+}
+
+static std::vector<Range> read_ranges(const fs::path& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw Abort(std::format("cannot read {}", path.string()));
+    std::string line;
+    std::vector<std::string> head;
+    std::vector<Range> out;
+    auto col = [&](const std::vector<std::string>& row, const char* name) -> const std::string& {
+        auto it = std::find(head.begin(), head.end(), name);
+        if (it == head.end() || static_cast<size_t>(it - head.begin()) >= row.size())
+            throw Abort(std::format("{}: no column '{}'", path.string(), name));
+        return row[static_cast<size_t>(it - head.begin())];
+    };
+    while (std::getline(f, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        auto row = split(line, ',');
+        if (head.empty()) {
+            head = row;
+            continue;
+        }
+        try {
+            Range r;
+            r.seq = to_int(col(row, "seq"));
+            r.init = to_int(col(row, "init"), 16);
+            r.resp = to_int(col(row, "resp"), 16);
+            r.mm = to_int(col(row, "mm"));
+            r.diag = diag_for(to_double(col(row, "nlos_db")));
+            r.t = to_double(col(row, "t"));
+            out.push_back(r);
+        } catch (const std::invalid_argument&) {
+            throw Abort(std::format("{}: bad row '{}'", path.string(), line));
+        }
+    }
+    return out;
+}
+
+static std::vector<Range> run_ranging(Session& s, const std::string& cmd, const std::string& what, const Done& done) {
+    say(what + " ...");
+    double t0 = now();
+    std::vector<Message> msgs;
+    try {
+        msgs = s.run(cmd, done, 8.0);
+    } catch (const Interrupted&) {
+        say("interrupted: stopping the hub");
+        s.stop_hub();
+        throw Abort("interrupted");
+    }
+    std::vector<Range> ranges;
+    std::vector<std::pair<std::string, int>> why;
+    int nfail = 0;
+    for (auto& m : msgs) {
+        if (auto r = std::get_if<Range>(&m)) ranges.push_back(*r);
+        if (auto f = std::get_if<Fail>(&m)) {
+            ++nfail;
+            auto it = std::find_if(why.begin(), why.end(), [&](auto& kv) { return kv.first == f->why(); });
+            if (it == why.end())
+                why.emplace_back(f->why(), 1);
+            else
+                ++it->second;
+        }
+    }
+    say(std::format("  {} of {} ranges in {:.1f} s", ranges.size(), ranges.size() + nfail, now() - t0));
+    if (!why.empty()) {
+        std::vector<std::string> parts;
+        for (auto& [k, v] : why) parts.push_back(std::format("{} {}", v, k));
+        say("  failed: " + join(parts, ", "));
+    }
+    write_ranges(s, ranges);
+    return ranges;
+}
+
+std::vector<Range> run_ring(Session& s, const std::vector<Board*>& boards, int rounds) {
+    if (boards.size() < 2) throw Abort("ranging needs at least two boards");
+    std::vector<std::string> lst;
+    for (auto b : boards) lst.push_back(hex4(b->addr));
+    return run_ranging(s, std::format("ring {} {}", rounds, join(lst, ",")),
+                       std::format("ranging all pairs of {} boards ({}), {} rounds", boards.size(),
+                                   names_of(boards), rounds),
+                       is_done('D', "ring"));
+}
+
+static std::vector<Board*> all_boards(Session& s) {
+    std::vector<Board*> out;
+    for (auto& b : s.roster) out.push_back(&b);
+    return out;
+}
+
+static std::vector<Range> run_bench(Session& s, int rounds) {
+    return run_ranging(s, std::format("mode bench {}", rounds),
+                       std::format("bench calibration mode: all pairs of {} boards ({}), {} rounds",
+                                   s.roster.size(), names_of(all_boards(s)), rounds),
+                       is_done('M', "idle"));
+}
+
+static std::vector<Range> run_field(Session& s, int rounds) {
+    auto tags = s.tags();
+    std::string t = tags.empty() ? "" : std::format(" and {} tag(s)", tags.size());
+    auto fixed = s.fixed();
+    return run_ranging(s, std::format("mode field {}", rounds),
+                       std::format("field calibration mode: {} fixed boards ({}){}, {} rounds", fixed.size(),
+                                   names_of(fixed), t, rounds),
+                       is_done('M', "idle"));
+}
+
+static void print_stats(Session& s, const PairStats& stats) {
+    say(std::format("  {:<20} {:>5} {:>9} {:>9} {:>9}", "pair", "n", "mean (m)", "std (cm)", "rx-fp dB"));
+    std::vector<std::pair<Pair, PairStat>> items(stats.begin(), stats.end());
+    std::stable_sort(items.begin(), items.end(), [&](auto& a, auto& b) {
+        return std::make_pair(s.name(a.first.first), s.name(a.first.second)) <
+               std::make_pair(s.name(b.first.first), s.name(b.first.second));
+    });
+    for (auto& [p, st] : items) {
+        bool flag = (!std::isnan(st.std) && st.std > 0.10) || st.nlos_db > 10;
+        say(std::format("  {:<20} {:>5} {:>9.3f} {:>9.1f} {:>9.1f}{}", s.name(p.first) + "-" + s.name(p.second),
+                        st.n, st.mean, st.std * 100, st.nlos_db, flag ? "  multipath?" : ""));
+    }
+}
+
+static std::vector<Range> pooled(const std::vector<std::vector<Range>>& sessions) {
+    std::vector<Range> all;
+    for (auto& s : sessions) all.insert(all.end(), s.begin(), s.end());
+    return all;
+}
+
+// --------------------------------------------------------------------------
+// Calibration corrections
+// --------------------------------------------------------------------------
+
+double correction_m(const std::map<int, int>& delays, int a, int b) {
+    auto get = [&](int x) {
+        auto it = delays.find(x);
+        return it == delays.end() ? ANT_DELAY_NOMINAL : it->second;
+    };
+    return M_PER_DTU * ((get(a) - ANT_DELAY_NOMINAL) + (get(b) - ANT_DELAY_NOMINAL));
+}
+
+bool calibrated(const Session& s) {
+    for (auto& b : s.roster)
+        if (b.delay != ANT_DELAY_NOMINAL) return true;
+    return false;
+}
+
+// --------------------------------------------------------------------------
+// bench: antenna-delay calibration
+// --------------------------------------------------------------------------
+
+static Vec3 parse_vec(const std::string& text, const std::string& what) {
+    std::vector<double> v;
+    for (auto& x : split(text, ',')) {
+        double d;
+        if (!parse_double(x, d)) {
+            v.clear();
+            break;
+        }
+        v.push_back(d);
+    }
+    if (v.empty() || v.size() > 3) throw Abort(what + ": expected x[,y[,z]] in metres, e.g. 2.0 or 2.0,1.5");
+    v.resize(3, 0.0);
+    return {v[0], v[1], v[2]};
+}
+
+// --pos / --anchor NAME=x[,y[,z]] -> {address: position}.
+static std::map<int, Vec3> parse_named(Session& s, const std::vector<std::string>& items, const std::string& opt) {
+    std::map<int, Vec3> out;
+    for (auto& it : items) {
+        auto eq = it.find('=');
+        if (eq == std::string::npos) throw Abort(std::format("{} '{}': expected name=x[,y[,z]]", opt, it));
+        out[s.board(it.substr(0, eq)).addr] = parse_vec(it.substr(eq + 1), std::format("{} '{}'", opt, it));
+    }
+    return out;
+}
+
+// Known distances: every pair of boards with a --pos, then --dist.
+static std::map<Pair, double> parse_dists(Session& s, const std::vector<std::string>& items,
+                                          const std::map<int, Vec3>& pos = {}) {
+    std::map<Pair, double> out;
+    for (auto& [a, pa] : pos)
+        for (auto& [b, pb] : pos)
+            if (a < b) out[{a, b}] = dist(pa, pb);
+    for (auto& it : items) {
+        auto bad = [&] { return Abort(std::format("--dist '{}': expected name-name=metres, e.g. hub-anchor=2.000", it)); };
+        auto parts = split(it, '=');
+        if (parts.size() != 2) throw bad();
+        auto names = split(parts[0], '-');
+        double d;
+        if (names.size() != 2 || !parse_double(parts[1], d)) throw bad();
+        Board& ba = s.board(names[0]);
+        Board& bb = s.board(names[1]);
+        out[{std::min(ba.addr, bb.addr), std::max(ba.addr, bb.addr)}] = d;
+    }
+    return out;
+}
+
+// Range-offset prior per board from its factory (OTP) delay.
+static Prior priors(const std::vector<Board>& boards, double sigma) {
+    Prior out;
+    for (auto& b : boards) {
+        auto fac = b.factory_delay();
+        out[b.addr] = fac ? std::make_pair(M_PER_DTU * (*fac - b.delay), sigma) : std::make_pair(0.0, 0.30);
+    }
+    return out;
+}
+
+// Store antenna delays on the boards (0 clears a board's calibration).
+static void apply_delays(Session& s, const std::vector<std::pair<int, int>>& updates) {
+    long long cal_id = std::stoll(local_time("%Y%m%d"));
+    for (auto& [addr, d] : updates) {
+        Board* b = nullptr;
+        for (auto& x : s.roster)
+            if (x.addr == addr) b = &x;
+        auto msgs = s.run(std::format("setcal {:04x} {} {}", addr, d, d ? cal_id : 0), is_done('C'), 3.0);
+        const Simple* res = nullptr;
+        for (auto& m : msgs)
+            if (auto c = as_simple(m, 'C')) res = c;
+        int rc = res && res->fields.size() > 1 ? to_int(res->fields[1]) : -1;
+        int in_use = res && res->fields.size() > 2 ? to_int(res->fields[2]) : 0;
+        if (rc != 0) {
+            warn(std::format("{}: storing the delay failed ({})", b->name, rc));
+        } else {
+            b->delay = in_use;
+            b->cal_id = d ? cal_id : 0;
+            say(std::format("  {}: {} {}{}", b->name, d ? "stored" : "cleared, now", in_use,
+                            d ? std::format(" (cal_id {})", cal_id) : ""));
+        }
+    }
+    s.save_roster();
+}
+
+// Links for the layout solver. Fixed boards keep one position across
+// sessions; a tag gets a new position in each session (it may have moved).
+// `only` limits the boards; `uncorrected` puts the antenna-delay corrections
+// back, as if the boards were not bench-calibrated.
+static std::vector<LayoutLink> session_links(Session& s, const std::vector<std::vector<Range>>& sessions,
+                                             const std::optional<std::set<int>>& only = std::nullopt,
+                                             bool uncorrected = false) {
+    std::map<int, std::string> roles;
+    for (auto& b : s.roster) roles[b.addr] = b.role;
+    auto is_tag = [&](int a) {
+        auto it = roles.find(a);
+        return it != roles.end() && it->second == "tag";
+    };
+    auto delays = s.delays();
+    std::vector<LayoutLink> links;
+    for (size_t k = 0; k < sessions.size(); ++k) {
+        for (auto& [p, st] : pair_stats(sessions[k])) {
+            int a = p.first, c = p.second;
+            if (only && (!only->count(a) || !only->count(c))) continue;
+            Node ka = is_tag(a) ? Node(static_cast<int>(k), a) : Node(a);
+            Node kc = is_tag(c) ? Node(static_cast<int>(k), c) : Node(c);
+            double mean = st.mean + (uncorrected ? correction_m(delays, a, c) : 0.0);
+            links.push_back({ka, kc, a, c, mean, st.var_mean() + 0.02 * 0.02});
+        }
+    }
+    return links;
+}
+
+static std::vector<std::vector<Range>> load_sessions(const std::vector<std::string>& files) {
+    std::vector<std::vector<Range>> sessions;
+    size_t n = 0;
+    for (auto& p : files) {
+        sessions.push_back(read_ranges(p));
+        n += sessions.back().size();
+    }
+    say(std::format("using {} ranges from {} file(s)", n, sessions.size()));
+    return sessions;
+}
+
+std::optional<DelayResult> cmd_bench(Session& s, const Args& args) {
+    identify_briefly(s);
+    if (s.roster.size() < 2) throw Abort("bench calibration needs the hub and at least one identified board");
+    if (args.clear) {
+        say(std::format("\nclearing the stored antenna delays (back to the nominal {}):", ANT_DELAY_NOMINAL));
+        std::vector<std::pair<int, int>> zero;
+        for (auto& b : s.roster) zero.emplace_back(b.addr, 0);
+        apply_delays(s, zero);
+        return std::nullopt;
+    }
+    auto known = parse_dists(s, args.dist, parse_named(s, args.pos, "--pos"));
+    std::vector<std::vector<Range>> sessions;
+    if (!args.data.empty())
+        sessions = load_sessions(args.data);
+    else
+        sessions.push_back(run_bench(s, args.rounds));
+    Prior prior = priors(s.roster, args.prior_sigma);
+    auto pstats = pair_stats(pooled(sessions));
+    print_stats(s, pstats);
+
+    std::optional<DelayResult> res;
+    std::map<int, double> b, sig;
+    if (!known.empty()) {
+        res = solve_delays(pstats, known, prior);
+        b = res->b;
+        sig = res->sigma;
+        say(std::format("\nantenna delays from {} measured distance(s) ({:+d} spare equations; the factory "
+                        "value fills the rest)",
+                        res->used.size(), res->spare));
+        for (auto& [p, e] : res->residual)
+            say(std::format("  residual {}-{}: {:+.1f} cm", s.name(p.first), s.name(p.second), e * 100));
+        for (auto& [p, why] : res->dropped)
+            warn(std::format("{}-{} not used: {}", s.name(p.first), s.name(p.second), why));
+        if (res->spare < 0)
+            warn("fewer measured distances than boards: boards without a tape-measured link keep their "
+                 "factory delay. Give every board a --pos, or every pair a --dist.");
+    } else {
+        int dim = pick_dim(s, args.dim);
+        say(std::format("\nno --pos or --dist given: self-calibration of delays and layout together, in {}",
+                        dim_name(dim)));
+        LayoutResult lay;
+        try {
+            std::vector<Node> order;
+            for (auto f : s.fixed()) order.push_back(Node(f->addr));
+            LayoutOptions o;
+            o.dim = dim;
+            o.estimate_delays = true;
+            o.prior = prior;
+            o.side = args.side;
+            lay = solve_layout(session_links(s, sessions), order, {}, o);
+        } catch (const SolveError& e) {
+            throw Abort(std::format("bench: {}", e.what()));
+        }
+        b = lay.b;
+        sig = lay.sigma_b;
+        for (auto& note : lay.notes) warn(note);
+        say(std::format("  layout fit rms {:.1f} cm, {} links, {} unknowns", lay.rms * 100, lay.links, lay.unknowns));
+    }
+
+    std::vector<std::pair<int, int>> updates;
+    say(std::format("\n  {:<9} {:>6} {:>12} {:>6} {:>6}", "board", "delay", "offset (cm)", "+-", "new"));
+    for (auto& bd : s.roster) {
+        if (!b.count(bd.addr)) continue;
+        int nd = static_cast<int>(std::nearbyint(bd.delay + b[bd.addr] / M_PER_DTU));
+        nd = std::clamp(nd, ANT_DELAY_MIN, ANT_DELAY_MAX);
+        updates.emplace_back(bd.addr, nd);
+        double sg = sig.count(bd.addr) ? sig[bd.addr] : NaN;
+        say(std::format("  {:<9} {:>6} {:>12.1f} {:>6.1f} {:>6}", bd.name, bd.delay, b[bd.addr] * 100, sg * 100, nd));
+    }
+    Json result = Json::object();
+    result["time"] = local_time("%Y-%m-%d %H:%M:%S");
+    Json jk = Json::object();
+    for (auto& [p, d] : known) jk[s.name(p.first) + "-" + s.name(p.second)] = d;
+    result["known"] = jk;
+    Json jb = Json::object();
+    for (auto& [a, nd] : updates) {
+        Json e = Json::object();
+        e["addr"] = hex4(a);
+        e["offset_m"] = b[a];
+        e["sigma_m"] = sig.count(a) ? Json(sig[a]) : Json();
+        e["new_delay"] = nd;
+        jb[s.name(a)] = e;
+    }
+    result["boards"] = jb;
+    for (auto& p : {s.run_dir / "calibration.json", s.out / "calibration.json"}) write_text(p, result.dump(2));
+    if (args.dry_run) {
+        say("\n--dry-run: nothing stored");
+    } else {
+        say("\nstoring the new delays on the boards:");
+        apply_delays(s, updates);
+        if (load_layout(s)) say("the antenna delays changed: run `field` again before tracking");
+        say("check with: istcal ring  (pair means should now match the true distances)");
+    }
+    return res;
+}
+
+// --------------------------------------------------------------------------
+// field: fixed-board positions
+// --------------------------------------------------------------------------
+
+static std::map<int, double> parse_heights(Session& s, const std::vector<std::string>& items) {
+    std::map<int, double> out;
+    for (auto& it : items) {
+        auto parts = split(it, '=');
+        double v;
+        if (parts.size() != 2 || !parse_double(parts[1], v)) throw Abort(std::format("--z '{}': expected name=metres", it));
+        out[s.board(parts[0]).addr] = v;
+    }
+    return out;
+}
+
+std::optional<Json> load_layout(const Session& s) {
+    fs::path p = s.out / "layout.json";
+    if (!fs::exists(p)) return std::nullopt;
+    Json data;
+    try {
+        data = Json::parse(read_text(p));
+    } catch (const std::exception& e) {
+        warn(std::format("{} is unreadable ({}): ignored", p.string(), e.what()));
+        return std::nullopt;
+    }
+    if (!data.contains("dim")) data["dim"] = 2;
+    return data;
+}
+
+// The fixed boards in frame order: the hub, then the anchors (the first on
+// +x, the second on the +y side, the third above). --order picks which
+// anchors come first.
+static std::vector<Board*> frame_order(Session& s, const std::vector<std::string>& names) {
+    auto fixed = s.fixed();
+    if (names.empty()) return fixed;
+    std::vector<Board*> first;
+    for (auto& n : names) {
+        Board* b = &s.board(n);
+        if (b->role != "anchor") throw Abort(std::format("--order takes anchors; {} is a {}", b->name, b->role));
+        first.push_back(b);
+    }
+    std::vector<Board*> out;
+    if (!fixed.empty()) out.push_back(fixed[0]);
+    out.insert(out.end(), first.begin(), first.end());
+    for (size_t i = 1; i < fixed.size(); ++i)
+        if (std::find(first.begin(), first.end(), fixed[i]) == first.end()) out.push_back(fixed[i]);
+    return out;
+}
+
+static std::string off_line_note(double off) {
+    // Near the line that distance is the square root of a small difference of
+    // squared ranges, so a few centimetres of range noise show up as a few
+    // decimetres: only a large value means something.
+    if (std::isnan(off) || std::abs(off) < 0.5) return "";
+    if (off > 0) return std::format(", fits {:.1f} m off the line (or the ranges read long)", off);
+    return std::format(", ranges {:.1f} m short of reaching the line", -off);
+}
+
+std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
+    identify_briefly(s);
+    auto fixed = frame_order(s, args.order);
+    if (args.clear) {
+        say("\nclearing the stored positions:");
+        for (auto b : fixed) {
+            s.run(std::format("setpos {:04x} 0 0 0 4", b->addr), is_done('P'), 3.0);
+            b->has_pos = false;
+            say(std::format("  {}: cleared", b->name));
+        }
+        s.save_roster();
+        fs::remove(s.out / "layout.json");
+        return {};
+    }
+    if (fixed.size() < 2) throw Abort("field calibration needs the hub and at least one identified anchor");
+    int dim = pick_dim(s, args.dim);
+    // On a line a tag only helps if it really is on the line; anywhere else it
+    // would stretch the result, so it is left out unless the operator says so.
+    bool use_tags = !s.tags().empty() && !args.fixed_only && (dim > 1 || args.tags_on_line);
+    std::vector<std::vector<Range>> sessions;
+    if (!args.data.empty())
+        sessions = load_sessions(args.data);
+    else if (args.fixed_only)
+        sessions.push_back(run_ring(s, fixed, args.rounds));
+    else
+        sessions.push_back(run_field(s, args.rounds));
+    auto stats = pair_stats(pooled(sessions));
+    print_stats(s, stats);
+    auto heights = parse_heights(s, args.z);
+    auto known_pairs = parse_dists(s, args.dist);
+    std::optional<std::set<int>> only;
+    if (!use_tags) {
+        only.emplace();
+        for (auto b : fixed) only->insert(b->addr);
+    }
+    std::map<int, std::string> roles;
+    for (auto& b : s.roster) roles[b.addr] = b.role;
+    std::vector<Node> order;
+    for (auto b : fixed) order.push_back(Node(b->addr));
+
+    auto solve = [&](bool uncorrected) {
+        auto links = session_links(s, sessions, only, uncorrected);
+        if (links.empty()) throw Abort("no ranges between the fixed boards: check that they see each other");
+        std::map<Node, double> hz, hint;
+        for (auto& ln : links) {
+            for (auto [key, addr] : {std::make_pair(ln.a, ln.ba), std::make_pair(ln.b, ln.bb)}) {
+                auto r = roles.find(addr);
+                if (heights.count(addr)) {
+                    hz[key] = heights[addr];
+                } else if (r == roles.end() || r->second == "tag") {
+                    // A tag's height: fixed in 2D, a starting value in 3D.
+                    if (dim == 2) hz[key] = args.tag_z;
+                    hint[key] = args.tag_z;
+                }
+            }
+        }
+        LayoutOptions o;
+        o.dim = dim;
+        for (auto& [p, d] : known_pairs) o.known[{Node(p.first), Node(p.second)}] = d;
+        o.side = args.side;
+        o.up = args.up;
+        o.z_hint = hint;
+        try {
+            return solve_layout(links, order, hz, o);
+        } catch (const SolveError& e) {
+            throw Abort(std::format("field: {}", e.what()));
+        }
+    };
+
+    LayoutResult lay = solve(false);
+    bool have_raw = calibrated(s);
+    LayoutResult raw = have_raw ? solve(true) : lay;
+    for (auto& note : lay.notes) warn(note);
+    auto nth = [&](size_t i) { return fixed[std::min(i, fixed.size() - 1)]->name; };
+    std::string sidey = std::format("{}y side", args.side > 0 ? "+" : "-");
+    std::string conv;
+    if (dim == 1)
+        conv = std::format("{} on +x", fixed[1]->name);
+    else if (dim == 2)
+        conv = std::format("{} on +x, {} on the {}", fixed[1]->name, nth(2), sidey);
+    else
+        conv = std::format("{} on +x, {} on the {}, {} {}", fixed[1]->name, nth(2), sidey, nth(3),
+                           args.up > 0 ? "above" : "below");
+    say(std::format("\nfield calibration in {}: fit rms {:.1f} cm over {} links ({:+d} spare); hub at the origin, {}",
+                    dim_name(dim), lay.rms * 100, lay.links, lay.spare(), conv));
+    if (lay.spare() <= 0)
+        say("  (no spare ranges: the fit cannot show a bad range. A tape-measured distance or a tag in "
+            "range adds a check.)");
+
+    auto residual = lay.residual;
+    std::stable_sort(residual.begin(), residual.end(),
+                     [](auto& x, auto& y) { return std::abs(std::get<2>(x)) > std::abs(std::get<2>(y)); });
+    for (size_t i = 0; i < std::min<size_t>(3, residual.size()); ++i) {
+        auto& [a, b, e] = residual[i];
+        say(std::format("  residual {}-{}: {:+.1f} cm", s.name(a.addr), s.name(b.addr), e * 100));
+    }
+    std::map<std::string, Vec3> out;
+    std::vector<std::string> head;
+    for (int i = 0; i < 3; ++i) head.push_back(std::format("{:>8}", std::string(1, AXES[i]) + " (m)"));
+    say(std::format("\n  {:<9} {}", "board", join(head, "  ")));
+    for (auto b : fixed) {
+        Vec3 p = lay.pos.at(Node(b->addr));
+        out[b->name] = p;
+        say(std::format("  {:<9} {:>8.3f}  {:>8.3f}  {:>8.3f}", b->name, p[0], p[1], p[2]));
+    }
+    if (have_raw) {
+        double shift = 0;
+        for (auto b : fixed) shift = std::max(shift, dist(lay.pos.at(Node(b->addr)), raw.pos.at(Node(b->addr))));
+        say(std::format("  (without the antenna-delay corrections the layout would differ by up to {:.1f} cm)",
+                        shift * 100));
+    }
+
+    // Where each tag stood: a check against a known mark.
+    if (sessions.size() == 1) {
+        for (auto t : s.tags()) {
+            std::vector<Vec3> anc;
+            std::vector<double> rng;
+            for (auto f : fixed) {
+                Pair key{std::min(t->addr, f->addr), std::max(t->addr, f->addr)};
+                if (!stats.count(key)) continue;
+                anc.push_back(lay.pos.at(Node(f->addr)));
+                rng.push_back(stats.at(key).mean);
+            }
+            double tz = heights.count(t->addr) ? heights[t->addr] : args.tag_z;
+            auto fx = fix_position(anc, rng, dim, tz);
+            if (!fx) continue;
+            std::vector<std::string> parts;
+            for (int i = 0; i < std::max(dim, 1); ++i) parts.push_back(std::format("{} {:.3f}", AXES[i], fx->pos[i]));
+            say(std::format("  {} stood at {}  (fit rms {:.1f} cm{})", t->name, join(parts, "  "), fx->rms * 100,
+                            dim == 1 ? off_line_note(fx->off) : ""));
+        }
+    }
+
+    Json data = Json::object();
+    data["time"] = local_time("%Y-%m-%d %H:%M:%S");
+    data["dim"] = dim;
+    data["rms_m"] = lay.rms;
+    Json jd = Json::object();
+    for (auto& [a, d] : s.delays()) jd[hex4(a)] = d;
+    data["delays"] = jd;
+    Json jb = Json::object();
+    for (auto b : fixed) {
+        Json e = Json::object();
+        e["addr"] = hex4(b->addr);
+        e["pos_m"] = vec_json(lay.pos.at(Node(b->addr)));
+        e["raw_pos_m"] = vec_json(raw.pos.at(Node(b->addr)));
+        jb[b->name] = e;
+    }
+    data["boards"] = jb;
+    if (args.dry_run) {
+        write_text(s.run_dir / "layout.json", data.dump(2));
+        say("\n--dry-run: positions not stored");
+        return out;
+    }
+    for (auto& p : {s.run_dir / "layout.json", s.out / "layout.json"}) write_text(p, data.dump(2));
+    say("\nstoring positions on the fixed boards:");
+    for (auto b : fixed) {
+        Vec3 v = out[b->name];
+        int x = static_cast<int>(std::nearbyint(v[0] * 1000));
+        int y = static_cast<int>(std::nearbyint(v[1] * 1000));
+        int zz = static_cast<int>(std::nearbyint(v[2] * 1000));
+        auto msgs = s.run(std::format("setpos {:04x} {} {} {} 1", b->addr, x, y, zz), is_done('P'), 3.0);
+        int rc = -1;
+        for (auto& m : msgs)
+            if (auto p = as_simple(m, 'P'); p && p->fields.size() > 1) rc = to_int(p->fields[1]);
+        if (rc) {
+            warn(std::format("{}: storing the position failed ({})", b->name, rc));
+        } else {
+            b->has_pos = true;
+            b->pos_mm = {x, y, zz};
+            say(std::format("  {}: {} {} {} mm", b->name, x, y, zz));
+        }
+    }
+    s.save_roster();
+    return out;
+}
+
+// --------------------------------------------------------------------------
+// track
+// --------------------------------------------------------------------------
+
+namespace {
+
+struct Places {
+    std::map<int, Vec3> on, off;
+    std::optional<int> dim;
+    std::string source;
+};
+
+// Positions of the fixed boards for tracking. Positions given by hand
+// (--anchor) win, then the saved field calibration, then what the boards
+// themselves have stored.
+Places anchor_positions(Session& s, const std::map<int, Vec3>& manual) {
+    Places r;
+    std::vector<std::string> source;
+    auto lay = load_layout(s);
+    std::set<int> known;
+    for (auto b : s.fixed()) known.insert(b->addr);
+    if (lay) {
+        r.dim = static_cast<int>(lay->at("dim").as_int());
+        for (auto& [name, d] : lay->at("boards").items()) {
+            int a = to_int(d.at("addr").as_string(), 16);
+            if (!known.count(a)) continue;
+            r.on[a] = json_vec(d.at("pos_m"));
+            r.off[a] = json_vec(d.contains("raw_pos_m") ? d.at("raw_pos_m") : d.at("pos_m"));
+        }
+        if (!r.on.empty()) {
+            source.push_back("field calibration");
+            auto nowd = s.delays();
+            bool changed = false;
+            if (lay->contains("delays"))
+                for (auto& [a, v] : lay->at("delays").items()) {
+                    int addr = to_int(a, 16);
+                    if (nowd.count(addr) && nowd[addr] != v.as_int()) changed = true;
+                }
+            if (changed) warn("the antenna delays changed since the field calibration: run `field` again");
+        }
+    }
+    bool stored = false;
+    for (auto b : s.fixed()) {
+        if (r.on.count(b->addr) || !b->has_pos) continue;
+        Vec3 p{b->pos_mm[0] / 1000.0, b->pos_mm[1] / 1000.0, b->pos_mm[2] / 1000.0};
+        r.on[b->addr] = r.off[b->addr] = p;
+        stored = true;
+    }
+    if (stored) source.push_back("positions stored on the boards");
+    for (auto& [a, p] : manual) r.on[a] = r.off[a] = p;
+    if (!manual.empty()) {
+        source.push_back("--anchor");
+        int h = s.hub().addr;
+        if (!r.on.count(h)) r.on[h] = r.off[h] = {0.0, 0.0, 0.0};
+    }
+    r.source = source.empty() ? "none" : join(source, " + ");
+    return r;
+}
+
+struct Estimate {
+    Vec3 pos;
+    std::string method;
+    double rms, off;
+};
+
+// Positions of one tag from its ranges, cycle by cycle.
+class Tracker {
+public:
+    Tracker(int dim, double z, bool use_ekf) : dim_(dim), z_(z), use_ekf_(use_ekf) {}
+
+    std::optional<Estimate> step(double t, const std::vector<Vec3>& anchors, const std::vector<double>& ranges) {
+        double dt = last_t_ ? t - *last_t_ : 0.0;
+        last_t_ = t;
+        if (ekf_) {
+            Ekf& k = *ekf_;
+            k.predict(dt);
+            double off = NaN;
+            std::string method;
+            if (dim_ == 1) {
+                auto fx = fix_position(anchors, ranges, 1);
+                int used = 0;
+                if (fx) {
+                    off = fx->off;
+                    used = k.update_axis(0, fx->pos[0], fx->gain * RANGE_SIGMA * RANGE_SIGMA) ? 1 : 0;
+                }
+                method = std::format("ekf {}/1", used);
+            } else {
+                int used = 0;
+                for (size_t i = 0; i < anchors.size(); ++i) used += k.update(anchors[i], ranges[i], z_) ? 1 : 0;
+                method = std::format("ekf {}/{}", used, ranges.size());
+            }
+            Vec3 pos = k.position(z_);
+            if (k.rejected > 6) ekf_.reset();  // lost: start again from a fresh fix
+            prev_ = pos;
+            return Estimate{pos, method, NaN, off};
+        }
+        auto fx = fix_position(anchors, ranges, dim_, z_, prev_);
+        if (!fx) return std::nullopt;
+        if (use_ekf_) ekf_.emplace(std::vector<double>(fx->pos.begin(), fx->pos.end()), dim_, 2.0, RANGE_SIGMA);
+        prev_ = fx->pos;
+        return Estimate{fx->pos, "fix", fx->rms, dim_ == 1 ? fx->off : NaN};
+    }
+
+private:
+    int dim_;
+    double z_;
+    bool use_ekf_;
+    std::optional<Ekf> ekf_;
+    std::optional<Vec3> prev_;
+    std::optional<double> last_t_;
+};
+
+std::string fmt_pos(const Vec3& pos, int dim) {
+    std::vector<std::string> parts;
+    for (int i = 0; i < dim; ++i) parts.push_back(std::format("{} {:7.3f}", AXES[i], pos[i]));
+    return join(parts, "  ");
+}
+
+double dist_dim(const Vec3& a, const Vec3& b, int dim) {
+    double s = 0;
+    for (int i = 0; i < dim; ++i) s += (a[i] - b[i]) * (a[i] - b[i]);
+    return std::sqrt(s);
+}
+
+}  // namespace
+
+std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
+    identify_briefly(s);
+    std::vector<Board*> tags;
+    if (!args.tags.empty())
+        for (auto& t : args.tags) tags.push_back(&s.board(t));
+    else
+        tags = s.tags();
+    if (tags.empty()) throw Abort("no tag identified");
+    if (s.anchors().empty()) throw Abort("no anchor identified: one hub, one anchor and one tag are the minimum");
+    auto manual = parse_named(s, args.anchor, "--anchor");
+    Places pl = anchor_positions(s, manual);
+    int n_placed = static_cast<int>(pl.on.size());
+    int dim = 0;
+    if (n_placed >= 2) {
+        int most = max_dim(n_placed - 1);
+        int want = args.dim ? args.dim : (pl.dim ? *pl.dim : most);
+        dim = std::min(want, most);
+        if (args.dim && args.dim > most)
+            throw Abort(std::format("--dim {} needs {} fixed boards with a position; {} have one", args.dim,
+                                    args.dim + 1, n_placed));
+    }
+    std::vector<std::string> variants =
+        args.cal == "both" ? std::vector<std::string>{"on", "off"} : std::vector<std::string>{args.cal};
+    auto delays = s.delays();
+    if (std::find(variants.begin(), variants.end(), "off") != variants.end() && !calibrated(s))
+        say("note: no board has a bench calibration, so there are no corrections to take off: both results "
+            "are the same");
+    auto places = [&](const std::string& v) -> const std::map<int, Vec3>& { return v == "on" ? pl.on : pl.off; };
+
+    auto timing = s.run("timing", is_done('G'), 3.0);
+    int period_ms = to_int(std::get<Simple>(timing.back()).fields.at(3));
+    int rounds = args.seconds > 0 ? std::max(1, static_cast<int>(std::ceil(args.seconds * 1000 / period_ms))) : 0;
+    std::string cmd;
+    Done done;
+    auto fixed = s.fixed();
+    if (!args.tags.empty()) {
+        std::vector<std::string> ta, fa;
+        for (auto t : tags) ta.push_back(hex4(t->addr));
+        for (auto b : fixed) fa.push_back(hex4(b->addr));
+        cmd = std::format("track {} {} {}", rounds, join(ta, ","), join(fa, ","));
+        done = is_done('T');
+    } else {
+        cmd = std::format("mode track {}", rounds);
+        done = is_done('M', "idle");
+    }
+    std::string how = rounds ? std::format("for {:g} s", args.seconds) : "until Ctrl+C";
+    say(std::format("\ntracking mode: {} against {}, {}", names_of(tags), names_of(fixed), how));
+    if (dim) {
+        std::string cal = args.cal == "on"    ? "with the calibration corrections"
+                          : args.cal == "off" ? "WITHOUT the calibration corrections"
+                                              : "with and without the calibration corrections";
+        say(std::format("  positions in {}, {}; fixed-board positions from {}", dim_name(dim), cal, pl.source));
+        if (dim == 1)
+            say("  (x runs from the hub towards the anchor; the tag's distance from that line does not affect x)");
+    } else {
+        warn("no positions for the fixed boards, so only ranges are shown. Run `field` (field calibration), "
+             "or give tape-measured positions: --anchor anchor=2.0");
+    }
+
+    std::map<std::string, std::map<int, Tracker>> trackers;
+    if (dim)
+        for (auto& v : variants)
+            for (auto t : tags) trackers[v].emplace(t->addr, Tracker(dim, args.tag_z, !args.no_ekf));
+    std::map<int, std::vector<Range>> pending;
+    for (auto t : tags) pending[t->addr];
+    std::map<int, double> last_print, last_push;
+    std::vector<TrackRow> rows;
+    fs::path csv_path = s.run_dir / "track.csv";
+    std::ofstream f(csv_path, std::ios::binary);
+    f << "t,cycle,tag,cal,x,y,z,ranges,rms_m,off_line_m,method\r\n";
+    std::vector<Range> all_ranges;
+    double period = period_ms / 1000.0;
+    int cycles = 0;
+
+    auto on_msg = [&](const Message& m) {
+        if (auto r = std::get_if<Range>(&m)) {
+            if (pending.count(r->init)) {
+                pending[r->init].push_back(*r);
+                all_ranges.push_back(*r);
+            }
+            return;
+        }
+        if (auto a = as_simple(m, 'A')) {
+            if (!a->fields.empty()) period = to_int(a->fields[0]) / 1000.0;
+            return;
+        }
+        auto k = as_simple(m, 'K');
+        if (!k || k->fields.size() < 2) return;
+        int cycle = to_int(k->fields[0]);
+        int tag = to_int(k->fields[1], 16);
+        if (!pending.count(tag)) return;
+        std::vector<Range> rs = std::move(pending[tag]);
+        pending[tag].clear();
+        ++cycles;
+        double t_now = cycle * period;
+        double lp = last_print.count(tag) ? last_print[tag] : -1e9;
+        bool show = t_now - lp >= args.every;
+        if (!dim) {
+            if (show && !rs.empty()) {
+                last_print[tag] = t_now;
+                std::vector<std::string> parts;
+                for (auto& r : rs) parts.push_back(std::format("{} {:.3f} m", s.name(r.resp), r.m()));
+                say(std::format("  {:7.1f} s  {:<6} {}", t_now, s.name(tag), join(parts, "  ")));
+            }
+            return;
+        }
+        std::vector<std::pair<std::string, Estimate>> est;
+        for (auto& v : variants) {
+            const auto& pv = places(v);
+            std::vector<Vec3> anchors;
+            std::vector<double> rng;
+            for (auto& r : rs) {
+                auto it = pv.find(r.resp);
+                if (it == pv.end()) continue;
+                anchors.push_back(it->second);
+                rng.push_back(r.m() + (v == "off" ? correction_m(delays, r.init, r.resp) : 0.0));
+            }
+            auto got = trackers[v].at(tag).step(t_now, anchors, rng);
+            if (!got) continue;
+            est.emplace_back(v, *got);
+            TrackRow row{t_now, cycle, s.name(tag), v, got->pos, static_cast<int>(anchors.size()), got->rms,
+                         got->off, got->method};
+            rows.push_back(row);
+            f << std::format("{:.3f},{},{},{},{:.3f},{:.3f},{:.3f},{},{:.3f},{:.3f},{}\r\n", row.t, row.cycle, row.tag,
+                             row.cal, row.pos[0], row.pos[1], row.pos[2], row.ranges, row.rms, row.off, row.method);
+        }
+        if (est.empty()) return;
+        auto find_est = [&](const std::string& v) -> const Estimate* {
+            for (auto& [k2, e] : est)
+                if (k2 == v) return &e;
+            return nullptr;
+        };
+        if (show) {
+            last_print[tag] = t_now;
+            std::string first = find_est(variants[0]) ? variants[0] : est[0].first;
+            const Estimate& e = *find_est(first);
+            std::string text = (first == "off" && args.cal == "both" ? "uncorrected " : "") + fmt_pos(e.pos, dim) + " m";
+            const Estimate* on = find_est("on");
+            const Estimate* off = find_est("off");
+            if (args.cal == "both" && on && off) {
+                double d = dist_dim(on->pos, off->pos, dim);
+                text += std::format("  | uncorrected {} m (differs {:.1f} cm)", fmt_pos(off->pos, dim), d * 100);
+            }
+            std::string note = std::format("{} ranges, {}{}", rs.size(), e.method, dim == 1 ? off_line_note(e.off) : "");
+            say(std::format("  {:7.1f} s  {:<6} {}  ({})", t_now, s.name(tag), text, note));
+        }
+        const Estimate* on = find_est("on");
+        double lpush = last_push.count(tag) ? last_push[tag] : 0.0;
+        if (args.push && on && now() - lpush >= 0.5) {
+            last_push[tag] = now();
+            const Vec3& p = on->pos;
+            try {
+                s.link->send(std::format("setpos {:04x} {} {} {} 0", tag, static_cast<int>(p[0] * 1000),
+                                         static_cast<int>(p[1] * 1000), static_cast<int>(p[2] * 1000)));
+            } catch (const LinkError&) {
+            }
+        }
+    };
+
+    auto finish = [&] {
+        f.close();
+        write_ranges(s, all_ranges, "track_ranges.csv");
+    };
+    try {
+        s.run(cmd, done, 5.0, on_msg);
+    } catch (const Interrupted&) {
+        say("stopping ...");
+        s.stop_hub();
+    } catch (...) {
+        finish();
+        throw;
+    }
+    finish();
+    if (dim)
+        say(std::format("{} positions from {} tag cycles written to {}", rows.size(), cycles, csv_path.string()));
+    else
+        say(std::format("{} ranges from {} tag cycles written to {}", all_ranges.size(), cycles,
+                        (s.run_dir / "track_ranges.csv").string()));
+    return rows;
+}
+
+// --------------------------------------------------------------------------
+// log, idle and the console
+// --------------------------------------------------------------------------
+
+int stream(Session& s, const std::optional<std::string>& cmd, double seconds, double quiet_after) {
+    s.link->drain();
+    auto words = split_ws(cmd.value_or(""));
+    std::string w0 = words.empty() ? "" : words[0];
+    bool running = w0 == "mode" && words.size() > 1 && words[1] != "idle";
+    bool long_cmd = running || w0 == "track" || w0 == "ring" || w0 == "pair" || w0 == "scan";
+    int n = 0;
+    try {
+        if (cmd && !cmd->empty()) s.link->send(*cmd);
+        double t0 = now(), last = t0;
+        while (true) {
+            check_interrupt();
+            double tn = now();
+            if (seconds && tn - t0 > seconds) break;
+            if (!s.link->alive) throw Abort(std::format("the {} link to the hub was lost", s.link->name));
+            auto line = s.link->read_line(0.2);
+            if (!line) {
+                // A single-answer command is over when the hub goes quiet.
+                if (!seconds && tn - last > (long_cmd ? 8.0 : quiet_after)) break;
+                continue;
+            }
+            auto m = parse_line(*line);
+            if (!m) continue;
+            last = now();
+            ++n;
+            if (!s.verbose) say("  " + trim(line->substr(line->find('@'))));
+            auto sm = std::get_if<Simple>(&*m);
+            if (!sm) continue;
+            char k = sm->kind;
+            bool idle_line = k == 'M' && !sm->fields.empty() && sm->fields[0] == "idle";
+            if (k == 'E' || (idle_line && running)) break;
+            if ((k == 'D' || k == 'T') && !running) break;
+            if ((k == 'I' || k == 'G' || k == 'C' || k == 'P' || k == 'M') && !long_cmd) break;  // the one answer line
+        }
+    } catch (const Interrupted&) {
+        say("stopping ...");
+        s.stop_hub();
+        return 0;
+    } catch (const LinkError& e) {
+        throw Abort(e.what());
+    }
+    return n;
+}
+
+static void cmd_log(Session& s, const Args& a) {
+    int n = stream(s, a.cmd, a.seconds);
+    say(std::format("{} lines logged to {}", n, (s.run_dir / "raw.log").string()));
+}
+
+static void cmd_idle(Session& s, const Args&) {
+    s.stop_hub();
+    auto f = s.hub_mode();
+    say(std::format("hub mode: {}", f.empty() ? "?" : f[0]));
+}
+
+static const char* CONSOLE_HELP = R"(Commands of this program (each takes the options of `istcal <command> --help`):
+  scan                 identify the boards (hub, anchors, tags) in range
+  status               the hub's mode and what is calibrated
+  track [...]          tracking mode: tag positions (Ctrl+C stops);
+                       --cal on|off|both, --anchor NAME=x[,y[,z]], --seconds N
+  bench [...]          bench calibration mode: antenna delays; --pos NAME=x[,y[,z]]
+  field [...]          field calibration mode: positions of the hub and anchors
+  ring [...]           range all pairs and print statistics
+  idle                 put the hub back in idle
+  verbose on|off       show every line to and from the hub
+  help, quit
+
+Anything else is sent to the hub as typed, and its answer lines are shown, e.g.
+  mode track           start tracking (raw @R/@K lines; Ctrl+C stops)
+  mode bench 20        20 all-pairs rounds     mode field 20     mode idle
+  mode                 the current mode: @M <mode> <dimensions> <anchors> <tags>
+  id   scan   timing   raw 1   pair <a> <b> <n>   setcal <addr> <delay>
+)";
+
+static std::optional<std::string> read_console(const std::string& prompt) {
+    while (true) {
+        {
+            out() << prompt << std::flush;
+        }
+        std::string line;
+        if (std::getline(std::cin, line)) {
+            if (starts_with(line, "\xEF\xBB\xBF")) line.erase(0, 3);  // a BOM from a PowerShell pipe
+            return line;
+        }
+        if (interrupt_pending()) {  // Ctrl+C at the prompt: a fresh prompt
+            clear_interrupt();
+            std::cin.clear();
+            say("");
+            continue;
+        }
+        return std::nullopt;
+    }
+}
+
+void cmd_console(Session& s, const Args& args, const Parser& parser, InputFn input) {
+    if (!input) input = read_console;
+    say(std::format("connected over {}. Type `help` for the commands, `quit` to leave.", s.link->name));
+    try {
+        cmd_status(s, args);
+    } catch (const Abort& e) {
+        error_line(e.what());
+    }
+    while (s.link->alive) {
+        auto got = input("ist> ");
+        if (!got) break;
+        clear_interrupt();
+        std::string line = trim(*got);
+        if (line.empty()) continue;
+        std::vector<std::string> words;
+        try {
+            words = shell_split(line);
+        } catch (const std::invalid_argument& e) {
+            error_line(e.what());
+            continue;
+        }
+        if (words.empty()) continue;
+        std::string word = lower(words[0]);
+        if (word == "quit" || word == "exit" || word == "q") break;
+        if (word == "help" || word == "?") {
+            say(CONSOLE_HELP);
+            continue;
+        }
+        if (word == "verbose") {
+            s.set_verbose(!(words.size() > 1 && words[1] == "off"));
+            say(std::format("verbose {}", s.verbose ? "on" : "off"));
+            continue;
+        }
+        try {
+            if (is_command(word) && word != "console") {
+                Args sub;
+                try {
+                    sub = parser.parse(words);
+                } catch (const HelpRequested& h) {
+                    out() << h.text << std::flush;
+                    continue;
+                } catch (const UsageError& e) {
+                    err() << e.usage << "\nistcal: error: " << e.what() << "\n" << std::flush;
+                    continue;
+                }
+                s.begin(sub.command);
+                dispatch(s, sub, parser);
+            } else {
+                stream(s, word == "hub" ? trim(line.substr(3)) : line);
+            }
+        } catch (const Abort& e) {
+            error_line(e.what());
+        } catch (const Interrupted&) {
+            say("\ninterrupted: stopping the hub");
+            s.stop_hub();
+        }
+    }
+    if (!s.link->alive) error_line(std::format("the {} link to the hub was lost", s.link->name));
+}
+
+// --------------------------------------------------------------------------
+// entry point
+// --------------------------------------------------------------------------
+
+std::shared_ptr<Link> open_link(const Args& a) {
+    if (!a.sim.empty()) {
+        std::vector<SimBoard> boards;
+        try {
+            std::vector<int> n;
+            for (auto& v : split(a.sim, ',')) n.push_back(to_int(v));
+            if (n.size() == 2)
+                boards = default_layout(std::nullopt, a.seed, n[0], n[1]);
+            else if (n.size() == 1)
+                boards = default_layout(n[0], a.seed);
+            else
+                throw std::invalid_argument("too many numbers");
+        } catch (const std::invalid_argument& e) {
+            throw Abort(std::format(
+                "--sim {}: give the number of boards (3 or more), or anchors,tags such as 2,1 ({})", a.sim, e.what()));
+        }
+        return std::make_shared<SimLink>(std::make_shared<SimHub>(boards, a.seed + 1, !a.fast));
+    }
+    try {
+        if (a.ble) {
+            std::string target = a.ble->empty() ? "ist-hub" : *a.ble;
+            say(std::format("connecting to {} over Bluetooth ...", target));
+            auto link = std::make_shared<BleLink>(target);
+            say(std::format("connected to {} (MTU {})", link->address, link->mtu));
+            return link;
+        }
+        std::string port = a.port.empty() ? find_hub_port() : a.port;
+        if (port.empty()) throw Abort("no hub found on any serial port; give --port COMx, or use --ble for Bluetooth");
+        say(std::format("hub on {}", port));
+        return std::make_shared<SerialLink>(port);
+    } catch (const LinkError& e) {
+        throw Abort(e.what());
+    }
+}
+
+void dispatch(Session& s, const Args& a, const Parser& parser) {
+    const std::string& c = a.command;
+    if (c == "scan") {
+        s.identify(a.rounds);
+    } else if (c == "status") {
+        cmd_status(s, a);
+    } else if (c == "ring") {
+        s.identify(3, true);
+        std::vector<Board*> boards;
+        if (!a.boards.empty())
+            for (auto& n : a.boards) boards.push_back(&s.board(n));
+        else
+            boards = all_boards(s);
+        print_stats(s, pair_stats(run_ring(s, boards, a.rounds)));
+    } else if (c == "bench" || c == "delay") {
+        cmd_bench(s, a);
+    } else if (c == "field" || c == "layout") {
+        cmd_field(s, a);
+    } else if (c == "track") {
+        cmd_track(s, a);
+    } else if (c == "idle") {
+        cmd_idle(s, a);
+    } else if (c == "log") {
+        cmd_log(s, a);
+    } else if (c == "console") {
+        cmd_console(s, a, parser);
+    } else if (c == "all") {
+        say("== bench calibration ==");
+        Args b = parser.defaults("bench");
+        b.rounds = a.rounds;
+        b.data = a.data;
+        b.pos = a.pos;
+        b.dist = a.dist;
+        b.dim = a.dim;
+        cmd_bench(s, b);
+        say("\n== field calibration ==");
+        Args f = parser.defaults("field");
+        f.rounds = a.rounds;
+        f.dim = a.dim;
+        cmd_field(s, f);
+        say("\n== tracking ==");
+        Args t = parser.defaults("track");
+        t.seconds = a.seconds;
+        t.dim = a.dim;
+        t.cal = "both";
+        cmd_track(s, t);
+    }
+}
+
+int run_main(const std::vector<std::string>& argv) {
+    Parser parser;
+    Args args;
+    try {
+        args = parser.parse(split_ble(argv));
+    } catch (const HelpRequested& h) {
+        out() << h.text << std::flush;
+        return 0;
+    } catch (const UsageError& e) {
+        err() << e.usage << "\nistcal: error: " << e.what() << "\n" << std::flush;
+        return 2;
+    }
+    std::shared_ptr<Link> link;
+    try {
+        link = open_link(args);
+    } catch (const Abort& e) {
+        error_line(e.what());
+        return 2;
+    }
+    int rc = 0;
+    {
+        Session s(link, args.out, args.command, args.verbose);
+        try {
+            dispatch(s, args, parser);
+            say(std::format("\nlog and results: {}", s.run_dir.string()));
+        } catch (const Abort& e) {
+            error_line(e.what());
+            rc = 1;
+        } catch (const Interrupted&) {
+            s.stop_hub();
+            err() << "interrupted\n" << std::flush;
+            rc = 130;
+        }
+        s.close();
+    }
+    link->close();
+    return rc;
+}
+
+}  // namespace ist

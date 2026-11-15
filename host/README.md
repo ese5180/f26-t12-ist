@@ -4,7 +4,7 @@ The ist project builds small tracked tags for the stage: fixed to a prop, a tag
 reports where the prop stands, so its placement can be checked during rehearsals
 or a live show without visible spike tape on the floor.
 
-`istcal.py` is the PC side of that system. It connects to the hub board, normally
+`istcal` (`host\build\istcal.exe`) is the PC side of that system. It connects to the hub board, normally
 **wirelessly over Bluetooth**, tells it which mode to run, shows what the hub
 reports on the command line, and does all the math the boards leave out: antenna
 delays, the positions of the fixed boards, and the positions of the tags.
@@ -40,19 +40,28 @@ fix has one spare range, which shows up as the fit error.
 
 ## Setup
 
-Python 3.8 or later, plus **bleak** for Bluetooth and **pyserial** for USB. The math
-is plain Python.
+`istcal` is a C++20 program with no dependencies beyond the operating system:
+Bluetooth goes through the Windows Runtime (Windows 10 or later), USB through the
+Win32 serial API. It needs the **Visual Studio 2022 Build Tools** with the C++
+workload, plus CMake and Ninja:
 
 ```powershell
-pip install bleak pyserial
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+Build it, and run the tests, from any PowerShell or cmd prompt (`build.cmd` sets up
+the Visual Studio environment itself):
+
+```powershell
+host\build.cmd test
 ```
 
 ```powershell
-python host\istcal.py --help
+host\build\istcal.exe --help
 ```
 
-Without a Python of your own, the nRF Connect toolchain's works for USB and the
-simulator (it has pyserial but not bleak): `tools\ncs.cmd python host\istcal.py scan`.
+On Linux or macOS the same CMake project builds with g++ or clang (USB and the
+simulator; there is no Bluetooth backend there): `cmake -S host -B host/build && cmake --build host/build`.
 
 ### Connecting
 
@@ -78,7 +87,7 @@ Power the hub, one anchor and one tag. Then open the console, which keeps one
 connection and takes commands until `quit`:
 
 ```powershell
-python host\istcal.py --ble console
+host\build\istcal.exe --ble console
 ```
 
 ```text
@@ -114,17 +123,17 @@ Typical session, in the order that makes sense for new boards:
 Every command also works on its own, one connection per command:
 
 ```powershell
-python host\istcal.py --ble scan
+host\build\istcal.exe --ble scan
 ```
 
 ```powershell
-python host\istcal.py --ble track --seconds 30
+host\build\istcal.exe --ble track --seconds 30
 ```
 
 Rehearse all of it without boards:
 
 ```powershell
-python host\istcal.py --sim 1,1 all --pos hub=0 --pos anchor=4 --pos tag=1.2
+host\build\istcal.exe --sim 1,1 all --pos hub=0 --pos anchor=4 --pos tag=1.2
 ```
 
 ## Identification comes first
@@ -159,7 +168,7 @@ or `stop`. `mode` alone answers `@M <mode> <dimensions> <anchors> <tags>`.
 ### track
 
 ```powershell
-python host\istcal.py --ble track
+host\build\istcal.exe --ble track
 ```
 
 Runs until Ctrl+C (`--seconds 30` for a fixed time) and prints each tag's position
@@ -225,7 +234,7 @@ way up, 2 to 5 m apart, and give the tool their true geometry. The simplest way
 is along a tape measure:
 
 ```powershell
-python host\istcal.py --ble bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0
+host\build\istcal.exe --ble bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0
 ```
 
 `--pos NAME=X[,Y[,Z]]` is a board's position on the bench in metres; every pair of
@@ -255,7 +264,7 @@ Where the hub and anchors are is a property of the installation, so this runs
 each time the fixed boards are set up or moved.
 
 ```powershell
-python host\istcal.py --ble field
+host\build\istcal.exe --ble field
 ```
 
 The fixed boards range each other, and the ranges alone give the layout up to
@@ -366,8 +375,8 @@ solve. Reasons, for this hardware (nRF52832: 64 KB RAM, 512 KB flash):
 
 - **Flash.** The hub image fills its slot to within about 300 bytes. A least-squares
   solver, an eigen-solver and the matrices would not fit.
-- **Iteration.** Calibration procedures change while we learn; a Python change needs
-  no OTA update of every board.
+- **Iteration.** Calibration procedures change while we learn; a rebuild of this
+  program needs no OTA update of every board.
 - **Power.** A solve is under a second of CPU, once. The DW1000 draws 134 mA whenever
   it receives, so what saves battery is the radio schedule, and that is in the
   firmware: one poll collects all the responses, and a tag sleeps between its polls.
@@ -378,11 +387,14 @@ calibration should stay here.
 
 ## Status
 
-- The host program is tested against the simulated hub: `python -m pytest host/tests`
-  (74 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
-  2D and 3D, and the whole flow with 1, 2, 3 and 4 anchors).
-- The Bluetooth link is tested against a stand-in for bleak, **not yet against a real
-  hub**.
+- The host program is tested against the simulated hub: `host\build.cmd test`
+  (73 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
+  2D and 3D, and the whole flow with 1, 2, 3 and 4 anchors). Run a subset by name:
+  `host\build.cmd test field`.
+- The Bluetooth link's line handling is tested against a stand-in transport. The
+  WinRT transport scans, but has **not yet connected to a real hub**.
+- The USB serial link has **not yet been run against a real hub** either, and the
+  Linux/macOS build has not been compiled.
 - The hub firmware with the roster and `mode` command builds for the DWM1001-DEV and
   fits its slot; it has **not yet been run on hardware**.
 
@@ -390,12 +402,18 @@ calibration should stay here.
 
 | File | Purpose |
 | --- | --- |
-| `istcal.py` | Entry point |
-| `ist/app.py` | The commands, the console and the output files |
-| `ist/protocol.py` | Parsing of the hub's `@` lines; radio constants and signal-power formulas |
-| `ist/solve.py` | Delay least squares; layout (MDS, Levenberg–Marquardt), position fixes and Kalman filter in 1D, 2D and 3D |
-| `ist/link.py` | Bluetooth (Nordic UART service), USB serial and simulator links |
-| `ist/sim.py` | Simulated hub and boards: true positions and delays, noise, multipath outliers, the roster and modes |
+| `CMakeLists.txt`, `build.cmd` | Build (MSVC on Windows; any C++20 compiler elsewhere) |
+| `src/main.cpp` | Entry point |
+| `src/app.*` | The session, the commands, the console and the output files |
+| `src/cli.*` | The command line (global options, commands and their options, help) |
+| `src/protocol.*` | Parsing of the hub's `@` lines; radio constants and signal-power formulas |
+| `src/solve.*` | Delay least squares; layout (MDS, Levenberg–Marquardt), position fixes and Kalman filter in 1D, 2D and 3D |
+| `src/link.*` | Link base, simulator link, Bluetooth line handling, finding the hub's serial port |
+| `src/link_serial.cpp` | USB serial (Win32, or POSIX termios) |
+| `src/link_ble.cpp` | Bluetooth LE through WinRT (Nordic UART service) |
+| `src/sim.*` | Simulated hub and boards: true positions and delays, noise, multipath outliers, the roster and modes |
+| `src/generator.hpp` | A small C++20 coroutine generator: the simulated hub produces its lines lazily, like the real one |
+| `src/json.*`, `src/util.*` | JSON for the result files; output, Ctrl+C, string helpers |
 | `tests/` | See *Status* |
 
 ## Troubleshooting
@@ -403,7 +421,8 @@ calibration should stay here.
 | Symptom | Fix |
 | --- | --- |
 | `could not connect to 'ist-hub' over Bluetooth: not found` | Hub off or out of range, PC Bluetooth off, or a phone is connected to the hub (it then stops advertising) |
-| `bleak is missing` | `pip install bleak` |
+| `Bluetooth is not available in this build` | Bluetooth needs the Windows build (MSVC); use `--port` for USB |
+| `build.cmd: Visual Studio not found` | Install the Build Tools (see *Setup*) |
 | `the Bluetooth link to the hub was lost` | Move closer and run the command again; the hub stopped its mode by itself |
 | `the hub firmware has no mode command` | Update the hub to dwm1001_twr 1.3.0 or later |
 | `no hub found on any serial port` | Use `--ble`, or close other serial terminals and give `--port` |

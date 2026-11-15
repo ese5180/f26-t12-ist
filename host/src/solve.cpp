@@ -1,0 +1,942 @@
+#include "solve.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <limits>
+#include <numeric>
+#include <set>
+
+namespace ist {
+
+namespace {
+const double NaN = std::numeric_limits<double>::quiet_NaN();
+const double INF = std::numeric_limits<double>::infinity();
+
+Vec3 sub(const Vec3& a, const Vec3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+double dot(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+double norm(const Vec3& a) { return std::sqrt(dot(a, a)); }
+Vec3 cross(const Vec3& a, const Vec3& b) {
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+double or_tiny(double v) { return v != 0.0 ? v : 1e-9; }
+
+double median(std::vector<double> xs) {
+    std::sort(xs.begin(), xs.end());
+    size_t n = xs.size();
+    return n % 2 ? xs[n / 2] : 0.5 * (xs[n / 2 - 1] + xs[n / 2]);
+}
+
+template <class M, class K, class V>
+V get_or(const M& m, const K& k, V dflt) {
+    auto it = m.find(k);
+    return it == m.end() ? dflt : it->second;
+}
+}  // namespace
+
+double dist(const Vec3& a, const Vec3& b) { return norm(sub(a, b)); }
+
+// --------------------------------------------------------------------------
+// Small dense linear algebra
+// --------------------------------------------------------------------------
+
+std::vector<double> solve(const Mat& a, const std::vector<double>& b) {
+    size_t n = b.size();
+    Mat m(n);
+    for (size_t i = 0; i < n; ++i) {
+        m[i] = a[i];
+        m[i].push_back(b[i]);
+    }
+    for (size_t c = 0; c < n; ++c) {
+        size_t p = c;
+        for (size_t r = c + 1; r < n; ++r)
+            if (std::abs(m[r][c]) > std::abs(m[p][c])) p = r;
+        if (std::abs(m[p][c]) < 1e-12) throw SolveError("singular system");
+        std::swap(m[c], m[p]);
+        for (size_t r = c + 1; r < n; ++r) {
+            double f = m[r][c] / m[c][c];
+            if (f != 0.0)
+                for (size_t k = c; k <= n; ++k) m[r][k] -= f * m[c][k];
+        }
+    }
+    std::vector<double> x(n, 0.0);
+    for (size_t rr = n; rr-- > 0;) {
+        double s = m[rr][n];
+        for (size_t k = rr + 1; k < n; ++k) s -= m[rr][k] * x[k];
+        x[rr] = s / m[rr][rr];
+    }
+    return x;
+}
+
+Mat inverse(const Mat& a) {
+    size_t n = a.size();
+    Mat out(n, std::vector<double>(n));
+    for (size_t j = 0; j < n; ++j) {
+        std::vector<double> e(n, 0.0);
+        e[j] = 1.0;
+        auto col = solve(a, e);
+        for (size_t i = 0; i < n; ++i) out[i][j] = col[i];
+    }
+    return out;
+}
+
+std::pair<std::vector<double>, Mat> jacobi_eig(const Mat& s, int sweeps) {
+    size_t n = s.size();
+    Mat a = s;
+    Mat v(n, std::vector<double>(n, 0.0));
+    for (size_t i = 0; i < n; ++i) v[i][i] = 1.0;
+    for (int sw = 0; sw < sweeps; ++sw) {
+        double off = 0;
+        for (size_t i = 0; i < n; ++i)
+            for (size_t j = 0; j < n; ++j)
+                if (i != j) off += a[i][j] * a[i][j];
+        if (off < 1e-20) break;
+        for (size_t p = 0; p < n; ++p) {
+            for (size_t q = p + 1; q < n; ++q) {
+                if (std::abs(a[p][q]) < 1e-15) continue;
+                double theta = (a[q][q] - a[p][p]) / (2 * a[p][q]);
+                double t = (theta >= 0 ? 1.0 : -1.0) / (std::abs(theta) + std::sqrt(theta * theta + 1));
+                double c = 1 / std::sqrt(t * t + 1);
+                double sn = t * c;
+                for (size_t k = 0; k < n; ++k) {
+                    double akp = a[k][p], akq = a[k][q];
+                    a[k][p] = c * akp - sn * akq;
+                    a[k][q] = sn * akp + c * akq;
+                }
+                for (size_t k = 0; k < n; ++k) {
+                    double apk = a[p][k], aqk = a[q][k];
+                    a[p][k] = c * apk - sn * aqk;
+                    a[q][k] = sn * apk + c * aqk;
+                }
+                for (size_t k = 0; k < n; ++k) {
+                    double vkp = v[k][p], vkq = v[k][q];
+                    v[k][p] = c * vkp - sn * vkq;
+                    v[k][q] = sn * vkp + c * vkq;
+                }
+            }
+        }
+    }
+    std::vector<double> vals(n);
+    for (size_t i = 0; i < n; ++i) vals[i] = a[i][i];
+    return {vals, v};
+}
+
+// --------------------------------------------------------------------------
+// Pair statistics
+// --------------------------------------------------------------------------
+
+double PairStat::var_mean() const {
+    double s = std::isnan(std) ? 0.05 : std;
+    return s * s / std::max(n, 1) + 0.005 * 0.005;
+}
+
+PairStats pair_stats(const std::vector<Range>& ranges, int min_samples) {
+    std::map<Pair, std::vector<const Range*>> by_pair;
+    for (auto& r : ranges) by_pair[r.pair()].push_back(&r);
+    PairStats out;
+    for (auto& [pair, rs] : by_pair) {
+        std::vector<double> xs;
+        for (auto r : rs) xs.push_back(r->m());
+        if (static_cast<int>(xs.size()) < min_samples) continue;
+        double med = median(xs);
+        std::vector<double> dev;
+        for (double x : xs) dev.push_back(std::abs(x - med));
+        double mad = median(dev) * 1.4826;
+        if (mad == 0.0) mad = 0.01;
+        std::vector<double> keep;
+        for (double x : xs)
+            if (std::abs(x - med) <= 4 * mad) keep.push_back(x);
+        int n = static_cast<int>(keep.size());
+        double mean = std::accumulate(keep.begin(), keep.end(), 0.0) / n;
+        double sd = NaN;
+        if (n > 1) {
+            double sq = 0;
+            for (double x : keep) sq += (x - mean) * (x - mean);
+            sd = std::sqrt(sq / (n - 1));
+        }
+        std::vector<double> nl;
+        for (auto r : rs) nl.push_back(r->diag.nlos_db());
+        out[pair] = PairStat{n, mean, sd, median(nl), static_cast<int>(xs.size()) - n};
+    }
+    return out;
+}
+
+// --------------------------------------------------------------------------
+// Antenna delays from tape-measured distances
+// --------------------------------------------------------------------------
+
+int DelayResult::new_delay(int addr, int current) const {
+    return static_cast<int>(std::nearbyint(current + b.at(addr) / M_PER_DTU));
+}
+
+DelayResult solve_delays(const PairStats& stats, const std::map<Pair, double>& known,
+                         const Prior& prior, double tape_sigma, double max_std, double gate) {
+    std::vector<int> boards;
+    for (auto& kv : prior) boards.push_back(kv.first);
+    std::map<int, int> idx;
+    for (size_t i = 0; i < boards.size(); ++i) idx[boards[i]] = static_cast<int>(i);
+    std::vector<Pair> rows;
+    for (auto& [p, d] : known)
+        if (stats.count(p) && idx.count(p.first) && idx.count(p.second)) rows.push_back(p);
+    std::map<Pair, std::string> dropped;
+    std::vector<Pair> noisy;
+    for (auto& p : rows) {
+        double sd = stats.at(p).std;
+        if (!std::isnan(sd) && sd > max_std) noisy.push_back(p);
+    }
+    for (auto& p : noisy) {
+        if (rows.size() - 1 >= boards.size()) {
+            rows.erase(std::find(rows.begin(), rows.end(), p));
+            dropped[p] = std::format("spread {:.1f} cm (multipath?)", stats.at(p).std * 100);
+        }
+    }
+    for (auto& [p, d] : known)
+        if (!stats.count(p)) dropped[p] = "no measurements";
+
+    while (true) {
+        size_t n = boards.size();
+        Mat nm(n, std::vector<double>(n, 0.0));
+        std::vector<double> rhs(n, 0.0);
+        for (auto& [a, ms] : prior) {
+            int i = idx[a];
+            nm[i][i] += 1 / (ms.second * ms.second);
+            rhs[i] += ms.first / (ms.second * ms.second);
+        }
+        std::map<Pair, double> var;
+        for (auto& p : rows) {
+            int i = idx[p.first], j = idx[p.second];
+            var[p] = stats.at(p).var_mean() + tape_sigma * tape_sigma;
+            double w = 1 / var[p];
+            double e = stats.at(p).mean - known.at(p);
+            for (int u : {i, j}) {
+                rhs[u] += w * e;
+                for (int v : {i, j}) nm[u][v] += w;
+            }
+        }
+        auto x = solve(nm, rhs);
+        auto cov = inverse(nm);
+        std::map<Pair, double> res;
+        for (auto& p : rows)
+            res[p] = stats.at(p).mean - known.at(p) - x[idx[p.first]] - x[idx[p.second]];
+        const Pair* worst = nullptr;
+        double worst_z = -1;
+        for (auto& p : rows) {
+            double zv = std::abs(res[p]) / std::sqrt(var[p]);
+            if (zv > worst_z) {
+                worst_z = zv;
+                worst = &p;
+            }
+        }
+        if (worst && worst_z > gate && rows.size() - 1 >= boards.size()) {
+            Pair w = *worst;
+            dropped[w] = std::format("residual {:+.1f} cm", res[w] * 100);
+            rows.erase(std::find(rows.begin(), rows.end(), w));
+            continue;
+        }
+        DelayResult r;
+        for (auto a : boards) {
+            r.b[a] = x[idx[a]];
+            r.sigma[a] = std::sqrt(cov[idx[a]][idx[a]]);
+        }
+        r.residual = res;
+        r.used = rows;
+        r.dropped = dropped;
+        r.spare = static_cast<int>(rows.size()) - static_cast<int>(boards.size());
+        return r;
+    }
+}
+
+// --------------------------------------------------------------------------
+// Geometry helpers
+// --------------------------------------------------------------------------
+
+std::array<double, 3> extents(const std::vector<Vec3>& points) {
+    size_t n = points.size();
+    if (n == 0) return {0.0, 0.0, 0.0};
+    Vec3 c{0, 0, 0};
+    for (auto& p : points)
+        for (int i = 0; i < 3; ++i) c[i] += p[i] / static_cast<double>(n);
+    Mat cov(3, std::vector<double>(3, 0.0));
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            double s = 0;
+            for (auto& p : points) s += (p[i] - c[i]) * (p[j] - c[j]);
+            cov[i][j] = s / static_cast<double>(n);
+        }
+    auto vals = jacobi_eig(cov).first;
+    std::sort(vals.begin(), vals.end(), std::greater<>());
+    return {std::sqrt(std::max(vals[0], 0.0)), std::sqrt(std::max(vals[1], 0.0)),
+            std::sqrt(std::max(vals[2], 0.0))};
+}
+
+int max_dim(int n_anchors) { return std::max(0, std::min(n_anchors, 3)); }
+
+// --------------------------------------------------------------------------
+// Tag position from ranges to boards at known positions
+// --------------------------------------------------------------------------
+
+namespace {
+
+// Position along the x axis: the foot of the perpendicular from the tag.
+// r_i^2 - r_j^2 is linear in x and the tag's distance from the line drops
+// out, so the result is exact wherever the tag is, not only on the line.
+std::optional<Fix> fix_1d(const std::vector<Vec3>& anchors, const std::vector<double>& ranges) {
+    double x0 = anchors[0][0], r0 = ranges[0];
+    double num = 0, den = 0, gain = 0;
+    for (size_t k = 1; k < anchors.size(); ++k) {
+        double ax = anchors[k][0], r = ranges[k];
+        double g = 2.0 * (ax - x0);
+        num += g * (r0 * r0 - r * r + ax * ax - x0 * x0);
+        den += g * g;
+        gain += g * g * 4.0 * (r0 * r0 + r * r);
+    }
+    if (den < 1e-9) return std::nullopt;
+    double x = num / den;
+    gain /= den * den;
+    double n = static_cast<double>(ranges.size());
+    double h2 = 0;
+    for (size_t k = 0; k < anchors.size(); ++k)
+        h2 += ranges[k] * ranges[k] - (x - anchors[k][0]) * (x - anchors[k][0]);
+    h2 /= n;
+    double off = h2 >= 0 ? std::sqrt(h2) : -std::sqrt(-h2);
+    double hh = std::max(h2, 0.0);
+    double sq = 0;
+    for (size_t k = 0; k < anchors.size(); ++k) {
+        double e = std::sqrt((x - anchors[k][0]) * (x - anchors[k][0]) + hh) - ranges[k];
+        sq += e * e;
+    }
+    return Fix{{x, 0.0, 0.0}, std::sqrt(sq / n), static_cast<int>(ranges.size()), off, gain};
+}
+
+double rms_of(const Vec3& p, const std::vector<Vec3>& anchors, const std::vector<double>& ranges) {
+    double sq = 0;
+    for (size_t k = 0; k < anchors.size(); ++k) {
+        double e = norm(sub(p, anchors[k])) - ranges[k];
+        sq += e * e;
+    }
+    return std::sqrt(sq / static_cast<double>(ranges.size()));
+}
+
+// Huber-weighted Gauss-Newton over the `free` axes of the position.
+std::pair<Vec3, double> gauss_newton(const std::vector<Vec3>& anchors,
+                                     const std::vector<double>& ranges, Vec3 p,
+                                     const std::vector<int>& free) {
+    size_t m = free.size();
+    for (int it = 0; it < 25; ++it) {
+        Mat jtj(m, std::vector<double>(m, 0.0));
+        std::vector<double> jtr(m, 0.0);
+        for (size_t k = 0; k < anchors.size(); ++k) {
+            Vec3 d = sub(p, anchors[k]);
+            double dd = or_tiny(norm(d));
+            double r = dd - ranges[k];
+            double w = std::abs(r) < 0.15 ? 1.0 : 0.15 / std::abs(r);
+            std::vector<double> g(m);
+            for (size_t i = 0; i < m; ++i) g[i] = d[free[i]] / dd;
+            for (size_t i = 0; i < m; ++i) {
+                jtr[i] += w * g[i] * r;
+                for (size_t j = 0; j < m; ++j) jtj[i][j] += w * g[i] * g[j];
+            }
+        }
+        for (size_t i = 0; i < m; ++i) jtj[i][i] += 1e-9;
+        std::vector<double> step;
+        try {
+            std::vector<double> neg(m);
+            for (size_t i = 0; i < m; ++i) neg[i] = -jtr[i];
+            step = solve(jtj, neg);
+        } catch (const SolveError&) {
+            break;
+        }
+        // A step is never longer than 5 m: keeps a poor start from flying off.
+        double sl = 0, sa = 0;
+        for (double v : step) {
+            sl += v * v;
+            sa += std::abs(v);
+        }
+        double scale = std::min(1.0, 5.0 / or_tiny(std::sqrt(sl)));
+        for (size_t i = 0; i < m; ++i) p[free[i]] += scale * step[i];
+        if (sa < 1e-6) break;
+    }
+    return {p, rms_of(p, anchors, ranges)};
+}
+
+// Closed-form start: subtract the first range equation from the others.
+std::optional<Vec3> linear_start(const std::vector<Vec3>& anchors, const std::vector<double>& ranges,
+                                 const std::vector<int>& free, const Vec3& fixed) {
+    const Vec3& a0 = anchors[0];
+    double r0 = ranges[0];
+    size_t m = free.size();
+    Mat rows;
+    std::vector<double> rhs;
+    for (size_t k = 1; k < anchors.size(); ++k) {
+        const Vec3& a = anchors[k];
+        double r = ranges[k];
+        std::vector<double> row;
+        for (int ax : free) row.push_back(2.0 * (a[ax] - a0[ax]));
+        rows.push_back(row);
+        double kk = r0 * r0 - r * r + dot(a, a) - dot(a0, a0);
+        // Known coordinates move to the right-hand side.
+        for (int ax = 0; ax < 3; ++ax)
+            if (std::find(free.begin(), free.end(), ax) == free.end())
+                kk -= 2.0 * (a[ax] - a0[ax]) * fixed[ax];
+        rhs.push_back(kk);
+    }
+    Mat ata(m, std::vector<double>(m, 0.0));
+    std::vector<double> atb(m, 0.0);
+    for (size_t i = 0; i < m; ++i) {
+        for (size_t j = 0; j < m; ++j)
+            for (auto& r : rows) ata[i][j] += r[i] * r[j];
+        for (size_t k = 0; k < rows.size(); ++k) atb[i] += rows[k][i] * rhs[k];
+    }
+    double scale = 0;
+    for (auto& row : ata)
+        for (double v : row) scale = std::max(scale, std::abs(v));
+    if (scale == 0.0) scale = 1.0;
+    std::vector<double> sol;
+    try {
+        // Reject a nearly singular system (boards on a line or in a plane).
+        auto vals = jacobi_eig(ata).first;
+        if (*std::min_element(vals.begin(), vals.end()) < 1e-4 * scale) return std::nullopt;
+        sol = solve(ata, atb);
+    } catch (const SolveError&) {
+        return std::nullopt;
+    }
+    Vec3 p = fixed;
+    for (size_t i = 0; i < m; ++i) p[free[i]] = sol[i];
+    return p;
+}
+
+}  // namespace
+
+std::optional<Fix> fix_position(const std::vector<Vec3>& anchors, const std::vector<double>& ranges,
+                                int dim, double z, std::optional<Vec3> prev) {
+    if (dim < 1 || dim > 3 || anchors.size() != ranges.size() ||
+        static_cast<int>(anchors.size()) < dim + 1)
+        return std::nullopt;
+    if (dim == 1) return fix_1d(anchors, ranges);
+    std::vector<int> free = dim == 2 ? std::vector<int>{0, 1} : std::vector<int>{0, 1, 2};
+    Vec3 c{0, 0, 0};
+    for (auto& a : anchors)
+        for (int i = 0; i < 3; ++i) c[i] += a[i] / static_cast<double>(anchors.size());
+    std::vector<Vec3> starts;
+    if (prev) {
+        starts.push_back({(*prev)[0], (*prev)[1], dim == 3 ? (*prev)[2] : z});
+    } else {
+        if (auto lin = linear_start(anchors, ranges, free, {0.0, 0.0, z})) starts.push_back(*lin);
+        if (dim == 2) {
+            starts.push_back({c[0], c[1], z});
+        } else {
+            // Either side of the boards' plane (or of their centre).
+            Vec3 nrm{0.0, 0.0, 1.0};
+            if (anchors.size() >= 3) {
+                Vec3 cr = cross(sub(anchors[1], anchors[0]), sub(anchors[2], anchors[0]));
+                double nc = norm(cr);
+                if (nc > 1e-6) nrm = {cr[0] / nc, cr[1] / nc, cr[2] / nc};
+            }
+            starts.push_back({c[0] + nrm[0], c[1] + nrm[1], c[2] + nrm[2]});
+            starts.push_back({c[0] - nrm[0], c[1] - nrm[1], c[2] - nrm[2]});
+        }
+    }
+    std::optional<std::pair<Vec3, double>> best;
+    for (auto& st : starts) {
+        auto [p, rms] = gauss_newton(anchors, ranges, st, free);
+        if (dim == 2) p[2] = z;
+        if (!best || rms < best->second - 0.005 ||
+            (std::abs(rms - best->second) <= 0.005 &&
+             std::abs(p[2] - z) < std::abs(best->first[2] - z) - 1e-6))
+            best = std::make_pair(p, rms);
+    }
+    if (!best) return std::nullopt;
+    return Fix{best->first, best->second, static_cast<int>(ranges.size())};
+}
+
+// --------------------------------------------------------------------------
+// Kalman filter
+// --------------------------------------------------------------------------
+
+Ekf::Ekf(const std::vector<double>& pos, int dim_, double accel_, double sigma_)
+    : dim(dim_), accel(accel_), sigma(sigma_) {
+    int n = 2 * dim;
+    s.assign(n, 0.0);
+    for (int i = 0; i < dim; ++i) s[i] = i < static_cast<int>(pos.size()) ? pos[i] : 0.0;
+    p.assign(n, std::vector<double>(n, 0.0));
+    for (int i = 0; i < dim; ++i) {
+        p[i][i] = 0.25;
+        p[dim + i][dim + i] = 1.0;
+    }
+}
+
+Vec3 Ekf::position(double z) const {
+    return {s[0], dim >= 2 ? s[1] : 0.0, dim == 3 ? s[2] : z};
+}
+
+void Ekf::predict(double dt) {
+    dt = std::max(dt, 0.0);
+    int d = dim, n = 2 * dim;
+    // F = [[I, dt I], [0, I]]
+    std::vector<double> ns(n);
+    for (int i = 0; i < n; ++i) ns[i] = s[i] + (i < d ? dt * s[d + i] : 0.0);
+    s = ns;
+    Mat fp(n, std::vector<double>(n));
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) fp[i][j] = p[i][j] + (i < d ? dt * p[d + i][j] : 0.0);
+    Mat np(n, std::vector<double>(n));
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) np[i][j] = fp[i][j] + (j < d ? dt * fp[i][d + j] : 0.0);
+    p = np;
+    double q = accel * accel;
+    for (int i = 0; i < d; ++i) {
+        p[i][i] += q * std::pow(dt, 4) / 4;
+        p[i][d + i] += q * std::pow(dt, 3) / 2;
+        p[d + i][i] += q * std::pow(dt, 3) / 2;
+        p[d + i][d + i] += q * dt * dt;
+    }
+}
+
+bool Ekf::scalar_update(const std::vector<double>& h, double innov, double var, double gate) {
+    int n = 2 * dim;
+    std::vector<double> ph(n, 0.0);
+    for (int i = 0; i < n; ++i)
+        for (int k = 0; k < n; ++k) ph[i] += p[i][k] * h[k];
+    double sv = var;
+    for (int i = 0; i < n; ++i) sv += h[i] * ph[i];
+    if (innov * innov / sv > gate) {
+        ++rejected;
+        return false;
+    }
+    rejected = 0;
+    for (int i = 0; i < n; ++i) s[i] += ph[i] / sv * innov;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) p[i][j] -= ph[i] / sv * ph[j];
+    return true;
+}
+
+bool Ekf::update(const Vec3& anchor, double rng, double z_tag, double gate) {
+    Vec3 d = sub(position(z_tag), anchor);
+    double pred = or_tiny(norm(d));
+    std::vector<double> h(2 * dim, 0.0);
+    for (int i = 0; i < dim; ++i) h[i] = d[i] / pred;
+    return scalar_update(h, rng - pred, sigma * sigma, gate);
+}
+
+bool Ekf::update_axis(int axis, double value, double var, double gate) {
+    std::vector<double> h(2 * dim, 0.0);
+    h[axis] = 1.0;
+    return scalar_update(h, value - s[axis], var, gate);
+}
+
+// --------------------------------------------------------------------------
+// Layout
+// --------------------------------------------------------------------------
+
+Mat classical_mds(const Mat& d, int dim) {
+    size_t n = d.size();
+    Mat sq(n, std::vector<double>(n));
+    for (size_t i = 0; i < n; ++i)
+        for (size_t j = 0; j < n; ++j) sq[i][j] = d[i][j] * d[i][j];
+    std::vector<double> rm(n, 0.0);
+    double gm = 0;
+    for (size_t i = 0; i < n; ++i) {
+        for (double v : sq[i]) rm[i] += v;
+        rm[i] /= static_cast<double>(n);
+        gm += rm[i];
+    }
+    gm /= static_cast<double>(n);
+    Mat bm(n, std::vector<double>(n));
+    for (size_t i = 0; i < n; ++i)
+        for (size_t j = 0; j < n; ++j) bm[i][j] = -0.5 * (sq[i][j] - rm[i] - rm[j] + gm);
+    auto [vals, vecs] = jacobi_eig(bm);
+    std::vector<size_t> order(n);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return vals[a] > vals[b]; });
+    order.resize(std::min<size_t>(static_cast<size_t>(dim), n));
+    Mat out(n);
+    for (size_t i = 0; i < n; ++i)
+        for (size_t k : order) out[i].push_back(vecs[i][k] * std::sqrt(std::max(vals[k], 0.0)));
+    return out;
+}
+
+namespace {
+
+// Move free-floating coordinates into the layout frame: point 0 at the
+// origin, point 1 on +x, point 2 in the xy plane on the +y side.
+std::vector<Vec3> to_frame(const Mat& pts, int dim) {
+    auto pad = [](const std::vector<double>& p) {
+        Vec3 v{0, 0, 0};
+        for (size_t i = 0; i < std::min<size_t>(3, p.size()); ++i) v[i] = p[i];
+        return v;
+    };
+    Vec3 o = pad(pts[0]);
+    std::vector<Vec3> rel;
+    for (auto& p : pts) rel.push_back(sub(pad(p), o));
+    if (rel.size() < 2) return rel;
+    Vec3 e1 = rel[1];
+    double n1 = norm(e1);
+    if (n1 == 0.0) n1 = 1.0;
+    for (auto& v : e1) v /= n1;
+    Vec3 e2{0, 0, 0};
+    if (dim >= 2) {
+        for (size_t k = 2; k < rel.size(); ++k) {
+            double t = dot(rel[k], e1);
+            Vec3 v{rel[k][0] - t * e1[0], rel[k][1] - t * e1[1], rel[k][2] - t * e1[2]};
+            double nv = norm(v);
+            if (nv > 1e-6) {
+                e2 = {v[0] / nv, v[1] / nv, v[2] / nv};
+                break;
+            }
+        }
+    }
+    Vec3 e3 = dim == 3 ? cross(e1, e2) : Vec3{0, 0, 0};
+    std::vector<Vec3> out;
+    for (auto& p : rel) out.push_back({dot(p, e1), dot(p, e2), dot(p, e3)});
+    return out;
+}
+
+struct Row {
+    double r;
+    std::vector<std::pair<int, double>> g;  // parameter -> derivative
+    double w;
+};
+
+void add_g(std::vector<std::pair<int, double>>& g, int p, double v) {
+    for (auto& kv : g)
+        if (kv.first == p) {
+            kv.second += v;
+            return;
+        }
+    g.emplace_back(p, v);
+}
+
+}  // namespace
+
+LayoutResult solve_layout(const std::vector<LayoutLink>& links, const std::vector<Node>& order,
+                          const std::map<Node, double>& heights, const LayoutOptions& opt) {
+    const int dim = opt.dim;
+    if (dim < 1 || dim > 3) throw SolveError("dim must be 1, 2 or 3");
+    const Prior& prior = opt.prior;
+    const bool est = opt.estimate_delays;
+    std::vector<Node> nodes(order);
+    for (auto& ln : links)
+        for (const Node& k : {ln.a, ln.b})
+            if (std::find(nodes.begin(), nodes.end(), k) == nodes.end()) nodes.push_back(k);
+    std::map<Node, int> ni;
+    for (size_t i = 0; i < nodes.size(); ++i) ni[nodes[i]] = static_cast<int>(i);
+    std::set<int> bset;
+    for (auto& ln : links) {
+        bset.insert(ln.ba);
+        bset.insert(ln.bb);
+    }
+    std::vector<int> boards(bset.begin(), bset.end());
+    std::vector<std::string> notes;
+    const int n = static_cast<int>(nodes.size());
+    if (n < 2 || links.empty()) throw SolveError("need ranges between at least two boards");
+
+    auto has_h = [&](int k) { return heights.count(nodes[k]) > 0; };
+    auto base_z = [&](int k) { return dim >= 2 ? get_or(heights, nodes[k], 0.0) : 0.0; };
+    auto free_axes = [&](int k) -> std::vector<int> {
+        if (k == 0) return {};
+        if (dim == 1 || k == 1) return {0};
+        if (dim == 2 || k == 2 || has_h(k)) return {0, 1};
+        return {0, 1, 2};
+    };
+    auto prior_of = [&](int a) { return get_or(prior, a, std::make_pair(0.0, 0.3)); };
+
+    if (dim == 3) {
+        size_t with_h = 0, lim = std::min<size_t>(order.size(), 3);
+        for (size_t k = 0; k < lim; ++k)
+            if (heights.count(order[k])) ++with_h;
+        if (with_h && with_h < lim)
+            notes.push_back("heights given for only some of the hub and first two anchors: the "
+                            "others are taken as 0. Give all of them, or none.");
+    }
+    bool level = false;  // z values are real heights
+    if (dim == 3)
+        for (auto& k : order)
+            if (heights.count(k)) level = true;
+
+    // Parameter vector: the free coordinates of each node, then b per board.
+    std::vector<std::pair<int, int>> index;
+    std::vector<std::vector<int>> axes(n);
+    for (int k = 0; k < n; ++k) {
+        axes[k] = free_axes(k);
+        for (int ax : axes[k]) index.emplace_back(k, ax);
+    }
+    std::map<std::pair<int, int>, int> slot;
+    for (size_t i = 0; i < index.size(); ++i) slot[index[i]] = static_cast<int>(i);
+    const int npos = static_cast<int>(index.size());
+    std::map<int, int> b_index;
+    for (size_t i = 0; i < boards.size(); ++i) b_index[boards[i]] = npos + static_cast<int>(i);
+    const int npar = npos + (est ? static_cast<int>(boards.size()) : 0);
+
+    using Bs = std::map<int, double>;
+    auto unpack = [&](const std::vector<double>& par) {
+        std::vector<Vec3> pts(n);
+        for (int k = 0; k < n; ++k) pts[k] = {0.0, 0.0, base_z(k)};
+        for (size_t i = 0; i < index.size(); ++i) pts[index[i].first][index[i].second] = par[i];
+        Bs bs;
+        if (est)
+            for (int a : boards) bs[a] = par[b_index[a]];
+        return std::make_pair(pts, bs);
+    };
+    auto pack = [&](const std::vector<Vec3>& pts, const Bs& bs) {
+        std::vector<double> par;
+        for (auto& [k, ax] : index) par.push_back(pts[k][ax]);
+        if (est)
+            for (int a : boards) par.push_back(get_or(bs, a, prior_of(a).first));
+        return par;
+    };
+
+    // ---- Starting layout: MDS on the link means (minus prior offsets);
+    // missing pairs get the shortest path through measured ones.
+    auto guess_z = [&](int k) {
+        const Node& key = nodes[k];
+        return dim >= 2 ? get_or(heights, key, get_or(opt.z_hint, key, 0.0)) : 0.0;
+    };
+    const bool flat = dim == 2 || level;  // start from horizontal distances
+    Mat d(n, std::vector<double>(n, INF));
+    for (int i = 0; i < n; ++i) d[i][i] = 0.0;
+    for (auto& ln : links) {
+        double off = 0;
+        if (est) off = get_or(prior, ln.ba, std::make_pair(0.0, 0.0)).first +
+                       get_or(prior, ln.bb, std::make_pair(0.0, 0.0)).first;
+        int i = ni[ln.a], j = ni[ln.b];
+        double v = std::max(ln.mean - off, 0.05);
+        if (flat) {
+            double dz = guess_z(i) - guess_z(j);
+            v = std::sqrt(std::max(v * v - dz * dz, 0.0025));
+        }
+        d[i][j] = d[j][i] = std::min(d[i][j], v);
+    }
+    for (int k = 0; k < n; ++k)
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                if (d[i][k] + d[k][j] < d[i][j]) d[i][j] = d[i][k] + d[k][j];
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j)
+            if (d[i][j] == INF) throw SolveError("ranges do not connect all boards");
+    const int mds_dim = flat ? 2 : dim;
+    Mat raw;
+    if (n > 2) {
+        raw = classical_mds(d, mds_dim);
+    } else {
+        raw = {std::vector<double>(mds_dim, 0.0), std::vector<double>(mds_dim, 0.0)};
+        raw[1][0] = d[0][1];
+    }
+    std::vector<Vec3> pts0 = to_frame(raw, mds_dim);
+    for (int k = 0; k < n; ++k) {
+        if (flat)
+            pts0[k][2] = guess_z(k);
+        else if (dim == 3 && has_h(k))
+            pts0[k][2] = heights.at(nodes[k]);
+    }
+    // Mirror conventions for the start (enforced again after the solve).
+    if (dim >= 2 && order.size() > 2 && pts0[2][1] * opt.side < 0)
+        for (auto& p : pts0) p[1] = -p[1];
+    if (dim == 3 && !level && order.size() > 3 && pts0[3][2] * opt.up < 0)
+        for (auto& p : pts0) p[2] = -p[2];
+
+    // ---- Residuals
+    auto residuals = [&](const std::vector<double>& par, bool robust) {
+        auto [pts, bs] = unpack(par);
+        std::vector<Row> rows;
+        for (auto& ln : links) {
+            int i = ni[ln.a], j = ni[ln.b];
+            Vec3 dv = sub(pts[i], pts[j]);
+            double dd = or_tiny(norm(dv));
+            double pred = dd + (get_or(bs, ln.ba, 0.0) + get_or(bs, ln.bb, 0.0));
+            double sg = std::sqrt(ln.var);
+            double r = (ln.mean - pred) / sg;
+            Row row{r, {}, 1.0};
+            for (auto [k, sgn] : {std::make_pair(i, 1.0), std::make_pair(j, -1.0)})
+                for (int ax : axes[k]) add_g(row.g, slot[{k, ax}], -sgn * dv[ax] / dd / sg);
+            if (est)
+                for (int a : {ln.ba, ln.bb}) add_g(row.g, b_index[a], -1.0 / sg);
+            row.w = robust ? 1.0 / (1.0 + std::pow(r / 2.385, 2)) : 1.0;
+            rows.push_back(std::move(row));
+        }
+        if (est) {
+            for (int a : boards) {
+                auto [mu, sg] = prior_of(a);
+                rows.push_back(Row{(bs[a] - mu) / sg, {{b_index[a], 1.0 / sg}}, 1.0});
+            }
+        }
+        for (auto& [kk, dist_true] : opt.known) {
+            if (!ni.count(kk.first) || !ni.count(kk.second)) continue;
+            int i = ni[kk.first], j = ni[kk.second];
+            Vec3 dv = sub(pts[i], pts[j]);
+            double dd = or_tiny(norm(dv));
+            Row row{(dd - dist_true) / opt.tape_sigma, {}, 1.0};
+            for (auto [k, sgn] : {std::make_pair(i, 1.0), std::make_pair(j, -1.0)})
+                for (int ax : axes[k]) add_g(row.g, slot[{k, ax}], sgn * dv[ax] / dd / opt.tape_sigma);
+            rows.push_back(std::move(row));
+        }
+        return rows;
+    };
+    auto cost = [](const std::vector<Row>& rows) {
+        double c = 0;
+        for (auto& r : rows) c += r.w * r.r * r.r;
+        return c;
+    };
+    auto normal = [&](const std::vector<Row>& rows, Mat& jtj, std::vector<double>* jtr) {
+        jtj.assign(npar, std::vector<double>(npar, 0.0));
+        if (jtr) jtr->assign(npar, 0.0);
+        for (auto& row : rows)
+            for (auto& [pp, gp] : row.g) {
+                if (jtr) (*jtr)[pp] += row.w * gp * row.r;
+                for (auto& [q, gq] : row.g) jtj[pp][q] += row.w * gp * gq;
+            }
+    };
+
+    auto refine = [&](std::vector<double> par) {
+        double lam = 1e-3;
+        for (int it = 0; it < opt.iters; ++it) {
+            bool robust = it >= 3;
+            auto rows = residuals(par, robust);
+            Mat jtj;
+            std::vector<double> jtr;
+            normal(rows, jtj, &jtr);
+            double c0 = cost(rows);
+            bool improved = false;
+            for (int tries = 0; tries < 10; ++tries) {
+                Mat a = jtj;
+                for (int i = 0; i < npar; ++i) a[i][i] += lam * (jtj[i][i] + 1e-9);
+                std::vector<double> step;
+                try {
+                    std::vector<double> neg(npar);
+                    for (int i = 0; i < npar; ++i) neg[i] = -jtr[i];
+                    step = solve(a, neg);
+                } catch (const SolveError&) {
+                    lam *= 10;
+                    continue;
+                }
+                std::vector<double> trial(npar);
+                for (int i = 0; i < npar; ++i) trial[i] = par[i] + step[i];
+                // The trial's residuals with the current weights.
+                auto tr = residuals(trial, robust);
+                for (size_t k = 0; k < tr.size(); ++k) tr[k].w = rows[k].w;
+                double c1 = cost(tr);
+                if (c1 < c0) {
+                    par = trial;
+                    lam = std::max(lam / 3, 1e-9);
+                    improved = true;
+                    break;
+                }
+                lam *= 10;
+            }
+            if (!improved || std::abs(c0 - cost(residuals(par, robust))) < 1e-10) break;
+        }
+        return par;
+    };
+
+    std::vector<double> par = refine(pack(pts0, {}));
+
+    // ---- Re-place each remaining node from its ranges to the fixed boards.
+    // MDS can leave a tag on the wrong side of the anchors, where the solve
+    // cannot get it back out.
+    std::set<int> fixed_idx;
+    for (auto& k : order) fixed_idx.insert(ni[k]);
+    {
+        auto [pts, bs] = unpack(par);
+        bool moved = false;
+        for (int k = 0; k < n; ++k) {
+            if (fixed_idx.count(k) || dim == 1) continue;
+            std::vector<Vec3> anc;
+            std::vector<double> rng;
+            for (auto& ln : links) {
+                int ia = ni[ln.a], ib = ni[ln.b];
+                if ((ia == k) == (ib == k)) continue;
+                int o = ia == k ? ib : ia;
+                if (!fixed_idx.count(o)) continue;
+                anc.push_back(pts[o]);
+                rng.push_back(ln.mean - get_or(bs, ln.ba, 0.0) - get_or(bs, ln.bb, 0.0));
+            }
+            const auto& ax = axes[k];
+            if (anc.size() < ax.size() + 1) continue;
+            auto fx = fix_position(anc, rng, static_cast<int>(ax.size()), pts[k][2]);
+            if (!fx) continue;
+            double now_rms = rms_of(pts[k], anc, rng);
+            if (fx->rms < now_rms - 0.01) {
+                pts[k] = fx->pos;
+                moved = true;
+            }
+        }
+        if (moved) par = refine(pack(pts, bs));
+    }
+    auto [pts, bs] = unpack(par);
+
+    // ---- Frame conventions (exact symmetries of the fit).
+    if (pts[1][0] < 0)
+        for (auto& p : pts) p[0] = -p[0];
+    if (dim >= 2) {
+        for (int k = 2; k < n; ++k)
+            if (std::abs(pts[k][1]) > 1e-6) {
+                if (pts[k][1] * opt.side < 0)
+                    for (auto& p : pts) p[1] = -p[1];
+                break;
+            }
+    }
+    if (dim == 3 && !level) {
+        for (int k = 3; k < n; ++k)
+            if (std::abs(pts[k][2]) > 1e-6) {
+                if (pts[k][2] * opt.up < 0)
+                    for (auto& p : pts) p[2] = -p[2];
+                break;
+            }
+    }
+    par = pack(pts, bs);
+
+    LayoutResult res;
+    if (est) {
+        auto rows = residuals(par, true);
+        Mat jtj;
+        normal(rows, jtj, nullptr);
+        try {
+            Mat cov = inverse(jtj);
+            for (int a : boards) res.sigma_b[a] = std::sqrt(std::max(cov[b_index[a]][b_index[a]], 0.0));
+        } catch (const SolveError&) {
+            notes.push_back("delay covariance singular");
+        }
+    }
+
+    double sq = 0;
+    for (auto& ln : links) {
+        int i = ni[ln.a], j = ni[ln.b];
+        double e = ln.mean - norm(sub(pts[i], pts[j])) - get_or(bs, ln.ba, 0.0) - get_or(bs, ln.bb, 0.0);
+        res.residual.emplace_back(ln.a, ln.b, e);
+        sq += e * e;
+    }
+    int unknowns = npar;
+    std::set<std::pair<Node, Node>> uniq;
+    for (auto& l : links) uniq.insert({std::min(l.a, l.b), std::max(l.a, l.b)});
+    int nlinks = static_cast<int>(uniq.size() + opt.known.size());
+    if (est && nlinks < unknowns)
+        notes.push_back(std::format(
+            "{} links for {} unknowns: the delays stay close to their prior (factory values). Add "
+            "tape-measured distances (--dist or --pos), more boards, or move the tags and range "
+            "again (--data file1 --data file2).",
+            nlinks, unknowns));
+    if (!est && nlinks < unknowns)
+        notes.push_back(std::format("{} links for {} unknowns: the layout is not determined.", nlinks,
+                                    unknowns));
+    std::vector<Vec3> fixed_pts;
+    for (auto& k : order) fixed_pts.push_back(pts[ni[k]]);
+    if (dim >= 2 && static_cast<int>(fixed_pts.size()) > dim) {
+        auto ext = extents(fixed_pts);
+        if (ext[dim - 1] < std::max(0.10, 0.05 * ext[0])) {
+            const char* shape = dim == 2 ? "on one line" : "in one plane";
+            notes.push_back(std::format(
+                "the fixed boards are nearly {} (spread {:.0f} cm across it): the {} coordinate is "
+                "poorly determined. Move an anchor, or use --dim {}.",
+                shape, ext[dim - 1] * 100, dim == 2 ? "y" : "z", dim - 1));
+        }
+    }
+    for (int k = 0; k < n; ++k) res.pos[nodes[k]] = pts[k];
+    res.b = bs;
+    res.links = nlinks;
+    res.unknowns = unknowns;
+    res.rms = std::sqrt(sq / static_cast<double>(links.size()));
+    res.notes = notes;
+    res.dim = dim;
+    return res;
+}
+
+}  // namespace ist

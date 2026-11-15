@@ -193,18 +193,18 @@ stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags a
 
 1. Install the role images (guide Part 4) and power all three boards. Only the hub needs
    to be connected to the PC (USB, or Bluetooth in range); the others only need power.
-2. Lay them along a tape measure with clear line of sight, at least 1 m above the floor, for example hub at 0 m, tag at 1 m (5 cm beside the line), anchor at 2 m. With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `python host\istcal.py --ble console` runs the steps on one connection. The hub needs dwm1001\_twr 1.3.0 or later.
+2. Lay them along a tape measure with clear line of sight, at least 1 m above the floor, for example hub at 0 m, tag at 1 m (5 cm beside the line), anchor at 2 m. With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `host\build\istcal.exe --ble console` runs the steps on one connection. The hub needs dwm1001\_twr 1.3.0 or later.
 3. Run the steps (details in [`host/README.md`](../host/README.md)):
 
 ```powershell
-python host\istcal.py --ble scan
-python host\istcal.py --ble track --seconds 20
-python host\istcal.py --ble bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0,0.05
-python host\istcal.py --ble field
-python host\istcal.py --ble track --cal both
+host\build\istcal.exe --ble scan
+host\build\istcal.exe --ble track --seconds 20
+host\build\istcal.exe --ble bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0,0.05
+host\build\istcal.exe --ble field
+host\build\istcal.exe --ble track --cal both
 ```
 
-The whole flow can be rehearsed with no boards: `python host\istcal.py --sim 1,1 all`.
+The whole flow can be rehearsed with no boards: `host\build\istcal.exe --sim 1,1 all`.
 
 ## Implementation notes
 
@@ -260,7 +260,7 @@ The whole flow can be rehearsed with no boards: `python host\istcal.py --sim 1,1
 | Many `@F ... 2` (no response) | Responses miss their slots. Raise the timing: `uwb timing 2500 1500 1500` |
 | `@F ... 4` (no report) for one board | The hub does not hear that board well. Move the hub or the board |
 | `@W dropped` lines during `track` | The link is slower than the results (UART: about 11 KB/s). Track fewer tags, or use a longer period (`uwb timing 1500 1000 1000 200`) |
-| Ranges too long by a constant | Uncalibrated antenna delay: run `istcal.py delay` |
+| Ranges too long by a constant | Uncalibrated antenna delay: run `istcal delay` |
 | A range reads tens of cm long, with a large rx-fp gap | Blocked path or reflection; clear the line of sight |
 
 ## Source

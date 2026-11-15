@@ -188,7 +188,7 @@ scratch. If it does not mount as settings, it is erased once and formatted.
 
 Three ways to write it:
 
-* **UWB, from the PC** (normal path): `host/istcal.py` sends each result to the
+* **UWB, from the PC** (normal path): `host/build/istcal.exe` sends each result to the
   hub over USB or Bluetooth, and the hub passes it to the board over UWB
   (`setcal`, `setpos`). The `delay` step writes the antenna delay, the `layout`
   step the position. See [`host`](../host/README.md).

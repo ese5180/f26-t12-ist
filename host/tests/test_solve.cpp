@@ -1,0 +1,397 @@
+#include <cmath>
+#include <map>
+#include <random>
+#include <set>
+
+#include "check.hpp"
+#include "sim.hpp"
+#include "solve.hpp"
+
+using namespace ist;
+
+namespace {
+
+double dist2(double ax, double ay, double bx, double by) { return std::hypot(ax - bx, ay - by); }
+
+Vec3 v3(std::initializer_list<double> p) {
+    Vec3 v{0, 0, 0};
+    size_t i = 0;
+    for (double x : p) v[i++] = x;
+    return v;
+}
+
+std::vector<Node> nodes(std::initializer_list<int> ks) { return std::vector<Node>(ks.begin(), ks.end()); }
+
+PairStat stat(double mean, double sd = 0.02, int n = 200) { return PairStat{n, mean, sd, 2.0, 0}; }
+
+// Links between every pair of keys (key order as given), with offsets and noise.
+std::vector<LayoutLink> links_for(const std::map<int, Vec3>& pts, const std::map<int, double>* b = nullptr,
+                                  double noise = 0.0, Rng* rng = nullptr, std::set<std::pair<int, int>> skip = {}) {
+    std::vector<LayoutLink> out;
+    for (auto& [i, pi] : pts)
+        for (auto& [j, pj] : pts) {
+            if (!(i < j) || skip.count({i, j}) || skip.count({j, i})) continue;
+            double d = dist(pi, pj);
+            double off = b ? b->at(i) + b->at(j) : 0.0;
+            double nz = rng ? rng->gauss(0, noise) : 0.0;
+            out.push_back({Node(i), Node(j), i, j, d + off + nz, 0.01 * 0.01});
+        }
+    return out;
+}
+
+double worst(const LayoutResult& lay, const std::map<int, Vec3>& pts) {
+    double w = 0;
+    for (auto& [k, p] : pts) w = std::max(w, dist(lay.pos.at(Node(k)), p));
+    return w;
+}
+
+LayoutOptions dimopt(int dim) {
+    LayoutOptions o;
+    o.dim = dim;
+    return o;
+}
+
+std::vector<double> ranges_to(const Vec3& p, const std::vector<Vec3>& anchors) {
+    std::vector<double> r;
+    for (auto& a : anchors) r.push_back(dist(p, a));
+    return r;
+}
+
+}  // namespace
+
+TEST(linear_algebra) {
+    Mat a{{4.0, 1.0, 0.0}, {1.0, 3.0, 1.0}, {0.0, 1.0, 2.0}};
+    std::vector<double> b{1.0, 2.0, 3.0};
+    auto x = solve(a, b);
+    for (int i = 0; i < 3; ++i) {
+        double s = 0;
+        for (int j = 0; j < 3; ++j) s += a[i][j] * x[j];
+        CHECK(std::abs(s - b[i]) < 1e-12);
+    }
+    auto inv = inverse(a);
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            double s = 0;
+            for (int k = 0; k < 3; ++k) s += a[i][k] * inv[k][j];
+            CHECK(std::abs(s - (i == j)) < 1e-12);
+        }
+    auto vals = jacobi_eig(a).first;
+    CHECK(std::abs(vals[0] + vals[1] + vals[2] - 9.0) < 1e-9);
+    CHECK_THROWS(solve(Mat{{1.0, 2.0}, {2.0, 4.0}}, {1.0, 2.0}), SolveError, "singular");
+}
+
+TEST(mds_recovers_distances) {
+    std::vector<std::pair<double, double>> pts{{0, 0}, {4, 0}, {4, 3}, {0, 3}, {2, 1.5}};
+    Mat d(5, std::vector<double>(5));
+    for (int i = 0; i < 5; ++i)
+        for (int j = 0; j < 5; ++j) d[i][j] = dist2(pts[i].first, pts[i].second, pts[j].first, pts[j].second);
+    auto xy = classical_mds(d);
+    for (int i = 0; i < 5; ++i)
+        for (int j = 0; j < 5; ++j)
+            CHECK(std::abs(dist2(xy[i][0], xy[i][1], xy[j][0], xy[j][1]) - d[i][j]) < 1e-6);
+}
+
+TEST(one_dimension_per_anchor_up_to_three) {
+    std::vector<int> got;
+    for (int n = 0; n < 6; ++n) got.push_back(max_dim(n));
+    CHECK((got == std::vector<int>{0, 1, 2, 3, 3, 3}));
+}
+
+TEST(extents_show_a_line_and_a_plane) {
+    auto line = extents({v3({0, 0, 0}), v3({2, 0, 0}), v3({5, 0, 0})});
+    CHECK(line[0] > 1 && line[1] < 1e-9);
+    auto plane = extents({v3({0, 0, 0}), v3({4, 0, 0}), v3({4, 3, 0}), v3({0, 3, 0})});
+    CHECK(plane[1] > 1 && plane[2] < 1e-9);
+}
+
+// ---- antenna delays ----
+
+TEST(delays_three_boards_exact) {
+    std::map<int, double> b{{1, 0.06}, {2, -0.03}, {3, 0.11}};
+    std::map<Pair, double> truth{{{1, 2}, 3.0}, {{1, 3}, 2.0}, {{2, 3}, 2.5}};
+    PairStats stats;
+    for (auto& [p, d] : truth) stats[p] = stat(d + b[p.first] + b[p.second]);
+    Prior prior;
+    for (auto& [a, v] : b) prior[a] = {0.0, 0.3};
+    auto res = solve_delays(stats, truth, prior);
+    CHECK(res.spare == 0);
+    for (auto& [a, v] : b) CHECK(std::abs(res.b[a] - v) < 0.01);
+}
+
+TEST(delays_with_too_few_distances_use_prior) {
+    Prior prior{{1, {0.05, 0.05}}, {2, {0.02, 0.05}}, {3, {-0.01, 0.05}}};
+    PairStats stats{{{1, 2}, stat(3.0 + 0.07)}};
+    auto res = solve_delays(stats, {{{1, 2}, 3.0}}, prior);
+    CHECK(res.spare == -2);
+    CHECK(std::abs(res.b[3] - (-0.01)) < 1e-9);          // untouched board keeps its prior
+    CHECK(std::abs(res.b[1] + res.b[2] - 0.07) < 0.01);   // the measured pair is honoured
+}
+
+TEST(delays_drop_bad_link_with_many_boards) {
+    Rng rng(3);
+    std::map<int, Vec3> pts;
+    for (int i = 1; i <= 6; ++i) pts[i] = {rng.uniform(0, 5), rng.uniform(0, 5), 0};
+    std::map<int, double> b;
+    for (auto& [i, p] : pts) b[i] = rng.uniform(-0.08, 0.08);
+    std::map<Pair, double> known;
+    PairStats stats;
+    for (auto& [i, pi] : pts)
+        for (auto& [j, pj] : pts)
+            if (i < j) {
+                double d = dist(pi, pj);
+                known[{i, j}] = d;
+                stats[{i, j}] = stat(d + b[i] + b[j] + rng.gauss(0, 0.003));
+            }
+    stats[{2, 5}] = stat(stats[{2, 5}].mean + 0.40);  // blocked path
+    Prior prior;
+    for (auto& [a, p] : pts) prior[a] = {0.0, 0.3};
+    auto res = solve_delays(stats, known, prior);
+    CHECK(res.dropped.count({2, 5}));
+    double w = 0;
+    for (auto& [a, p] : pts) w = std::max(w, std::abs(res.b[a] - b[a]));
+    CHECK(w < 0.015);
+}
+
+// ---- layout ----
+
+TEST(layout_1d_hub_and_one_anchor) {
+    std::map<int, Vec3> pts{{1, v3({0.0})}, {2, v3({3.5})}};
+    auto lay = solve_layout(links_for(pts), nodes({1, 2}), {}, dimopt(1));
+    CHECK(lay.dim == 1 && lay.spare() == 0 && lay.unknowns == 1);
+    CHECK(worst(lay, pts) < 1e-6);
+}
+
+TEST(layout_1d_with_tags_on_the_line_and_a_bad_height_ignored) {
+    std::map<int, Vec3> pts{{1, v3({0.0})}, {2, v3({4.0})}, {3, v3({1.0})}, {4, v3({5.5})}};
+    auto lay = solve_layout(links_for(pts), nodes({1, 2}), {{Node(2), 9.0}}, dimopt(1));  // heights do not apply in 1D
+    CHECK(lay.spare() == 3);  // 6 links, 3 unknowns
+    CHECK(worst(lay, pts) < 1e-4);
+}
+
+TEST(layout_2d_hub_and_two_anchors) {
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({3, 0})}, {3, v3({1, 2})}};
+    auto lay = solve_layout(links_for(pts), nodes({1, 2, 3}), {}, dimopt(2));
+    CHECK(lay.spare() == 0 && lay.unknowns == 3);
+    CHECK(worst(lay, pts) < 1e-3);
+}
+
+TEST(layout_2d_with_a_tag_as_an_extra_node) {
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({3, 0})}, {3, v3({1, 2})}};
+    auto lay = solve_layout(links_for(pts), nodes({1, 2}), {});
+    CHECK(lay.spare() == 0);
+    for (auto& [k, p] : pts) CHECK(dist2(lay.pos[Node(k)][0], lay.pos[Node(k)][1], p[0], p[1]) < 1e-3);
+}
+
+TEST(layout_2d_mirror_convention) {
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({3, 0})}, {3, v3({1, -2})}, {4, v3({2, 1})}};
+    LayoutOptions o;
+    o.side = 1;
+    auto lay = solve_layout(links_for(pts), nodes({1, 2, 3}), {}, o);
+    CHECK(lay.pos[Node(3)][1] > 0);  // order[2] forced to +y
+    o.side = -1;
+    lay = solve_layout(links_for(pts), nodes({1, 2, 3}), {}, o);
+    CHECK(dist2(lay.pos[Node(4)][0], lay.pos[Node(4)][1], 2, 1) < 1e-3);
+}
+
+TEST(layout_2d_noisy_with_outlier) {
+    Rng rng(7);
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({5, 0})}, {3, v3({5, 4})},
+                            {4, v3({0, 4})}, {5, v3({2, 2})}, {6, v3({3, 1})}};
+    auto links = links_for(pts, nullptr, 0.01, &rng);
+    links[3].mean += 0.6;  // one multipath link
+    auto lay = solve_layout(links, nodes({1, 2, 4}), {});
+    double err = 0;
+    for (auto& [k, p] : pts) err = std::max(err, dist2(lay.pos[Node(k)][0], lay.pos[Node(k)][1], p[0], p[1]));
+    CHECK(err < 0.05);
+}
+
+TEST(layout_3d_hub_and_three_anchors) {
+    std::map<int, Vec3> pts{{1, v3({0, 0, 0})}, {2, v3({4, 0, 0})}, {3, v3({4, 3, 0})}, {4, v3({0.5, 3, 1.2})}};
+    auto lay = solve_layout(links_for(pts), nodes({1, 2, 3, 4}), {}, dimopt(3));
+    CHECK(lay.dim == 3 && lay.spare() == 0 && lay.unknowns == 6);
+    CHECK(worst(lay, pts) < 1e-3);
+}
+
+TEST(layout_3d_tags_only_ranged_to_the_fixed_boards) {
+    // Field mode has no tag-to-tag ranges; tags above and below the plane.
+    std::map<int, Vec3> pts{{1, v3({0, 0, 0})},       {2, v3({4, 0, 0})},        {3, v3({4, 3, 0})},
+                            {4, v3({0.5, 3, 1.2})},   {5, v3({1.5, 2.0, 0.3})},  {6, v3({2.5, 1.0, -0.6})},
+                            {7, v3({3.0, 2.5, 0.9})}};
+    auto lay = solve_layout(links_for(pts, nullptr, 0, nullptr, {{5, 6}, {5, 7}, {6, 7}}), nodes({1, 2, 3, 4}), {},
+                            dimopt(3));
+    CHECK(lay.spare() == 3);
+    CHECK(worst(lay, pts) < 1e-3);
+}
+
+TEST(layout_3d_mirror_conventions) {
+    std::map<int, Vec3> pts{{1, v3({0, 0, 0})}, {2, v3({4, 0, 0})}, {3, v3({4, 3, 0})},
+                            {4, v3({0.5, 3, -1.2})}, {5, v3({1.5, 2.0, 0.3})}};
+    LayoutOptions o = dimopt(3);
+    o.up = 1;
+    auto lay = solve_layout(links_for(pts), nodes({1, 2, 3, 4}), {}, o);
+    CHECK(lay.pos[Node(4)][2] > 0);  // third anchor forced above
+    CHECK(std::abs(lay.pos[Node(5)][2] + 0.3) < 1e-3);
+    o.up = -1;
+    lay = solve_layout(links_for(pts), nodes({1, 2, 3, 4}), {}, o);
+    CHECK(worst(lay, pts) < 1e-3);
+}
+
+TEST(layout_3d_with_measured_heights_is_level) {
+    // Anchors at different heights: with heights given the frame is the floor's.
+    std::map<int, Vec3> pts{{1, v3({0, 0, 2.0})}, {2, v3({5, 0, 2.6})}, {3, v3({5, 4, 1.8})},
+                            {4, v3({0, 4, 3.0})}, {5, v3({2.0, 1.5, 0.4})}};
+    std::map<Node, double> heights;
+    for (int k : {1, 2, 3, 4}) heights[Node(k)] = pts[k][2];
+    LayoutOptions o = dimopt(3);
+    o.z_hint = {{Node(5), 0.0}};
+    auto lay = solve_layout(links_for(pts), nodes({1, 2, 3, 4}), heights, o);
+    CHECK(lay.unknowns == 5 + 3 && lay.spare() == 2);
+    CHECK(worst(lay, pts) < 1e-3);
+}
+
+TEST(layout_warns_about_boards_in_one_plane) {
+    std::map<int, Vec3> pts{{1, v3({0, 0, 0})}, {2, v3({4, 0, 0})}, {3, v3({4, 3, 0})}, {4, v3({0, 3, 0.02})}};
+    auto lay = solve_layout(links_for(pts), nodes({1, 2, 3, 4}), {}, dimopt(3));
+    bool found = false;
+    for (auto& n : lay.notes) found = found || (check::contains(n, "in one plane") && check::contains(n, "--dim 2"));
+    CHECK(found);
+    auto flat = solve_layout(links_for(pts), nodes({1, 2, 3, 4}), {}, dimopt(2));
+    CHECK(flat.notes.empty() && flat.spare() == 1);
+}
+
+TEST(self_calibration_seven_boards) {
+    Rng rng(11);
+    std::map<int, Vec3> pts;
+    for (int i = 1; i <= 7; ++i) pts[i] = {rng.uniform(0, 6), rng.uniform(0, 6), 0};
+    pts[1] = {0, 0, 0};
+    pts[2] = {5, 0, 0};
+    std::map<int, double> b;
+    for (auto& [i, p] : pts) b[i] = rng.uniform(-0.06, 0.06);
+    LayoutOptions o;
+    o.estimate_delays = true;
+    for (auto& [i, p] : pts) o.prior[i] = {b[i] + rng.gauss(0, 0.02), 0.05};
+    auto links = links_for(pts, &b, 0.003, &rng);
+    auto lay = solve_layout(links, nodes({1, 2}), {}, o);
+    CHECK(lay.spare() >= 0);
+    double w = 0;
+    for (auto& [i, p] : pts) w = std::max(w, std::abs(lay.b[i] - b[i]));
+    CHECK(w < 0.04);
+}
+
+TEST(self_calibration_three_boards_warns) {
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({3, 0})}, {3, v3({1, 2})}};
+    LayoutOptions o;
+    o.estimate_delays = true;
+    for (auto& [i, p] : pts) o.prior[i] = {0.0, 0.05};
+    auto lay = solve_layout(links_for(pts), nodes({1, 2}), {}, o);
+    CHECK(lay.spare() < 0 && !lay.notes.empty());
+}
+
+// ---- tag position ----
+
+TEST(fix_needs_one_more_board_than_dimensions) {
+    std::vector<Vec3> a{v3({0, 0, 0}), v3({4, 0, 0}), v3({4, 3, 0}), v3({0, 3, 1})};
+    Vec3 p{1.0, 1.0, 0.2};
+    for (int dim = 1; dim <= 3; ++dim) {
+        std::vector<Vec3> few(a.begin(), a.begin() + dim), enough(a.begin(), a.begin() + dim + 1);
+        CHECK(!fix_position(few, ranges_to(p, few), dim));
+        CHECK(fix_position(enough, ranges_to(p, enough), dim));
+    }
+}
+
+TEST(fix_1d_is_the_foot_of_the_perpendicular) {
+    std::vector<Vec3> anchors{v3({0, 0, 0}), v3({4, 0, 0})};
+    for (Vec3 p : {v3({1.0, 0.0, 0.0}), v3({1.0, 0.7, 0.3}), v3({3.2, -1.5, 0.0}), v3({5.0, 0.4, 0.0}),
+                   v3({-0.8, 0.0, 0.6})}) {
+        auto fx = fix_position(anchors, ranges_to(p, anchors), 1);
+        CHECK(fx && std::abs(fx->pos[0] - p[0]) < 1e-9 && fx->pos[1] == 0.0 && fx->pos[2] == 0.0);
+        CHECK(std::abs(fx->off - std::hypot(p[1], p[2])) < 1e-6);
+    }
+}
+
+TEST(fix_1d_flags_ranges_too_short_to_reach) {
+    std::vector<Vec3> anchors{v3({0, 0, 0}), v3({4, 0, 0})};
+    auto fx = fix_position(anchors, {1.5, 2.0}, 1);  // 3.5 m of range for a 4 m gap
+    CHECK(fx && fx->off < 0);
+}
+
+TEST(fix_2d_three_boards_and_heights) {
+    std::vector<Vec3> anchors{v3({0, 0, 2.5}), v3({6, 0, 2.5}), v3({6, 5, 1.0})};
+    Vec3 p{2.2, 3.1, 1.2};
+    auto fx = fix_position(anchors, ranges_to(p, anchors), 2, 1.2);
+    CHECK(fx && dist(fx->pos, p) < 1e-4 && fx->rms < 1e-4);
+    anchors.push_back(v3({0, 5, 1.0}));
+    fx = fix_position(anchors, ranges_to(p, anchors), 2, 1.2);
+    CHECK(fx && dist(fx->pos, p) < 1e-4 && fx->n == 4);
+}
+
+TEST(fix_3d_four_boards) {
+    std::vector<Vec3> anchors{v3({0, 0, 0}), v3({4, 0, 0}), v3({4, 3, 0}), v3({0.5, 3, 1.2})};
+    for (Vec3 p : {v3({1.5, 2.0, 0.3}), v3({2.5, 1.0, -0.8}), v3({3.5, 0.5, 2.0})}) {
+        auto fx = fix_position(anchors, ranges_to(p, anchors), 3);
+        CHECK(fx && dist(fx->pos, p) < 1e-4);
+    }
+}
+
+TEST(fix_3d_boards_in_one_plane_uses_the_height_hint_then_the_last_fix) {
+    std::vector<Vec3> anchors{v3({0, 0, 2.5}), v3({6, 0, 2.5}), v3({6, 5, 2.5}), v3({0, 5, 2.5})};
+    Vec3 p{2.0, 3.0, 1.0};  // its mirror image is at z = 4.0
+    auto r = ranges_to(p, anchors);
+    CHECK(std::abs(fix_position(anchors, r, 3, 0.0)->pos[2] - 1.0) < 1e-3);
+    CHECK(std::abs(fix_position(anchors, r, 3, 5.0)->pos[2] - 4.0) < 1e-3);
+    CHECK(std::abs(fix_position(anchors, r, 3, 5.0, Vec3{2.0, 3.0, 1.2})->pos[2] - 1.0) < 1e-3);
+}
+
+TEST(fix_tolerates_one_long_range_with_a_spare_board) {
+    std::vector<Vec3> anchors{v3({0, 0, 0}), v3({6, 0, 0}), v3({6, 5, 0}), v3({0, 5, 0}), v3({3, 6, 0})};
+    Vec3 p{2.0, 2.0, 0.0};
+    auto r = ranges_to(p, anchors);
+    r[2] += 1.0;  // blocked path reads long
+    auto fx = fix_position(anchors, r, 2);
+    CHECK(fx && dist(fx->pos, p) < 0.25);
+}
+
+static void ekf_follows(int dim) {
+    std::vector<Vec3> anchors{v3({0, 0, 0}), v3({6, 0, 0}), v3({6, 5, 0}), v3({0, 5, 2.0}), v3({3, 2, 3.0})};
+    Ekf k({1.0, 1.0, 0.5}, dim);
+    Rng rng(5);
+    int rejected = 0;
+    Vec3 p{};
+    for (int step = 0; step < 100; ++step) {
+        double t = step * 0.1;
+        p = {1.0 + 0.3 * t, 1.0 + 0.2 * t, 0.5};
+        k.predict(0.1);
+        for (size_t i = 0; i < anchors.size(); ++i) {
+            double r = dist(p, anchors[i]) + rng.gauss(0, 0.05);
+            if (step == 60 && i == 2) {
+                r += 1.5;  // blocked path reads long
+                rejected += !k.update(anchors[i], r, 0.5);
+            } else {
+                k.update(anchors[i], r, 0.5);
+            }
+        }
+    }
+    CHECK(rejected == 1);
+    CHECK(dist(k.position(0.5), p) < 0.15);
+}
+
+TEST(ekf_follows_and_rejects_blocked_range_2d) { ekf_follows(2); }
+TEST(ekf_follows_and_rejects_blocked_range_3d) { ekf_follows(3); }
+
+TEST(ekf_1d_takes_the_line_fix) {
+    std::vector<Vec3> anchors{v3({0, 0, 0}), v3({5, 0, 0})};
+    Ekf k({1.0}, 1);
+    Rng rng(9);
+    double x = 0;
+    for (int step = 0; step < 80; ++step) {
+        x = 1.0 + 0.04 * step;
+        Vec3 p{x, 0.4, 0.0};  // 40 cm beside the line
+        k.predict(0.1);
+        std::vector<double> r;
+        for (auto& a : anchors) r.push_back(dist(p, a) + rng.gauss(0, 0.03));
+        auto fx = fix_position(anchors, r, 1);
+        k.update_axis(0, fx->pos[0], fx->gain * 0.03 * 0.03);
+    }
+    CHECK(std::abs(k.position()[0] - x) < 0.08 && k.position()[1] == 0.0 && k.position()[2] == 0.0);
+    CHECK(std::abs(k.s[1] - 0.4) < 0.15);  // the velocity state
+}

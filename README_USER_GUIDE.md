@@ -1,6 +1,6 @@
 # ist firmware guide
 
-Nov 13, 2026 · @Alex
+Nov 13, 2026
 
 ## Overview
 
@@ -506,7 +506,7 @@ On the first boot after the update the area holds whatever was left in scratch. 
 
 Three ways to write it:
 
-- **UWB, from the PC** (normal path): `host/istcal.py` sends each result to the hub over USB or Bluetooth, and the hub passes it to the board over UWB (`setcal`, `setpos`). The `bench` step writes the antenna delay, the `field` step the position. See `host/README.md`.
+- **UWB, from the PC** (normal path): `host/build/istcal.exe` sends each result to the hub over USB or Bluetooth, and the hub passes it to the board over UWB (`setcal`, `setpos`). The `bench` step writes the antenna delay, the `field` step the position. See `host/README.md`.
 - **Shell** on the board's USB serial port: `cal show`, `cal set <delay> [id]`, `cal clear` (erases the delay and the position).
 - **BLE**, with any SMP client that supports the MCUmgr settings group (group 3): write `cal/ant_dly` (2 bytes, little-endian) and `cal/id` (4 bytes), then send *save*. A write alone changes only RAM until the next reboot. nRF Connect Device Manager has no settings screen, so this needs a scripted client. No host script for it exists in this repository yet.
 
@@ -746,18 +746,18 @@ On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and chan
 ### Testing with three boards
 
 1. Install the role images (Part 4) and power all three boards. Only the hub needs to be connected to the PC (USB, or Bluetooth in range); the others only need power.
-2. Lay them along a tape measure with clear line of sight, at least 1 m above the floor, for example hub at 0 m, tag at 1 m (5 cm beside the line), anchor at 2 m. With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `python host\istcal.py --ble console` runs the steps on one connection. The hub needs dwm1001\_twr 1.3.0 or later.
+2. Lay them along a tape measure with clear line of sight, at least 1 m above the floor, for example hub at 0 m, tag at 1 m (5 cm beside the line), anchor at 2 m. With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `host\build\istcal.exe --ble console` runs the steps on one connection. The hub needs dwm1001\_twr 1.3.0 or later.
 3. Run the steps (details in `host/README.md`):
 
 ```powershell
-python host\istcal.py --ble scan
-python host\istcal.py --ble track --seconds 20
-python host\istcal.py --ble bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0,0.05
-python host\istcal.py --ble field
-python host\istcal.py --ble track --cal both
+host\build\istcal.exe --ble scan
+host\build\istcal.exe --ble track --seconds 20
+host\build\istcal.exe --ble bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0,0.05
+host\build\istcal.exe --ble field
+host\build\istcal.exe --ble track --cal both
 ```
 
-Your own Python needs `pip install pyserial` first (add `bleak` for `--ble`). Without one, the nRF Connect toolchain's Python works as is: replace `python` with `tools\ncs.cmd python`. The hub is found on the J-Link serial ports; `--port COM7` picks one, `--ble` uses Bluetooth.
+Build the program once with `host\build.cmd` (it needs the Visual Studio 2022 Build Tools with the C++ workload; see `host/README.md`). The hub is found on the J-Link serial ports; `--port COM7` picks one, `--ble` uses Bluetooth.
 
 What three boards can and cannot show:
 
@@ -765,7 +765,7 @@ What three boards can and cannot show:
 - **Layout:** hub and one anchor give a line. The anchor is placed on the +x axis at the measured distance.
 - **Tracking:** with one anchor the result is one-dimensional: the tag's position along the hub-anchor line, exact even when the tag is beside the line. A second anchor gives 2D, a third 3D. `--cal both` shows each position with and without the calibration corrections; before any calibration `track` shows the ranges.
 
-The whole flow can be rehearsed with no boards at all: `python host\istcal.py --sim 1,1 all`.
+The whole flow can be rehearsed with no boards at all: `host\build\istcal.exe --sim 1,1 all`.
 
 ### Implementation notes
 

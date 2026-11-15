@@ -1,0 +1,534 @@
+// The full host flow against the simulated hub: identify, bench calibration,
+// field calibration and tracking, in one, two and three dimensions (the hub
+// with one, two and three anchors).
+#include <deque>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <set>
+
+#include "app.hpp"
+#include "check.hpp"
+#include "sim.hpp"
+
+using namespace ist;
+using check::Capture;
+using check::contains;
+using check::median;
+using check::TempDir;
+namespace fs = std::filesystem;
+
+namespace {
+
+const Parser PARSER;
+
+struct Rig {
+    std::shared_ptr<SimHub> hub;
+    std::unique_ptr<Session> s;
+};
+
+Rig session(const fs::path& dir, int anchors, int tags, const std::string& cmd = "test", int seed = 1) {
+    Rig r;
+    r.hub = std::make_shared<SimHub>(default_layout(std::nullopt, seed, anchors, tags), seed + 1);
+    r.s = std::make_unique<Session>(std::make_shared<SimLink>(r.hub), dir, cmd);
+    return r;
+}
+
+Args args(const std::string& command, const std::function<void(Args&)>& set = {}) {
+    Args a = PARSER.defaults(command);
+    if (set) set(a);
+    return a;
+}
+
+// A tape-measured distance for every pair of boards.
+std::vector<std::string> tape(Session& s, SimHub& hub) {
+    std::vector<std::string> out;
+    std::vector<std::string> names;
+    for (auto& b : s.roster) names.push_back(b.name);
+    for (size_t i = 0; i < names.size(); ++i)
+        for (size_t j = i + 1; j < names.size(); ++j) {
+            double d = hub.truth(s.board(names[i]).addr, s.board(names[j]).addr);
+            out.push_back(std::format("{}-{}={:.3f}", names[i], names[j], d));
+        }
+    return out;
+}
+
+std::optional<DelayResult> bench_with_tape(Session& s, SimHub& hub, const std::function<void(Args&)>& set = {}) {
+    s.identify(3, true);
+    auto t = tape(s, hub);
+    return cmd_bench(s, args("bench", [&](Args& a) {
+                         a.rounds = 60;
+                         a.dist = t;
+                         if (set) set(a);
+                     }));
+}
+
+// A board's true position in the layout frame (the hub is the origin).
+Vec3 truth(SimHub& hub, const SimBoard& b, std::optional<double> t = std::nullopt) {
+    Vec3 p = b.where(t), o = hub.hub().pos;
+    return {p[0] - o[0], p[1] - o[1], p[2] - o[2]};
+}
+
+double dist_dim(const Vec3& a, const Vec3& b, int dim) {
+    double s = 0;
+    for (int i = 0; i < dim; ++i) s += (a[i] - b[i]) * (a[i] - b[i]);
+    return std::sqrt(s);
+}
+
+// Rounded like track.csv.
+double r3(double v) { return std::nearbyint(v * 1000) / 1000; }
+
+std::vector<double> track_errors(Session& s, SimHub& hub, const std::vector<TrackRow>& rows, int dim,
+                                 const std::string& cal = "on") {
+    std::vector<double> errs;
+    for (auto& r : rows) {
+        if (r.cal != cal) continue;
+        auto& tag = hub.board(s.board(r.tag).addr);
+        Vec3 p = truth(hub, tag, r3(r.t));
+        errs.push_back(dist_dim({r3(r.pos[0]), r3(r.pos[1]), r3(r.pos[2])}, p, dim));
+    }
+    return errs;
+}
+
+std::vector<fs::path> glob(const fs::path& dir, const std::string& file) {
+    std::vector<fs::path> out;
+    for (auto& e : fs::directory_iterator(dir))
+        if (e.is_directory() && fs::exists(e.path() / file)) out.push_back(e.path() / file);
+    return out;
+}
+
+std::vector<fs::path> dirs_ending(const fs::path& dir, const std::string& suffix) {
+    std::vector<fs::path> out;
+    for (auto& e : fs::directory_iterator(dir)) {
+        auto n = e.path().filename().string();
+        if (e.is_directory() && n.size() >= suffix.size() && n.compare(n.size() - suffix.size(), suffix.size(), suffix) == 0)
+            out.push_back(e.path());
+    }
+    return out;
+}
+
+}  // namespace
+
+// ---- identification ----
+
+TEST(scan_identifies_and_reports_the_dimension) {
+    TempDir tmp;
+    Capture cap;
+    for (auto [anchors, text] : std::vector<std::pair<int, std::string>>{{1, "1D"}, {2, "2D"}, {3, "3D"}, {5, "3D"}}) {
+        auto r = session(tmp / std::to_string(anchors), anchors, 1);
+        r.s->identify();
+        CHECK(r.s->roster.size() == static_cast<size_t>(anchors + 2));
+        CHECK(contains(cap.out(), "tracking in " + text));
+        CHECK(pick_dim(*r.s, 0) == std::min(anchors, 3));
+        CHECK((r.s->hub_mode() ==
+               std::vector<std::string>{"idle", std::to_string(std::min(anchors, 3)), std::to_string(anchors), "1"}));
+    }
+}
+
+TEST(hub_refuses_boards_it_has_not_identified) {
+    TempDir tmp;
+    auto r = session(tmp, 2, 1);
+    auto& s = *r.s;
+    // Before any scan the hub knows nobody.
+    for (const char* mode : {"track", "bench", "field"})
+        CHECK_THROWS(s.run(std::format("mode {} 5", mode), is_done('M', "idle")), Abort, "too few identified boards");
+    auto& stranger = r.hub->boards[2];  // an anchor that stays silent
+    r.hub->silent.insert(stranger.addr);
+    s.identify(3, true);
+    for (auto& b : s.roster) CHECK(b.addr != stranger.addr);
+    int me = r.hub->hub().addr;
+    for (auto& cmd : {std::format("pair {:04x} {:04x} 3", me, stranger.addr),
+                      std::format("ring 2 {:04x},{:04x}", me, stranger.addr),
+                      std::format("setcal {:04x} 16450 1", stranger.addr),
+                      std::format("setpos {:04x} 1 2 3 1", stranger.addr)})
+        CHECK_THROWS(s.run(cmd, is_done('D')), Abort, "not identified");
+    // With one anchor left the system is one-dimensional.
+    auto m = s.hub_mode();
+    CHECK(m[0] == "idle" && m[1] == "1");
+    r.hub->silent.clear();
+    s.identify(3, true);
+    m = s.hub_mode();
+    CHECK(m[0] == "idle" && m[1] == "2");
+}
+
+TEST(identify_stops_a_mode_left_running) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    r.s->identify(3, true);
+    r.s->link->send("mode track");  // left running, e.g. by a crashed session
+    CHECK(r.s->link->read_line(0));
+    r.s->identify(3, true);
+    CHECK(contains(cap.out(), "busy") && r.hub->mode == "idle");
+}
+
+// ---- bench calibration ----
+
+static void bench_calibration_with_tape(int anchors, int tags) {
+    TempDir tmp;
+    auto r = session(tmp, anchors, tags);
+    bench_with_tape(*r.s, *r.hub);
+    // Every board's programmed delay is now within ~1.5 cm of range of the truth.
+    for (auto& b : r.hub->boards) CHECK_MSG(std::abs((b.true_delay - b.delay) * M_PER_DTU) < 0.015, b.role);
+    // And a fresh ring reads the true distances.
+    std::vector<Board*> all;
+    for (auto& b : r.s->roster) all.push_back(&b);
+    auto st = pair_stats(run_ring(*r.s, all, 40));
+    for (auto& [p, v] : st) CHECK(std::abs(v.mean - r.hub->truth(p.first, p.second)) < 0.02);
+}
+
+TEST(bench_calibration_with_tape_1_1) { bench_calibration_with_tape(1, 1); }
+TEST(bench_calibration_with_tape_3_3) { bench_calibration_with_tape(3, 3); }
+
+TEST(bench_calibration_from_positions_along_a_tape) {
+    TempDir tmp;
+    auto r = session(tmp, 1, 1);
+    r.s->identify(3, true);
+    std::vector<std::string> pos;
+    for (auto& b : r.s->roster) pos.push_back(std::format("{}={:.3f}", b.name, r.hub->board(b.addr).pos[0]));
+    auto res = cmd_bench(*r.s, args("bench", [&](Args& a) {
+                             a.rounds = 60;
+                             a.pos = pos;
+                         }));
+    CHECK(res && res->spare == 0);
+    for (auto& b : r.hub->boards) CHECK_MSG(std::abs((b.true_delay - b.delay) * M_PER_DTU) < 0.015, b.role);
+}
+
+TEST(bench_without_tape_attempts_and_warns) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    cmd_bench(*r.s, args("bench", [](Args& a) { a.dry_run = true; }));
+    auto e = cap.err();
+    CHECK(contains(e, "links for") && contains(e, "prior"));
+    for (auto& b : r.hub->boards) CHECK(b.delay == ANT_DELAY_NOMINAL);  // --dry-run stores nothing
+}
+
+TEST(bench_clear_goes_back_to_uncalibrated) {
+    TempDir tmp;
+    auto r = session(tmp, 1, 1);
+    bench_with_tape(*r.s, *r.hub);
+    for (auto& b : r.s->roster) CHECK(b.cal_id);
+    cmd_bench(*r.s, args("bench", [](Args& a) { a.clear = true; }));
+    for (auto& b : r.hub->boards) CHECK(b.delay == ANT_DELAY_NOMINAL && b.cal_id == 0);
+    CHECK(!calibrated(*r.s));
+}
+
+// ---- field calibration and tracking, per dimension ----
+
+static void field_calibration_and_tracking(int anchors, int tags, int dim) {
+    TempDir tmp;
+    auto r = session(tmp, anchors, tags);
+    auto& s = *r.s;
+    bench_with_tape(s, *r.hub);
+    auto pos = cmd_field(s, args("field", [](Args& a) { a.rounds = 60; }));
+    for (auto b : s.fixed()) {
+        CHECK_MSG(dist(pos[b->name], truth(*r.hub, r.hub->board(b->addr))) < 0.06, b->name);
+        CHECK(b->has_pos);  // stored on the board
+    }
+    auto lay = load_layout(s);
+    CHECK(lay && lay->at("dim").as_int() == dim);
+    auto rows = cmd_track(s, args("track", [](Args& a) {
+                              a.seconds = 5;
+                              a.push = true;
+                          }));
+    CHECK(rows.size() > static_cast<size_t>(40 * tags));
+    auto errs = track_errors(s, *r.hub, rows, dim);
+    CHECK_MSG(median(errs) < (dim < 3 ? 0.10 : 0.15), std::format("median {:.3f}", median(errs)));
+    CHECK(!glob(tmp, "track.csv").empty() && !glob(tmp, "track_ranges.csv").empty());
+    CHECK(r.hub->mode == "idle");
+}
+
+TEST(field_calibration_and_tracking_1d) { field_calibration_and_tracking(1, 1, 1); }
+TEST(field_calibration_and_tracking_2d) { field_calibration_and_tracking(2, 2, 2); }
+TEST(field_calibration_and_tracking_3d) { field_calibration_and_tracking(3, 2, 3); }
+TEST(field_calibration_and_tracking_4_anchors) { field_calibration_and_tracking(4, 1, 3); }
+
+TEST(one_dimension_ignores_a_tag_beside_the_line) {
+    TempDir tmp;
+    auto r = session(tmp, 1, 1);
+    auto& tag = r.hub->boards[2];
+    tag.pos = {1.5, 0.9, 1.0};                                // 90 cm beside the hub-anchor line
+    tag.motion = std::array<double, 5>{2.0, 0.9, 1.0, 0.0, 0.7};  // and moving parallel to it
+    bench_with_tape(*r.s, *r.hub);
+    auto pos = cmd_field(*r.s, args("field", [](Args& a) { a.rounds = 40; }));
+    CHECK(std::abs(pos["anchor"][0] - 4.0) < 0.03);  // not stretched by the tag
+    auto rows = cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 4; }));
+    std::vector<double> errs;
+    for (auto& row : rows) errs.push_back(std::abs(r3(row.pos[0]) - tag.where(r3(row.t))[0]));
+    CHECK(median(errs) < 0.08);
+    for (auto& row : rows) CHECK(row.pos[1] == 0 && row.pos[2] == 0);
+}
+
+TEST(forced_lower_dimension_with_boards_in_one_plane) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 3, 1);
+    r.hub->boards[3].pos = {0.0, 3.0, 1.0};  // third anchor level with the others
+    r.hub->boards[4].pos = {1.2, 1.0, 1.0};
+    bench_with_tape(*r.s, *r.hub);
+    cmd_field(*r.s, args("field", [](Args& a) {
+                  a.rounds = 40;
+                  a.dry_run = true;
+              }));
+    CHECK(contains(cap.err(), "in one plane"));
+    auto pos = cmd_field(*r.s, args("field", [](Args& a) {
+                             a.rounds = 40;
+                             a.dim = 2;
+                         }));
+    CHECK(load_layout(*r.s)->at("dim").as_int() == 2);
+    for (auto b : r.s->fixed()) CHECK(dist_dim(pos[b->name], r.hub->board(b->addr).pos, 2) < 0.05);
+    auto rows = cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 3; }));
+    CHECK(median(track_errors(*r.s, *r.hub, rows, 2)) < 0.10);
+    auto r2 = session(tmp / "b", 2, 1);
+    CHECK_THROWS(cmd_field(*r2.s, args("field", [](Args& a) { a.dim = 3; })), Abort, "--dim 3 needs 3 anchors");
+}
+
+TEST(field_order_picks_the_axes) {
+    TempDir tmp;
+    auto r = session(tmp, 2, 1);
+    bench_with_tape(*r.s, *r.hub);
+    auto pos = cmd_field(*r.s, args("field", [](Args& a) {
+                             a.rounds = 40;
+                             a.order = {"anchor2"};
+                             a.dry_run = true;
+                         }));
+    CHECK(std::abs(pos["anchor2"][1]) < 1e-9 && std::abs(pos["anchor2"][0] - 5.0) < 0.05);
+    CHECK(pos["anchor1"][1] > 0);
+}
+
+// ---- tracking with and without calibration ----
+
+TEST(tracking_mode_works_before_any_calibration) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    auto rows = cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 2; }));
+    CHECK(rows.empty());  // no positions yet ...
+    CHECK(contains(cap.err(), "only ranges are shown"));
+    auto files = glob(tmp, "track_ranges.csv");
+    CHECK(!files.empty());
+    std::ifstream f(files[0]);
+    int lines = 0;
+    for (std::string l; std::getline(f, l);) ++lines;
+    CHECK(lines > 30);  // ... but the tracking ran
+    // A tape-measured anchor position is enough for positions.
+    rows = cmd_track(*r.s, args("track", [](Args& a) {
+                         a.seconds = 3;
+                         a.anchor = {"anchor=4.0"};
+                     }));
+    auto errs = track_errors(*r.s, *r.hub, rows, 1);
+    CHECK(!errs.empty() && median(errs) < 0.30);  // uncalibrated: decimetres
+}
+
+TEST(tracking_with_and_without_corrections) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 2, 1);
+    bench_with_tape(*r.s, *r.hub);
+    cmd_field(*r.s, args("field", [](Args& a) { a.rounds = 60; }));
+    CHECK(contains(cap.out(), "would differ by up to"));
+    auto rows = cmd_track(*r.s, args("track", [](Args& a) {
+                              a.seconds = 5;
+                              a.cal = "both";
+                          }));
+    double on = median(track_errors(*r.s, *r.hub, rows, 2, "on"));
+    double off = median(track_errors(*r.s, *r.hub, rows, 2, "off"));
+    CHECK_MSG(on < 0.10 && 0.10 < off, std::format("on {:.3f} off {:.3f}", on, off));
+    CHECK(contains(cap.out(), "uncorrected"));
+    rows = cmd_track(*r.s, args("track", [](Args& a) {
+                         a.seconds = 3;
+                         a.cal = "off";
+                     }));
+    for (auto& row : rows) CHECK(row.cal == "off");
+
+    // "off" is what a system that was never bench-calibrated measures: the
+    // same boards, field-calibrated and tracked with their nominal delays.
+    auto r2 = session(tmp / "uncalibrated", 2, 1);
+    cmd_field(*r2.s, args("field", [](Args& a) { a.rounds = 60; }));
+    auto rows2 = cmd_track(*r2.s, args("track", [](Args& a) { a.seconds = 5; }));
+    double never = median(track_errors(*r2.s, *r2.hub, rows2, 2, "on"));
+    CHECK_MSG(std::abs(never - off) < 0.08, std::format("never {:.3f} off {:.3f}", never, off));
+}
+
+TEST(correction_is_the_stored_delay_against_nominal) {
+    std::map<int, int> delays{{1, ANT_DELAY_NOMINAL + 10}, {2, ANT_DELAY_NOMINAL - 4}};
+    CHECK(std::abs(correction_m(delays, 1, 2) - 6 * M_PER_DTU) < 1e-12);
+    CHECK(correction_m(delays, 3, 4) == 0.0);  // unknown boards: nominal
+}
+
+TEST(field_again_is_asked_for_after_a_new_bench_calibration) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    cmd_field(*r.s, args("field", [](Args& a) { a.rounds = 30; }));
+    bench_with_tape(*r.s, *r.hub);
+    CHECK(contains(cap.out(), "run `field` again"));
+    cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 1; }));
+    CHECK(contains(cap.err(), "delays changed since the field calibration"));
+}
+
+TEST(field_clear_removes_positions) {
+    TempDir tmp;
+    auto r = session(tmp, 1, 1);
+    cmd_field(*r.s, args("field", [](Args& a) { a.rounds = 30; }));
+    CHECK(r.hub->boards[1].stored.has_value());
+    cmd_field(*r.s, args("field", [](Args& a) { a.clear = true; }));
+    CHECK(!r.hub->boards[1].stored && !load_layout(*r.s));
+}
+
+TEST(tracking_selected_tags_only) {
+    TempDir tmp;
+    auto r = session(tmp, 2, 2);
+    bench_with_tape(*r.s, *r.hub);
+    cmd_field(*r.s, args("field", [](Args& a) { a.rounds = 40; }));
+    auto rows = cmd_track(*r.s, args("track", [](Args& a) {
+                              a.seconds = 2;
+                              a.tags = {"tag2"};
+                          }));
+    CHECK(!rows.empty());
+    for (auto& row : rows) CHECK(row.tag == "tag2");
+}
+
+// ---- modes, raw commands and the console ----
+
+TEST(mode_switching_ends_the_running_mode) {
+    TempDir tmp;
+    auto r = session(tmp, 1, 1);
+    auto& s = *r.s;
+    s.identify(3, true);
+    s.link->send("mode track");
+    std::vector<std::string> first;
+    for (int i = 0; i < 6; ++i) first.push_back(s.link->read_line(0).value_or(""));
+    CHECK(starts_with(first[0], "@M track 1 1 1") && r.hub->mode == "track");
+    s.link->send("mode");          // a query does not disturb it
+    s.link->send("scan");          // anything else is refused
+    s.link->send("mode bench 3");  // a new mode replaces it
+    std::vector<std::pair<char, std::string>> kinds;
+    while (auto line = s.link->read_line(0)) {
+        auto m = parse_line(*line);
+        if (!m) continue;
+        if (auto sm = std::get_if<Simple>(&*m); sm && std::string("METD").find(sm->kind) != std::string::npos)
+            kinds.emplace_back(sm->kind, sm->fields.empty() ? "" : sm->fields[0]);
+    }
+    auto idx = [&](char k, const std::string& f) {
+        return std::find(kinds.begin(), kinds.end(), std::make_pair(k, f)) - kinds.begin();
+    };
+    auto has = [&](char k, const std::string& f) { return idx(k, f) < static_cast<long>(kinds.size()); };
+    CHECK(has('M', "track") && has('E', "busy"));
+    CHECK(idx('M', "idle") < idx('M', "bench"));
+    CHECK(kinds.size() >= 2 && kinds[kinds.size() - 2] == std::make_pair('D', std::string("ring")) &&
+          kinds.back() == std::make_pair('M', std::string("idle")));
+    CHECK(r.hub->mode == "idle");
+}
+
+TEST(stream_shows_a_raw_hub_command) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 2, 1);
+    r.s->identify(3, true);
+    cap.read();
+    int n = stream(*r.s, std::string("mode field 2"));
+    auto o = cap.out();
+    CHECK(n > 10 && contains(o, "@M field 2 2 1") && contains(o, "@D field") && contains(o, "@M idle"));
+    CHECK(stream(*r.s, std::string("mode")) == 1);
+    stream(*r.s, std::string("pair 1 2 3"));
+    CHECK(contains(cap.out(), "@E"));
+}
+
+TEST(verbose_echoes_every_line) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    r.s->set_verbose(true);
+    r.s->identify(3, true);
+    auto o = cap.out();
+    CHECK(contains(o, "hub > scan 3") && contains(o, "hub @N") && contains(o, "hub @D scan 3"));
+}
+
+TEST(console_runs_commands_on_one_connection) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1, "console");
+    std::deque<std::string> typed{"help",
+                                  "scan",
+                                  "mode",
+                                  "bench --rounds 20 --pos hub=0 --pos anchor=4 --pos tag=1.2",
+                                  "field --rounds 20",
+                                  "track --seconds 1 --cal both",
+                                  "track --bogus",
+                                  "mode field 2",
+                                  "nonsense",
+                                  "idle",
+                                  "quit"};
+    cmd_console(*r.s, args("console"), PARSER, [&](const std::string&) -> std::optional<std::string> {
+        if (typed.empty()) return std::nullopt;
+        auto l = typed.front();
+        typed.pop_front();
+        return l;
+    });
+    auto [o, e] = cap.read();
+    CHECK(contains(o, "tracking in 1D") && contains(o, "@M idle 1 1 1"));
+    CHECK(contains(o, "bench calibration mode") && contains(o, "field calibration in 1D"));
+    CHECK(contains(o, "uncorrected") && contains(o, "@D field"));
+    CHECK(contains(o, "unknown command") && contains(o, "hub mode: idle"));
+    CHECK(contains(e, "unrecognized arguments: --bogus"));
+    CHECK(dirs_ending(tmp, "-track").size() == 1 && !dirs_ending(tmp, "-bench").empty());
+}
+
+static int cli(const std::vector<std::string>& argv) {
+    Capture cap;
+    return run_main(argv);
+}
+
+TEST(cli_all_sim) {
+    for (const char* spec : {"3", "1,1", "2,1", "3,1"}) {
+        TempDir tmp;
+        CHECK_MSG(cli({"--sim", spec, "--fast", "--out", tmp.path().string(), "all", "--rounds", "20", "--seconds", "2"}) == 0,
+                  spec);
+    }
+}
+
+TEST(cli_old_command_names_and_errors) {
+    TempDir tmp;
+    std::vector<std::string> base{"--sim", "2,1", "--fast", "--out", tmp.path().string()};
+    auto with = [&](std::vector<std::string> more) {
+        auto v = base;
+        v.insert(v.end(), more.begin(), more.end());
+        return v;
+    };
+    CHECK(cli(with({"delay", "--rounds", "10", "--dry-run"})) == 0);
+    CHECK(cli(with({"layout", "--rounds", "10", "--dry-run"})) == 0);
+    CHECK(cli(with({"status"})) == 0);
+    CHECK(cli(with({"field", "--dim", "3"})) == 1);
+    CHECK(cli({"--sim", "2", "--out", tmp.path().string(), "scan"}) == 2);
+    CHECK(cli(with({"track", "--cal", "maybe"})) == 2);
+    CHECK(cli({"--help"}) == 0);
+}
+
+TEST(ble_flag_does_not_swallow_command) {
+    struct Case {
+        std::vector<std::string> argv;
+        std::optional<std::string> ble;
+        std::string command;
+    };
+    for (auto& c : std::vector<Case>{{{"--ble", "console"}, "", "console"},  // bare --ble before a command
+                                     {{"--ble", "track", "--seconds", "30"}, "", "track"},
+                                     {{"--ble", "myhub", "scan"}, "myhub", "scan"},  // --ble NAME still works
+                                     {{"--port", "COM3", "scan"}, std::nullopt, "scan"}}) {
+        auto a = PARSER.parse(split_ble(c.argv));
+        CHECK(a.ble == c.ble && a.command == c.command);
+    }
+    auto a = PARSER.parse(split_ble({"--ble", "track", "--seconds", "30"}));
+    CHECK(a.seconds == 30);
+}
+
+TEST(parser_options_and_defaults) {
+    auto a = PARSER.parse({"field", "--side", "-1", "--order", "anchor2", "anchor1", "--z", "hub=2.5", "--dry-run"});
+    CHECK(a.side == -1 && (a.order == std::vector<std::string>{"anchor2", "anchor1"}) && a.dry_run && a.rounds == 50);
+    CHECK(PARSER.defaults("scan").rounds == 3 && PARSER.defaults("all").seconds == 10);
+    CHECK_THROWS(PARSER.parse({"field", "--dim", "4"}), UsageError, "invalid choice");
+    CHECK_THROWS(PARSER.parse({"bogus"}), UsageError, "invalid choice");
+    CHECK_THROWS(PARSER.parse({"--sim", "1,1", "--port", "COM3", "scan"}), UsageError, "only one of");
+    CHECK(shell_split("log --cmd \"mode track\" 'a b'") == (std::vector<std::string>{"log", "--cmd", "mode track", "a b"}));
+}

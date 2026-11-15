@@ -69,12 +69,14 @@ build/compile_commands.json
 .DS_Store
 Thumbs.db
 
-# Output of host/istcal.py (logs, results, simulator state)
+# Output of host/build/istcal.exe (logs, results, simulator state)
 cal_out/
+host/build/
 
 # "build*" and "*.cmd" above also match these source files; keep them
 !BUILDING.md
 !tools/*.cmd
+!host/build.cmd
 
 # Written by tools/make_nrfcloud_csv.ps1 (board hardware IDs)
 nrfcloud_devices.csv
