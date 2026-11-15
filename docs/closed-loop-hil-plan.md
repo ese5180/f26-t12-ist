@@ -14,6 +14,15 @@ roles, NCS v3.4.0).
 
 ## Where to connect: DWM1001-DEV pinout
 
+![DWM1001-DEV photo with the Saleae channels on J7 and GND on J10](img/closed-loop/dwm1001-dev-saleae-photo.png)
+
+The photo is the board as seen from the component side (datasheet Figure 11; the red
+boxes are the datasheet's own J-Link markings). Orientation comes from the square pads:
+**J7 pin 1 is the square pad at the top right of J7**, and **J10 pin 1 is the square pad
+at the top of J10's inner column**. Pin numbers assume the usual two-row order, with odd
+pins in the square-pad row. Saleae check A confirms it: if CH0/CH1 decode as I2C, the
+order is right; if not, swap the two rows.
+
 ![DWM1001-DEV Saleae and PPK2 connection points](img/closed-loop/dwm1001-dev-hil-wiring.png)
 
 The source is the schematic in the *DWM1001 Module Development Board Datasheet* v1.4
