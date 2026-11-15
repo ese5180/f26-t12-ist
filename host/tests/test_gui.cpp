@@ -1,10 +1,12 @@
 // The GUI without a window: its isometric projection, its options, and its
 // controller running the console's commands against the simulated hub.
 #include <cmath>
+#include <fstream>
 
 #include "check.hpp"
 #include "controller.hpp"
 #include "iso.hpp"
+#include "ota_worker.hpp"
 
 using namespace ist;
 using namespace ist::gui;
@@ -184,4 +186,50 @@ TEST(controller_reports_a_failed_connection) {
     auto s = c.snapshot();
     CHECK(!s.connected && !s.connecting && contains(s.last_error, "--sim"));
     CHECK(contains(log_text(c), "error:"));
+}
+
+TEST(ota_worker_updates_simulated_boards) {
+    TempDir tmp;
+    Controller c(tmp.path());
+    OtaWorker w(c);
+    w.set_simulated(true);
+    auto world = w.sim_world();
+    world->seconds_per_kb = 0;
+    world->reboot_s = 0.1;
+    CHECK(w.scan(0.1) && w.wait_idle(5));
+    CHECK(w.view().found.size() == 3 && w.view().result_ok);
+    CHECK(!w.is_hub_link("ist-hub"));  // simulated boards never share the hub link
+
+    // From nRF Cloud, Test and Confirm.
+    CHECK(w.check_cloud("ist-anchor") && w.wait_idle(10));
+    auto v = w.view();
+    CHECK_MSG(v.result_ok && v.image && v.image->version.str() == "1.4.0", v.result);
+    CHECK(v.device && v.device->running()->version == "1.3.0");
+    CHECK(w.update("ist-anchor", OtaMode::TestAndConfirm) && w.wait_idle(20));
+    v = w.view();
+    CHECK_MSG(v.result_ok && contains(v.result, "runs 1.4.0, confirmed"), v.result);
+    CHECK(v.step == OtaStep::Done && v.done == v.total && !v.busy);
+    CHECK(contains(log_text(c), "ota: confirmed"));
+
+    // From a file, Test only, then confirmed from the window.
+    std::string bin = build_image({2, 0, 0, 0}, 3000, 5);
+    {
+        std::ofstream(tmp / "new.signed.bin", std::ios::binary) << bin;
+    }
+    w.load_file((tmp / "new.signed.bin").string());
+    CHECK(w.view().image && w.view().image_from == "file");
+    CHECK(w.update("ist-tag", OtaMode::TestOnly) && w.wait_idle(20));
+    v = w.view();
+    CHECK_MSG(v.result_ok && contains(v.result, "as a test"), v.result);
+    CHECK(w.confirm("ist-tag") && w.wait_idle(10) && w.view().device->running()->confirmed);
+
+    // A bad file, and one operation at a time.
+    w.load_file((tmp / "missing.bin").string());
+    CHECK(!w.view().image && contains(w.view().image_error, "cannot open"));
+    world->seconds_per_kb = 0.5;
+    w.load_file((tmp / "new.signed.bin").string());
+    CHECK(w.update("ist-hub", OtaMode::TestAndConfirm));
+    CHECK(!w.scan(0.1));
+    w.cancel();
+    CHECK(w.wait_idle(20) && w.view().result == "cancelled");
 }

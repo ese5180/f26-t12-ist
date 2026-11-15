@@ -250,6 +250,8 @@ Activating does not push anything; each board updates when a phone connects to i
 6. The board now advertises as `ist-hub`, `ist-anchor` or `ist-tag`. Connect to it and tap **Check for Updates** again; the app should report that it is up to date.
 7. Repeat for every board.
 
+The PC can do the same without the phone: in `host\build\istgui.exe`, **Firmware update ...** (top right), pick the board, choose **nRF Cloud**, **Check nRF Cloud**, then **Start update** with **Test and Confirm**; or `host\build\istcal.exe ota --device <board> --cloud`. See [host/README.md](host/README.md#firmware-update-ota).
+
 ### 4.7 Check each board
 
 - On the serial console, the boot banner shows the role and version, followed by the identity line:
@@ -746,7 +748,7 @@ On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and chan
 ### Testing with three boards
 
 1. Install the role images (Part 4) and power all three boards. Only the hub needs to be connected to the PC (USB, or Bluetooth in range); the others only need power.
-2. Lay them along a tape measure with clear line of sight, at least 1 m above the floor, for example hub at 0 m, tag at 1 m (5 cm beside the line), anchor at 2 m. With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `host\build\istcal.exe --ble console` runs the steps on one connection. The hub needs dwm1001\_twr 1.3.0 or later.
+2. Lay them along a tape measure with clear line of sight, at least 1 m above the floor, for example hub at 0 m, tag at 1 m (5 cm beside the line), anchor at 2 m. With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `host\build\istcal.exe --ble console` runs the steps on one connection. The hub, anchors and tags need dwm1001\_twr 1.4.0 or later.
 3. Run the steps (details in `host/README.md`):
 
 ```powershell

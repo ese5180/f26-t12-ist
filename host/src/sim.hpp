@@ -83,6 +83,8 @@ public:
     std::string mode = "idle";
     std::set<int> identified;  // filled by scan
     std::set<int> silent;      // boards that do not answer a scan
+    bool fleet = true;         // built with the fleet layer (Memfault)
+    int heartbeats = 0;        // captured, not yet exported over MDS
 
     SimBoard& hub() { return boards[0]; }
     SimBoard& board(int addr);

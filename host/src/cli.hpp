@@ -39,6 +39,9 @@ struct Args {
     bool tags_on_line = false;
     std::optional<std::string> cmd;
     std::vector<std::string> name, forget;  // devices
+    // ota
+    std::string device, file, mode = "test-confirm";
+    bool cloud = false, confirm = false, check_only = false;
 };
 
 // A bad command line; what() is the problem, usage the line to show.

@@ -79,7 +79,54 @@ public:
         }
     }
 
+    std::optional<MdsInfo> mds() override { return mds_info_; }
+
+    void mds_stream(bool on, ChunkFn on_chunk) override {
+        if (!export_) throw std::runtime_error("the device has no Memfault diagnostic service");
+        try {
+            if (on) {
+                if (!export_token_)
+                    export_token_ = export_.ValueChanged(
+                        [on_chunk](GattCharacteristic const&, GattValueChangedEventArgs const& a) {
+                            on_chunk(read_buffer(a.CharacteristicValue()));
+                        });
+                check(export_
+                          .WriteClientCharacteristicConfigurationDescriptorAsync(
+                              GattClientCharacteristicConfigurationDescriptorValue::Notify)
+                          .get(),
+                      "could not subscribe to the diagnostics");
+                write_mode(1);
+            } else {
+                try {
+                    write_mode(0);
+                    export_.WriteClientCharacteristicConfigurationDescriptorAsync(
+                               GattClientCharacteristicConfigurationDescriptorValue::None)
+                        .get();
+                } catch (...) {
+                    // The link may be gone; the hub stops the export when it is.
+                }
+                if (export_token_) export_.ValueChanged(export_token_);
+                export_token_ = {};
+            }
+        } catch (const hresult_error& e) {
+            throw std::runtime_error(hr_text(e));
+        }
+    }
+
     void disconnect() override {
+        try {
+            if (export_ && export_token_) export_.ValueChanged(export_token_);
+        } catch (...) {
+        }
+        export_token_ = {};
+        export_ = nullptr;
+        if (mds_svc_) {
+            try {
+                mds_svc_.Close();
+            } catch (...) {
+            }
+            mds_svc_ = nullptr;
+        }
         try {
             if (tx_ && value_token_) tx_.ValueChanged(value_token_);
             if (dev_ && status_token_) dev_.ConnectionStatusChanged(status_token_);
@@ -103,6 +150,53 @@ public:
     ~WinRtBle() override { disconnect(); }
 
 private:
+    static std::string read_buffer(IBuffer const& buf) {
+        std::string s(buf.Length(), '\0');
+        if (!s.empty()) {
+            auto rd = DataReader::FromBuffer(buf);
+            rd.ReadBytes(array_view<uint8_t>(reinterpret_cast<uint8_t*>(s.data()), static_cast<uint32_t>(s.size())));
+        }
+        return s;
+    }
+
+    static void check(GattCommunicationStatus st, const char* what) {
+        if (st != GattCommunicationStatus::Success)
+            throw std::runtime_error(std::format("{} (GATT status {})", what, static_cast<int>(st)));
+    }
+
+    void write_mode(uint8_t mode) {
+        DataWriter w;
+        w.WriteByte(mode);
+        auto r = export_.WriteValueWithResultAsync(w.DetachBuffer(), GattWriteOption::WriteWithResponse).get();
+        if (r.Status() != GattCommunicationStatus::Success)
+            throw std::runtime_error(std::format("the diagnostics export refused mode {} (GATT status {}, ATT error {})",
+                                                 mode, static_cast<int>(r.Status()),
+                                                 r.ProtocolError() ? static_cast<int>(r.ProtocolError().Value()) : 0));
+    }
+
+    // The Memfault diagnostic service, if present: read where its data goes.
+    // Not having it is not an error (a build without the fleet layer).
+    void find_mds() {
+        auto sr = dev_.GetGattServicesForUuidAsync(to_guid(MDS_SERVICE), BluetoothCacheMode::Uncached).get();
+        if (sr.Status() != GattCommunicationStatus::Success || sr.Services().Size() == 0) return;
+        mds_svc_ = sr.Services().GetAt(0);
+        auto cr = mds_svc_.GetCharacteristicsAsync(BluetoothCacheMode::Uncached).get();
+        if (cr.Status() != GattCommunicationStatus::Success) return;
+        MdsInfo info;
+        for (auto const& c : cr.Characteristics()) {
+            std::string* field = nullptr;
+            if (c.Uuid() == to_guid(MDS_DEVICE_ID)) field = &info.device_id;
+            if (c.Uuid() == to_guid(MDS_DATA_URI)) field = &info.uri;
+            if (c.Uuid() == to_guid(MDS_AUTH)) field = &info.auth;
+            if (c.Uuid() == to_guid(MDS_EXPORT)) export_ = c;
+            if (field) {
+                auto r = c.ReadValueAsync(BluetoothCacheMode::Uncached).get();
+                if (r.Status() == GattCommunicationStatus::Success) *field = read_buffer(r.Value());
+            }
+        }
+        if (export_ && !info.uri.empty() && !info.auth.empty()) mds_info_ = info;
+    }
+
     void connect_impl(const std::string& target, double timeout, std::function<void(std::string_view)> on_data,
                       std::function<void()> on_lost) {
         // ---- scan for the advertisement (active, for the scan response's name)
@@ -153,7 +247,7 @@ private:
         if (sr.Status() != GattCommunicationStatus::Success || sr.Services().Size() == 0)
             throw std::runtime_error(std::format(
                 "no Nordic UART service on the device (GATT status {}): is it an ist hub with "
-                "dwm1001_twr 1.3.0 or later?",
+                "dwm1001_twr 1.4.0 or later?",
                 static_cast<int>(sr.Status())));
         svc_ = sr.Services().GetAt(0);
         auto cr = svc_.GetCharacteristicsAsync(BluetoothCacheMode::Uncached).get();
@@ -166,13 +260,7 @@ private:
         }
         if (!rx_ || !tx_) throw std::runtime_error("the UART service lacks its RX or TX characteristic");
         value_token_ = tx_.ValueChanged([on_data](GattCharacteristic const&, GattValueChangedEventArgs const& a) {
-            auto buf = a.CharacteristicValue();
-            std::string s(buf.Length(), '\0');
-            if (!s.empty()) {
-                auto rd = DataReader::FromBuffer(buf);
-                rd.ReadBytes(array_view<uint8_t>(reinterpret_cast<uint8_t*>(s.data()), static_cast<uint32_t>(s.size())));
-            }
-            on_data(s);
+            on_data(read_buffer(a.CharacteristicValue()));
         });
         auto st = tx_.WriteClientCharacteristicConfigurationDescriptorAsync(
                          GattClientCharacteristicConfigurationDescriptorValue::Notify)
@@ -182,6 +270,11 @@ private:
         address_ = format_address(*addr);
         mtu_ = session_ ? static_cast<int>(session_.MaxPduSize()) : 23;
         if (mtu_ <= 0) mtu_ = 23;
+        try {
+            find_mds();
+        } catch (const hresult_error&) {
+            mds_info_.reset();  // diagnostics are optional
+        }
     }
 
     BluetoothLEDevice dev_{nullptr};
@@ -189,6 +282,10 @@ private:
     GattDeviceService svc_{nullptr};
     GattCharacteristic rx_{nullptr}, tx_{nullptr};
     event_token value_token_{}, status_token_{};
+    GattDeviceService mds_svc_{nullptr};
+    GattCharacteristic export_{nullptr};
+    event_token export_token_{};
+    std::optional<MdsInfo> mds_info_;
     std::string address_;
     int mtu_ = 23;
 };

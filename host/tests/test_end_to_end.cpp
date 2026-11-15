@@ -532,3 +532,107 @@ TEST(parser_options_and_defaults) {
     CHECK_THROWS(PARSER.parse({"--sim", "1,1", "--port", "COM3", "scan"}), UsageError, "only one of");
     CHECK(shell_split("log --cmd \"mode track\" 'a b'") == (std::vector<std::string>{"log", "--cmd", "mode track", "a b"}));
 }
+
+// ---- heartbeat: a Memfault heartbeat from the hub to nRF Cloud ----
+
+namespace {
+
+// Records what would be POSTed.
+struct Posts {
+    std::vector<std::pair<std::string, std::string>> sent;  // uri, chunk
+    bool fail = false;
+    Uploader uploader() {
+        return [this](const MdsInfo& m, const std::string& c) {
+            if (fail) return UploadResult{false, 401, "HTTP 401 unauthorized"};
+            sent.emplace_back(m.uri, c);
+            return UploadResult{true, 202, ""};
+        };
+    }
+};
+
+// A link like USB: commands, but no Memfault diagnostics.
+class NoDiagLink : public SimLink {
+public:
+    using SimLink::SimLink;
+    std::optional<MdsInfo> diagnostics() override { return std::nullopt; }
+};
+
+}  // namespace
+
+TEST(heartbeat_is_captured_collected_and_uploaded) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1, "heartbeat");
+    Posts posts;
+    r.s->uploader = posts.uploader();
+    auto res = cmd_heartbeat(*r.s, args("heartbeat"));
+    const std::string& id = r.hub->hub().hwid;
+    CHECK(res.captured && res.chunks == 2 && res.uploaded == 2 && res.lost == 0 && res.device_id == id);
+    CHECK(posts.sent.size() == 2);
+    CHECK(posts.sent[0].first == "https://chunks.memfault.com/api/v0/chunks/" + id);
+    CHECK(posts.sent[0].second == "simulated heartbeat chunk 0");  // without the chunk-number byte
+    CHECK(fs::exists(r.s->run_dir / "chunks" / "chunk-001.bin"));
+    CHECK(fs::exists(r.s->run_dir / "chunks" / "mds.json"));
+    CHECK(contains(cap.out(), "uploaded 2 chunk(s)"));
+    // Nothing left on the hub: a second heartbeat sends only its own chunks.
+    CHECK(cmd_heartbeat(*r.s, args("heartbeat")).chunks == 2);
+}
+
+TEST(heartbeat_dry_run_keeps_the_chunks) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1, "heartbeat");
+    Posts posts;
+    r.s->uploader = posts.uploader();
+    auto res = cmd_heartbeat(*r.s, args("heartbeat", [](Args& a) { a.dry_run = true; }));
+    CHECK(res.chunks == 2 && res.uploaded == 0 && posts.sent.empty());
+    CHECK(contains(cap.out(), "not uploaded"));
+}
+
+TEST(heartbeat_reports_a_failed_upload) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1, "heartbeat");
+    Posts posts;
+    posts.fail = true;
+    r.s->uploader = posts.uploader();
+    CHECK_THROWS(cmd_heartbeat(*r.s, args("heartbeat")), Abort, "401");
+    CHECK(fs::exists(r.s->run_dir / "chunks" / "chunk-000.bin"));
+}
+
+TEST(heartbeat_on_the_simulator_sends_nothing) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1, "heartbeat");
+    auto res = cmd_heartbeat(*r.s, args("heartbeat"));
+    CHECK(res.uploaded == 2 && contains(cap.out(), "nothing sent"));
+}
+
+TEST(heartbeat_while_tracking) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1, "heartbeat");
+    r.s->identify(3, true);
+    r.s->link->send("mode track");
+    CHECK(r.s->link->read_line(0));
+    Posts posts;
+    r.s->uploader = posts.uploader();
+    CHECK(cmd_heartbeat(*r.s, args("heartbeat")).uploaded == 2);
+    CHECK(r.hub->mode == "track");  // the mode keeps running
+    r.s->stop_hub();
+}
+
+TEST(heartbeat_without_diagnostics_or_fleet) {
+    TempDir tmp;
+    Capture cap;
+    auto hub = std::make_shared<SimHub>(default_layout(std::nullopt, 1, 1, 1), 2);
+    {
+        Session s(std::make_shared<NoDiagLink>(hub), tmp, "heartbeat");
+        auto res = cmd_heartbeat(s, args("heartbeat"));
+        CHECK(res.captured && res.chunks == 0 && hub->heartbeats == 1);
+        CHECK(contains(cap.out(), "Bluetooth"));
+    }
+    hub->fleet = false;
+    Session s(std::make_shared<SimLink>(hub), tmp, "heartbeat");
+    CHECK_THROWS(cmd_heartbeat(s, args("heartbeat")), Abort, "without the fleet layer");
+}

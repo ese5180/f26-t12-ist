@@ -24,15 +24,23 @@ endfunction()
 
 add_library(ist STATIC
   src/app.cpp
+  src/cbor.cpp
   src/cli.cpp
   src/devices.cpp
   src/json.cpp
   src/link.cpp
   src/link_ble.cpp
   src/link_serial.cpp
+  src/mcuboot.cpp
+  src/ota.cpp
   src/protocol.cpp
   src/sim.cpp
+  src/sha256.cpp
+  src/smp.cpp
+  src/smp_ble.cpp
+  src/smp_sim.cpp
   src/solve.cpp
+  src/upload.cpp
   src/util.cpp)
 target_include_directories(ist PUBLIC src)
 ist_warnings(ist)
@@ -54,7 +62,7 @@ target_link_libraries(istcal PRIVATE ist)
 ist_warnings(istcal)
 
 # The GUI's worker and state: no GUI toolkit, so the tests use it too.
-add_library(istgui_core STATIC gui/controller.cpp)
+add_library(istgui_core STATIC gui/controller.cpp gui/ota_worker.cpp)
 target_include_directories(istgui_core PUBLIC gui)
 target_link_libraries(istgui_core PUBLIC ist)
 ist_warnings(istgui_core)
@@ -67,7 +75,8 @@ add_executable(ist_tests
   tests/test_link.cpp
   tests/test_end_to_end.cpp
   tests/test_devices.cpp
-  tests/test_gui.cpp)
+  tests/test_gui.cpp
+  tests/test_ota.cpp)
 target_link_libraries(ist_tests PRIVATE istgui_core)
 ist_warnings(ist_tests)
 add_test(NAME ist_tests COMMAND ist_tests)
@@ -108,7 +117,7 @@ if(IST_GUI)
   target_include_directories(imgui PUBLIC ${_im} ${_im}/backends)
   if(WIN32)
     target_sources(imgui PRIVATE ${_im}/backends/imgui_impl_win32.cpp ${_im}/backends/imgui_impl_dx11.cpp)
-    target_link_libraries(imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
+    target_link_libraries(imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi comdlg32)
     set(_ist_gui_main gui/main_win32.cpp)
   else()
     target_sources(imgui PRIVATE ${_im}/backends/imgui_impl_glfw.cpp ${_im}/backends/imgui_impl_opengl3.cpp)
@@ -116,7 +125,7 @@ if(IST_GUI)
     set(_ist_gui_main gui/main_glfw.cpp)
   endif()
 
-  add_executable(istgui gui/ui.cpp ${_ist_gui_main})
+  add_executable(istgui gui/ui.cpp gui/ota_window.cpp ${_ist_gui_main})
   target_link_libraries(istgui PRIVATE istgui_core imgui)
   ist_warnings(istgui)
   if(WIN32)

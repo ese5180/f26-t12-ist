@@ -20,6 +20,9 @@ namespace ist::gui {
 // Fonts and colours for a display scale (1.0 = 96 dpi). Call before the
 // first frame, with the ImGui context current.
 void setup_style(float scale);
+float ui_scale();  // the display scale given to setup_style
+
+class OtaWindow;
 
 class App {
 public:
@@ -49,6 +52,7 @@ private:
 
     GuiOptions opts_;
     std::unique_ptr<Controller> ctl_;
+    std::unique_ptr<OtaWindow> ota_;
     bool quit_ = false;
     double t0_ = 0;
     bool shot_taken_ = false;

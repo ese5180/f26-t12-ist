@@ -25,6 +25,7 @@
 #include "link.hpp"
 #include "protocol.hpp"
 #include "solve.hpp"
+#include "upload.hpp"
 #include "util.hpp"
 
 namespace ist {
@@ -71,6 +72,9 @@ public:
     OnMsg on_message;
     std::function<void(const std::vector<Board>&)> on_roster;
     std::function<void(const TrackEvent&)> on_track;
+    // How `heartbeat` uploads Memfault chunks; empty: HTTPS through the
+    // platform (a stand-in on the simulator).
+    Uploader uploader;
 
     void begin(const std::string& command);  // a new output folder
     void set_verbose(bool on);
@@ -127,6 +131,20 @@ struct TrackRow {
 };
 
 void cmd_status(Session& s, const Args& a);
+
+// `heartbeat`: what the hub captured and where it went.
+struct HeartbeatResult {
+    bool captured = false;
+    int chunks = 0, uploaded = 0;
+    size_t bytes = 0;
+    int lost = 0;  // chunk numbers skipped (notifications lost)
+    std::string device_id;
+};
+HeartbeatResult cmd_heartbeat(Session& s, const Args& a);
+
+// `ota`: firmware update over Bluetooth (its own connection to the board,
+// not through the hub). --sim uses simulated boards and nRF Cloud.
+void cmd_ota(const Args& a);
 std::optional<DelayResult> cmd_bench(Session& s, const Args& a);
 std::map<std::string, Vec3> cmd_field(Session& s, const Args& a);
 std::vector<TrackRow> cmd_track(Session& s, const Args& a);

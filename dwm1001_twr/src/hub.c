@@ -24,6 +24,10 @@
  *   setpos <addr> <x> <y> <z> [flags]    @P <addr> <result> when stored or cleared
  *   timing [resp slot final [period_ms]] @G <resp> <slot> <final> <period_ms> <raw>
  *   raw <0|1>                            add the four DS-TWR intervals to @R lines
+ *   heartbeat                            capture a Memfault heartbeat now (also while a
+ *                                        mode runs): @H <1|0> (0: a build without the
+ *                                        fleet layer). MDS sends it to the Bluetooth
+ *                                        gateway (the PC or the phone) as diagnostics.
  *   stop                                 abort the running command
  *
  * Only identified boards can be used: every address given to pair, ring,
@@ -999,6 +1003,16 @@ static void emit_mode(void)
 	out("@M %s %d %d %d", mode_names[mode], MIN(na, 3), na, nt);
 }
 
+/* Capture a Memfault heartbeat now instead of at the hourly interval. The
+ * Memfault diagnostic service (MDS) then hands it to whichever Bluetooth
+ * central streams diagnostics: istcal `heartbeat`, or the phone app.
+ */
+static void cmd_heartbeat(void)
+{
+	fleet_capture_heartbeat();
+	out("@H %d", IS_ENABLED(FLEET_ENABLED) ? 1 : 0);
+}
+
 static void cmd_mode(char **t, int n)
 {
 	static uint16_t list[MAX_BOARDS + 1];
@@ -1140,6 +1154,8 @@ static void exec(char *line)
 		}
 		raw_mode = a != 0;
 		cmd_timing(t, 1);
+	} else if (strcmp(t[0], "heartbeat") == 0) {
+		cmd_heartbeat();
 	} else if (strcmp(t[0], "stop") == 0) {
 		/* Nothing running. */
 	} else {
@@ -1181,6 +1197,8 @@ static bool cmd_side(void)
 			}
 		} else if (strcmp(t[0], "id") == 0) {
 			cmd_id();
+		} else if (strcmp(t[0], "heartbeat") == 0) {
+			cmd_heartbeat();
 		} else if (strcmp(t[0], "setpos") == 0 && tracking) {
 			cmd_setpos(t, n);
 		} else {

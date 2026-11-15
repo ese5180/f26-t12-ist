@@ -81,9 +81,10 @@ void SimLink::do_send(const std::string& cmd) {
     std::string word = f.empty() ? "" : f[0];
     if (gen_) {
         // A command is running: the hub takes only these in the meantime.
-        if (word == "setpos" || word == "id" || (word == "mode" && f.size() == 1)) {
+        if (word == "setpos" || word == "id" || word == "heartbeat" || (word == "mode" && f.size() == 1)) {
             auto g = hub->handle(cmd);
             while (auto l = g.next()) got(*l);
+            export_chunks();
             return;
         }
         if (word != "stop" && word != "mode") {
@@ -103,6 +104,42 @@ void SimLink::do_send(const std::string& cmd) {
     if (word == "stop") return;
     gen_.emplace(hub->handle(cmd));
     advance();
+    if (word == "heartbeat") {
+        // Finish it at once, as the hub does, then export like MDS would.
+        while (gen_) {
+            got(*peek_);
+            advance();
+        }
+        export_chunks();
+    }
+}
+
+// The simulated board's Memfault data: each captured heartbeat becomes two
+// chunks, sent while the export is on, as MDS does.
+std::optional<MdsInfo> SimLink::diagnostics() {
+    const std::string& id = hub->hub().hwid;
+    return MdsInfo{id, "https://chunks.memfault.com/api/v0/chunks/" + id, "Memfault-Project-Key:simulated"};
+}
+
+void SimLink::diagnostics_stream(bool on, ChunkFn on_chunk) {
+    {
+        std::lock_guard lk(mds_mu_);
+        mds_fn_ = on ? std::move(on_chunk) : ChunkFn{};
+        if (!on) mds_seq_ = 0;
+    }
+    if (on) export_chunks();
+}
+
+void SimLink::export_chunks() {
+    std::lock_guard lk(mds_mu_);
+    if (!mds_fn_) return;
+    for (; hub->heartbeats > 0; --hub->heartbeats) {
+        for (int part = 0; part < 2; ++part) {
+            std::string n(1, static_cast<char>(mds_seq_));
+            mds_seq_ = (mds_seq_ + 1) & 0x1F;
+            mds_fn_(n + std::format("simulated heartbeat chunk {}", part));
+        }
+    }
 }
 
 std::optional<std::string> SimLink::read_line(double timeout) {
@@ -173,6 +210,16 @@ void BleLink::do_send(const std::string& cmd) {
     } catch (const std::exception& e) {
         alive = false;
         throw LinkError(std::format("Bluetooth write failed: {}", e.what()));
+    }
+}
+
+std::optional<MdsInfo> BleLink::diagnostics() { return t_ ? t_->mds() : std::nullopt; }
+
+void BleLink::diagnostics_stream(bool on, ChunkFn on_chunk) {
+    try {
+        t_->mds_stream(on, std::move(on_chunk));
+    } catch (const std::exception& e) {
+        throw LinkError(std::format("Memfault diagnostics: {}", e.what()));
     }
 }
 

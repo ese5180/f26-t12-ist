@@ -78,6 +78,8 @@ struct GuiOptions {
     std::string out = "cal_out";
     bool demo = false;             // after connecting: field calibration, then tracking
     std::string screenshot;        // save the window to this file and quit
+    std::function<std::string()> open_file;  // a file dialog for firmware images ("" if cancelled), if any
+    bool ota = false;              // open the firmware update window at start
     double after = 6.0;            // ... after this many seconds
     bool help = false;
 };
@@ -105,6 +107,8 @@ struct Snapshot {
     bool connecting = false;
     std::string link_name;   // Bluetooth, USB, simulator
     std::string link_text;   // what it is connected to
+    std::optional<LinkSpec> link_spec;  // how (to connect again)
+    std::string ble_address;            // the hub's, over Bluetooth
     bool busy = false;
     std::string job;         // the running command line
     std::vector<std::string> mode{"?"};  // the hub's @M fields: mode dim anchors tags

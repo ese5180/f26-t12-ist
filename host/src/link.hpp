@@ -25,6 +25,24 @@ constexpr const char* NUS_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
 constexpr const char* NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";  // PC -> hub (write)
 constexpr const char* NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";  // hub -> PC (notify)
 
+// Memfault diagnostic service (MDS): how a Bluetooth gateway collects the
+// board's Memfault data (heartbeats, coredumps) and where it uploads them.
+constexpr const char* MDS_SERVICE = "54220000-f6a5-4007-a371-722f4ebd8436";
+constexpr const char* MDS_DEVICE_ID = "54220002-f6a5-4007-a371-722f4ebd8436";  // read
+constexpr const char* MDS_DATA_URI = "54220003-f6a5-4007-a371-722f4ebd8436";   // read
+constexpr const char* MDS_AUTH = "54220004-f6a5-4007-a371-722f4ebd8436";       // read: "Header:value"
+constexpr const char* MDS_EXPORT = "54220005-f6a5-4007-a371-722f4ebd8436";     // write 1/0, notify chunks
+
+struct MdsInfo {
+    std::string device_id;  // the board's Memfault serial
+    std::string uri;        // where each chunk is POSTed
+    std::string auth;       // one HTTP header, "Name:value" (the project key)
+};
+
+// Called for each diagnostics notification: one byte of chunk number (low 5
+// bits), then one Memfault chunk. May be called on another thread.
+using ChunkFn = std::function<void(std::string_view)>;
+
 // The link could not be opened, or went away.
 struct LinkError : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -51,6 +69,15 @@ public:
     void drain();
     virtual void close() {}
 
+    // The board's Memfault diagnostics, where the link carries them
+    // (Bluetooth and the simulator; USB does not). Throws LinkError.
+    virtual std::optional<MdsInfo> diagnostics() { return std::nullopt; }
+    // Start (chunks go to on_chunk) or stop the diagnostics export.
+    virtual void diagnostics_stream(bool on, ChunkFn on_chunk = {}) {
+        (void)on;
+        (void)on_chunk;
+    }
+
 protected:
     void got(std::string line);
     virtual void do_send(const std::string& cmd) = 0;
@@ -70,12 +97,18 @@ public:
     explicit SimLink(std::shared_ptr<SimHub> hub);
     std::shared_ptr<SimHub> hub;
     std::optional<std::string> read_line(double timeout) override;
+    std::optional<MdsInfo> diagnostics() override;
+    void diagnostics_stream(bool on, ChunkFn on_chunk = {}) override;
 
 protected:
     void do_send(const std::string& cmd) override;
 
 private:
     void advance();
+    void export_chunks();
+    std::mutex mds_mu_;
+    ChunkFn mds_fn_;
+    int mds_seq_ = 0;
     std::optional<Generator<std::string>> gen_;
     std::optional<std::string> peek_;  // the running command's next line
 };
@@ -109,6 +142,15 @@ public:
     virtual int mtu() const = 0;
     virtual void write(const std::string& data) = 0;  // throws std::exception
     virtual void disconnect() = 0;
+    // The Memfault diagnostic service, if the device has it (read at connect).
+    virtual std::optional<MdsInfo> mds() { return std::nullopt; }
+    // Subscribe and start the export, or stop it and unsubscribe; throws
+    // std::exception.
+    virtual void mds_stream(bool on, ChunkFn on_chunk) {
+        (void)on;
+        (void)on_chunk;
+        throw std::runtime_error("no Memfault diagnostic service");
+    }
 };
 
 // Does an advertisement (device name, advertised local name, address) match
@@ -128,6 +170,8 @@ public:
                      std::unique_ptr<BleTransport> transport = nullptr);
     ~BleLink() override;
     void close() override;
+    std::optional<MdsInfo> diagnostics() override;
+    void diagnostics_stream(bool on, ChunkFn on_chunk = {}) override;
 
     std::string target;
     std::string address;

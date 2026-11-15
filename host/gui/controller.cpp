@@ -72,7 +72,7 @@ int LineBuf::sync() { return 0; }  // partial lines wait for their end
 // --------------------------------------------------------------------------
 
 std::string gui_usage() {
-    return "usage: istgui [--ble [NAME] | --port PORT | --sim N] [--out OUT] [--demo]\n"
+    return "usage: istgui [--ble [NAME] | --port PORT | --sim N] [--out OUT] [--demo] [--ota]\n"
            "              [--screenshot FILE [--after SECONDS]]\n"
            "\n"
            "istgui: the window of istcal. Map of the hub, anchors and tags, buttons for\n"
@@ -84,6 +84,7 @@ std::string gui_usage() {
            "  --sim N            connect to the simulator at start (ANCHORS,TAGS, e.g. 2,1)\n"
            "  --out OUT          output folder (default cal_out, shared with istcal)\n"
            "  --demo             after connecting: field calibration, then tracking\n"
+           "  --ota              open the firmware update window\n"
            "  --screenshot FILE  save the window as a .bmp and quit (after --after seconds, default 6)\n";
 }
 
@@ -125,6 +126,8 @@ GuiOptions parse_gui_args(const std::vector<std::string>& argv) {
             o.out = value();
         } else if (a == "--demo") {
             o.demo = true;
+        } else if (a == "--ota") {
+            o.ota = true;
         } else if (a == "--screenshot") {
             o.screenshot = value();
         } else if (a == "--after") {
@@ -358,6 +361,7 @@ void Controller::teardown() {
         snap_.connected = false;
         snap_.connecting = false;
         snap_.tracking = false;
+        snap_.ble_address.clear();
         snap_.mode = {"?"};
         offline_.load(out_ / "devices.json");
         if (!was && !s) return;
@@ -409,10 +413,14 @@ void Controller::connect(const LinkSpec& spec) {
             snap_.connected = true;
             snap_.connecting = false;
             snap_.link_name = link->name;
-            if (auto b = std::dynamic_pointer_cast<BleLink>(link))
+            snap_.link_spec = spec;
+            snap_.ble_address.clear();
+            if (auto b = std::dynamic_pointer_cast<BleLink>(link)) {
                 snap_.link_text = std::format("{} ({})", b->target, b->address);
-            else
+                snap_.ble_address = b->address;
+            } else {
                 snap_.link_text = what;
+            }
             snap_.roster.clear();
             snap_.tags.clear();
             snap_.heard.clear();

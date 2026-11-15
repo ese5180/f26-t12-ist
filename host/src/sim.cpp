@@ -276,6 +276,9 @@ Generator<std::string> SimHub::dispatch(std::string cmd, std::vector<std::string
         if (args.empty()) throw BadArgs{};
         raw = args[0] != "0";
         co_yield std::format("@G 1500 1000 1000 {} {}", period_ms, raw ? 1 : 0);
+    } else if (cmd == "heartbeat") {
+        if (fleet) ++heartbeats;
+        co_yield std::format("@H {}", fleet ? 1 : 0);
     } else if (cmd == "stop") {
         co_return;
     } else {

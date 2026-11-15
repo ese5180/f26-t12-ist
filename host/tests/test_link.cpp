@@ -23,6 +23,8 @@ struct FakeState {
     std::function<void(std::string_view)> notify;
     std::function<void()> lost;
     std::string address;
+    std::optional<MdsInfo> mds;
+    ChunkFn chunk;  // set while the diagnostics export is on
 
     void drop() {
         connected = false;
@@ -52,6 +54,11 @@ public:
         s_->writes.push_back(data);
     }
     void disconnect() override { s_->connected = false; }
+    std::optional<MdsInfo> mds() override { return s_->mds; }
+    void mds_stream(bool on, ChunkFn on_chunk) override {
+        if (!s_->mds) throw std::runtime_error("no Memfault diagnostic service");
+        s_->chunk = on ? on_chunk : ChunkFn{};
+    }
 
 private:
     std::shared_ptr<FakeState> s_;
@@ -127,4 +134,23 @@ TEST(sim_link_is_free_as_soon_as_a_command_ends) {
     lk.send("id");  // not "busy": the scan is over
     auto l = lk.read_line(0);
     CHECK(l && starts_with(*l, "@I "));
+}
+
+TEST(ble_link_passes_on_memfault_diagnostics) {
+    auto st = std::make_shared<FakeState>();
+    {
+        auto lk = ble("ist-hub", st);
+        CHECK(!lk->diagnostics());
+        CHECK_THROWS(lk->diagnostics_stream(true, [](std::string_view) {}), LinkError, "Memfault diagnostics");
+    }
+    st->mds = MdsInfo{"c386bbc4cd613e30", "https://chunks.memfault.com/api/v0/chunks/c386bbc4cd613e30",
+                      "Memfault-Project-Key:abc"};
+    auto lk = ble("ist-hub", st);
+    CHECK(lk->diagnostics()->device_id == "c386bbc4cd613e30");
+    std::string got;
+    lk->diagnostics_stream(true, [&](std::string_view d) { got = d; });
+    st->chunk("\x03payload");
+    CHECK(got == "\x03payload");
+    lk->diagnostics_stream(false);
+    CHECK(!st->chunk);
 }

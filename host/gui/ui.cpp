@@ -1,5 +1,7 @@
 #include "ui.hpp"
 
+#include "ota_window.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <ctime>
@@ -194,6 +196,8 @@ int history_cb(ImGuiInputTextCallbackData* d) {
 // style
 // --------------------------------------------------------------------------
 
+float ui_scale() { return g_scale; }
+
 void setup_style(float scale) {
     g_scale = scale;
     ImGuiIO& io = ImGui::GetIO();
@@ -250,6 +254,8 @@ void setup_style(float scale) {
 
 App::App(GuiOptions opts) : opts_(std::move(opts)) {
     ctl_ = std::make_unique<Controller>(opts_.out);
+    ota_ = std::make_unique<OtaWindow>(*ctl_, opts_.open_file);
+    ota_->open = opts_.ota;
     t0_ = now();
     ctl_->log().add(LogLine::Kind::Out, "istgui: the window of istcal. Connect to the hub at the top; type `help` here "
                                         "for the console commands.");
@@ -352,6 +358,7 @@ void App::frame() {
     ImGui::EndGroup();
 
     ImGui::End();
+    ota_->frame(s, link_kind_ == 2);
 }
 
 // --------------------------------------------------------------------------
@@ -452,6 +459,16 @@ void App::toolbar(const Snapshot& s) {
         ImGui::SameLine();
         if (ImGui::SmallButton("Stop")) ctl_->stop();
     }
+    // Firmware update, at the right end.
+    const char* ota_label = "Firmware update ...";
+    float w = ImGui::CalcTextSize(ota_label).x + 2 * ImGui::GetStyle().FramePadding.x;
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - w));
+    if (ImGui::Button(ota_label)) ota_->open = !ota_->open;
+    if (ImGui::BeginItemTooltip()) {
+        ImGui::TextUnformatted("Update a board's firmware over Bluetooth (OTA), from a file or nRF Cloud,\n"
+                               "like nRF Connect Device Manager.");
+        ImGui::EndTooltip();
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -521,6 +538,12 @@ void App::controls(const Snapshot& s) {
         if (button("Status", ready, {third, 0})) run("status");
         ImGui::SameLine();
         if (button("Idle", ready, {third, 0})) run("idle");
+        if (button("Send heartbeat to nRF Cloud", ready, {full - S(30), 0})) run("heartbeat");
+        help_marker("The hub captures a Memfault heartbeat now (power, tracking, ranges, position, "
+                    "calibration) instead of waiting for the hourly one. Over Bluetooth this program then "
+                    "collects it through the Memfault diagnostic service and uploads it to nRF Cloud, as "
+                    "the nRF Connect Device Manager app would. Over USB it only captures it; the next "
+                    "Bluetooth gateway uploads it. Needs hub firmware 1.4.0 or later.");
         ImGui::SetNextItemWidth(S(110));
         ImGui::InputInt("scan rounds", &scan_rounds_);
         scan_rounds_ = std::clamp(scan_rounds_, 1, 20);

@@ -199,6 +199,12 @@ std::vector<Cmd> build_commands() {
                   multi("--boards", &Args::boards, "NAME", "only these boards")},
                  {}});
     c.push_back({"idle", {}, "stop the running mode", {}, {}});
+    c.push_back({"heartbeat", {}, "capture a Memfault heartbeat on the hub now and send it to nRF Cloud",
+                 {flag("--dry-run", &Args::dry_run,
+                       "collect the hub's Memfault chunks and keep them in the run folder, but upload nothing"),
+                  float_opt("--seconds", &Args::seconds, "SECONDS",
+                            "how long to wait for the diagnostics (default 10)")},
+                 [](Args& a) { a.seconds = 10; }});
     c.push_back({"log", {}, "send one hub command as typed and show its answer lines",
                  {{{"--cmd"}, Kind::Value, "CMD", "e.g. \"mode track\" or \"pair 1a2b 3c4d 100\"", false,
                    [](Args& a, const std::string& v) { a.cmd = v; }},
@@ -210,6 +216,25 @@ std::vector<Cmd> build_commands() {
                          "name a board (by roster name, address, hardware ID or its current name); "
                          "BOARD= removes the name (repeat)"),
                   append("--forget", &Args::forget, "BOARD", "remove a board from the list (repeat)")},
+                 {}});
+    c.push_back({"ota", {}, "firmware update over Bluetooth, as nRF Connect Device Manager does it",
+                 {{{"--device"}, Kind::Value, "NAME",
+                   "the board: advertised name (ist-hub, ist-anchor, overAir, ...) or Bluetooth address; "
+                   "without it, list the boards in range",
+                   false, [](Args& a, const std::string& v) { a.device = v; }},
+                  {{"--file"}, Kind::Value, "FILE", "the image: a .signed.bin, or a build's dfu_application.zip", false,
+                   [](Args& a, const std::string& v) { a.file = v; }},
+                  flag("--cloud", &Args::cloud, "the newest release nRF Cloud offers this board, instead of a file"),
+                  flag("--check", &Args::check_only, "with --cloud: only say whether there is a newer release"),
+                  {{"--mode"}, Kind::Value, "{test-confirm,confirm,test}",
+                   "test-confirm (default): run once, confirm after it started; confirm: keep at once; "
+                   "test: run once, revert at the next reset",
+                   false,
+                   [](Args& a, const std::string& v) {
+                       choose<std::string>(v, {"test-confirm", "confirm", "test"}, v);
+                       a.mode = v;
+                   }},
+                  flag("--confirm", &Args::confirm, "confirm the image the board runs (after a test-only update)")},
                  {}});
     c.push_back({"console", {}, "interactive: run commands on one connection and watch the hub's lines", {}, {}});
     {

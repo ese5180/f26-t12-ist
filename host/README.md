@@ -16,8 +16,7 @@ delays, the positions of the fixed boards, and the positions of the tags.
 | **tag** | 1 or more | The tracked board. |
 
 All three run the `dwm1001_twr` firmware ([`../dwm1001_twr`](../dwm1001_twr/README.md)).
-The hub needs version **1.3.0** or later (the `mode` command); anchors and tags from
-1.2.0 work unchanged.
+The hub, the anchors and the tags need version **1.4.0** or later.
 
 ## Dimensions: one per anchor
 
@@ -85,8 +84,8 @@ host\build\istgui.exe --sim 2,1 --demo    # no hardware: field calibration, then
 
 | Area | What it does |
 | --- | --- |
-| Top bar | The link (Bluetooth name or address, USB port, or the simulator), Connect/Disconnect, the hub's mode, the running command and **Stop** (Ctrl+C in the terminal) |
-| Left | **Track** with its options (`--cal on/off/both`, time, tag height, filter, `--push`, tape-measured `--anchor` positions), **Scan / Status / Idle**, **bench** calibration with a position table per board, **field** calibration (mirror conventions, heights, dry run), **range check** (`ring`), and a field for any further options |
+| Top bar | The link (Bluetooth name or address, USB port, or the simulator), Connect/Disconnect, the hub's mode, the running command and **Stop** (Ctrl+C in the terminal); at the right, **Firmware update ...** (see [Firmware update (OTA)](#firmware-update-ota)) |
+| Left | **Track** with its options (`--cal on/off/both`, time, tag height, filter, `--push`, tape-measured `--anchor` positions), **Scan / Status / Idle**, **Send heartbeat to nRF Cloud**, **bench** calibration with a position table per board, **field** calibration (mirror conventions, heights, dry run), **range check** (`ring`), and a field for any further options |
 | Map | The hub, anchors and tags in an **isometric** view: hub at the origin, x and y on the floor grid, z up, each board on a stem over its floor shadow. Drag to pan, wheel to zoom, **Turn left/right** in quarter turns (it stays isometric), **Fit**. Tags leave a trail; *ranges* draws each tag's ranges as circles around the fixed boards (always, when they have no positions); *uncorrected* adds the position without the calibration corrections (`--cal both`). Hover a board for its details, click it to select it in the device list |
 | Console | Everything `istcal` prints, and an `ist>` line that takes exactly what `istcal console` takes (Up/Down for history). Every button shows the command line it ran, so the terminal equivalent is always in view |
 | Devices | Every hub and anchor this PC has identified (tick *tags too* for the tags), whether or not it is on now, with its **status** and **power status**. Select one for its hardware ID, address, firmware, antenna delay, stored position and sightings, and to **name** it or forget it |
@@ -187,6 +186,10 @@ With the boards:
    map shows range circles only.
 7. **Stop** (left panel or top bar) ends the running command, like Ctrl+C in the
    terminal. *Hub ▸ Idle* also stops the hub's mode.
+
+*Hub ▸ Send heartbeat to nRF Cloud* runs [`heartbeat`](#heartbeat-memfault-heartbeat-to-nrf-cloud):
+the hub captures a Memfault heartbeat now and, over Bluetooth, the window uploads
+it to nRF Cloud. The console shows each step and where the chunks were kept.
 
 While a command runs, the other buttons wait for it. *Range check* ranges every
 pair without solving, to check line of sight. *Output* shows the folder the last
@@ -477,6 +480,136 @@ coordinate is poorly determined, and `--dim` one lower is the better choice.
 `--fixed-only` leaves the tags out. `--dry-run` solves without storing. `--clear`
 removes the stored positions.
 
+## heartbeat: Memfault heartbeat to nRF Cloud
+
+Every fleet board sends nRF Cloud a Memfault heartbeat once an hour: power source,
+whether it is tracking, range counts, the last range, its stored position and its
+calibration. `heartbeat` asks the hub for one **now** and sends it, so you can see
+the current state in nRF Cloud without waiting or picking up the phone.
+
+```powershell
+host\build\istcal.exe --ble heartbeat
+```
+
+```text
+the hub captured a Memfault heartbeat
+collected 2 Memfault chunk(s), 318 bytes, from device c386bbc4cd613e30
+uploaded 2 chunk(s) to https://chunks.memfault.com/api/v0/chunks/c386bbc4cd613e30 (HTTP 202); nRF Cloud shows the heartbeat under device c386bbc4cd613e30 once Memfault has processed it, usually within a few minutes
+```
+
+How it gets there: the boards have no internet connection, so a Bluetooth
+*gateway* collects their Memfault data over the Memfault diagnostic service (MDS)
+and posts it to Memfault, which nRF Cloud shows. Normally the gateway is the
+nRF Connect Device Manager app on a phone. The hub serves one Bluetooth connection
+at a time, so while this program is connected, it is the gateway:
+
+1. The hub's `heartbeat` command captures the heartbeat (`@H 1`).
+2. The PC turns on the MDS export on the same connection and collects the hub's
+   pending Memfault chunks: the heartbeat, and anything else waiting (reboots,
+   a coredump).
+3. Each chunk is POSTed over HTTPS to the URI the hub reports, with the
+   project-key header the hub reports. The PC needs internet access.
+
+| Link | What happens |
+| --- | --- |
+| `--ble` | Captured, collected and uploaded |
+| USB | Captured only: the link has no MDS. The heartbeat waits on the hub until the next Bluetooth gateway (`istcal --ble heartbeat`, or the phone) collects it |
+| `--sim` | The whole flow with simulated chunks; nothing is sent |
+
+- It works while a mode runs (tracking keeps going), and from the console.
+- `--dry-run` collects the chunks but uploads nothing. `--seconds N` is how long to
+  wait for the chunks (default 10).
+- Only the hub. Anchors and tags send theirs when a phone connects to them.
+- The chunks are kept in `cal_out\<run>\chunks\` (`chunk-000.bin`, ...,
+  `mds.json`). MDS hands each chunk over once, so if an upload fails, these files
+  are the only copy.
+- The hub needs dwm1001_twr **1.4.0** or later for the `heartbeat` command.
+
+## Firmware update (OTA)
+
+The boards are updated over Bluetooth the way nRF Connect Device Manager does it,
+and this program can do the same from the PC: in the window with **Firmware
+update ...** (top right), or in the terminal with `istcal ota`. Like the phone, it
+talks to the board itself (MCUmgr/SMP over Bluetooth), not through the hub, so it
+updates any board: hub, anchor, tag, or one still on `overAir`.
+
+### In the window
+
+```powershell
+host\build\istgui.exe            # then Firmware update ... at the top right
+host\build\istgui.exe --ota      # open it at start
+```
+
+1. **Board.** The list shows the boards advertising the firmware update service,
+   strongest first (**Scan** looks again for 5 s). Click one, or type a name or
+   address, and press **Read** (or double-click) to see what it runs: each slot's
+   version, hash and state, and its software type, hardware version and serial.
+   The hub the main window is connected to over Bluetooth is listed as
+   *(hub link)*; it does not advertise while connected.
+2. **Firmware.** Either:
+   - **File:** **Browse ...** (or type the path and press **Load**) for a
+     `.signed.bin` (`dwm1001_twr\dist\ist-<role>-v<version>.signed.bin`) or a
+     build's `dfu_application.zip` (`dwm1001_twr\build_<role>\dfu_application.zip`).
+     The image is checked (MCUboot header, hash, signature present) and its version
+     and hash shown, with a warning if the board already runs it or it is older.
+   - **nRF Cloud:** **Check nRF Cloud** reads the board's identity and project key
+     and asks nRF Cloud (Memfault) for the newest release activated for its
+     software type, hardware version and current version, exactly as the phone's
+     **Check for Updates** does, and downloads it. The PC needs internet access.
+3. **Update.** Pick the mode and press **Start update**:
+
+   | Mode | What happens | When |
+   | --- | --- | --- |
+   | **Test and Confirm** (default) | The board runs the new image once; after it has started, this program confirms it. If it does not start, MCUboot goes back to the old image | Always, unless there is a reason not to |
+   | Confirm only | The new image is kept at once; no way back if it does not start | Nordic's quickstart; not recommended |
+   | Test only | The board runs the new image until its next reset, then goes back. **Confirm running image** keeps it | Trying an image |
+
+   The steps light up as they pass (connect, upload, mark, reset, restart,
+   verify, confirm) and the bar shows bytes, speed and time left. The upload takes
+   about 30 to 90 s for 190 KB; the board then swaps the slots with its LEDs dark,
+   comes back and is checked. **Cancel** works until the image is marked; while
+   the board restarts it becomes **Stop waiting** (the board finishes by itself).
+
+Updating the hub the window is connected to closes the hub link for the update
+(the hub serves one Bluetooth connection) and opens it again afterwards; a running
+command stops. Everything also goes to the console with the prefix `ota:`.
+
+With **Simulator** selected as the hub link, the window works on three simulated
+boards on 1.3.0 and a simulated nRF Cloud offering 1.4.0, so the whole flow can be
+tried without hardware (`istgui --sim 1,1 --ota`). Real `.signed.bin` files work
+there too.
+
+### In the terminal
+
+`ota` makes its own Bluetooth connection, so no hub link is opened:
+
+```powershell
+host\build\istcal.exe ota                                                # list the boards in range
+host\build\istcal.exe ota --device ist-anchor                            # what it runs
+host\build\istcal.exe ota --device ist-anchor --file dwm1001_twr\dist\ist-anchor-v1.4.0.signed.bin
+host\build\istcal.exe ota --device ist-hub --cloud --check               # is there a newer release?
+host\build\istcal.exe ota --device ist-hub --cloud                       # install it
+host\build\istcal.exe ota --device ist-tag --file app.signed.bin --mode test
+host\build\istcal.exe ota --device ist-tag --confirm                     # keep the test image
+host\build\istcal.exe --sim 1 ota --device ist-hub --cloud               # simulated boards
+```
+
+`--mode` is `test-confirm` (default), `confirm` or `test`. Ctrl+C cancels the upload.
+
+### Good to know
+
+- Close nRF Connect Device Manager on the phone first: a board takes one
+  connection and stops advertising while connected.
+- The board is found again after the restart by its Bluetooth address, so a
+  board whose name changes with the update (`overAir` to `ist-anchor`) is fine.
+- A board that runs an unconfirmed test image is not updated: confirm it, or reset
+  it to go back, first. Otherwise the upload would overwrite the image it reverts to.
+- An image already in the board's second slot is not uploaded again; a pending
+  image there is erased first.
+- MCUboot only boots images signed with its key. If the board comes back on the
+  old version, the image was signed with another key, or it did not start and was
+  reverted; the tool says so.
+
 ## Watching the hub
 
 - `-v` (or `verbose on` in the console) prints every line to and from the hub.
@@ -495,6 +628,7 @@ removes the stored positions.
 | `@A period_ms anchors`, `@K cycle tag ok n`, `@T cycles` | Tracking: start, end of one tag's cycle, end |
 | `@D ring ok total`, `@D field ok total` | End of bench or field ranging |
 | `@C addr result delay`, `@P addr result` | A delay or position was stored |
+| `@H 1` | A Memfault heartbeat was captured (`@H 0`: the hub was built without the fleet layer) |
 | `@E text`, `@W dropped n lines` | Error; the link was slower than the results |
 
 Other hub commands (`pair`, `ring`, `track` with explicit lists, `setcal`, `setpos`,
@@ -511,6 +645,8 @@ Other hub commands (`pair`, `ring`, `track` with explicit lists, `setcal`, `setp
 | `field` (old name `layout`) | Field calibration mode |
 | `ring [--boards ...]` | Range all pairs and print statistics (mean, spread, receive minus first-path power) without solving |
 | `idle` | Stop the running mode |
+| `heartbeat` | Capture a Memfault heartbeat on the hub now and upload it to nRF Cloud |
+| `ota [--device B] [--file F \| --cloud] [--mode M]` | Firmware update over Bluetooth, straight to a board (no hub link); without `--device`, list the boards |
 | `log --cmd "..."` | Send one hub command and show its lines |
 | `console` | Interactive session on one connection |
 | `devices [--name BOARD=NAME] [--forget BOARD]` | Every board ever identified, its name, power and last sighting; works without a hub |
@@ -535,6 +671,7 @@ Every command writes `cal_out\<date>-<time>-<command>\`:
 | `layout.json` | `field`: dimension, fit error, each fixed board's position with and without corrections, the delays it was solved with |
 | `track.csv` | Per tag cycle: time, tag, `cal` (on/off), x, y, z, ranges used, fit error, method. In 1D also `off_line_m`, the tag's apparent distance from the line; near the line a few centimetres of range noise show up as decimetres there, so only a large value means something |
 | `track_ranges.csv` | The ranges behind `track.csv` |
+| `chunks\` | `heartbeat`: the Memfault chunks collected from the hub, and `mds.json` (device, upload URI) |
 
 The latest `roster.json`, `calibration.json` and `layout.json` are also kept in
 `cal_out\` itself, where the next command reads them. `cal_out\` is not committed.
@@ -559,9 +696,9 @@ calibration should stay here.
 ## Status
 
 - The host program is tested against the simulated hub: `host\build.cmd test`
-  (87 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
-  2D and 3D, the whole flow with 1, 2, 3 and 4 anchors, the device list, and the
-  window's controller and isometric projection). Run a subset by name:
+  (105 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
+  2D and 3D, the whole flow with 1, 2, 3 and 4 anchors, the device list, the
+  window's controller and isometric projection, `heartbeat`, and firmware updates). Run a subset by name:
   `host\build.cmd test field`.
 - `istgui` has been run against the simulator on Windows (MSVC, Direct3D 11). Its
   Linux/macOS front end (`gui/main_glfw.cpp`) has **not been compiled yet**.
@@ -571,6 +708,15 @@ calibration should stay here.
   Linux/macOS build has not been compiled.
 - The hub firmware with the roster and `mode` command builds for the DWM1001-DEV and
   fits its slot; it has **not yet been run on hardware**.
+- Firmware updates (`ota`, the window's **Firmware update**) are tested against
+  simulated boards that answer SMP and boot like MCUboot (test, confirm, revert),
+  a simulated nRF Cloud, and the real 1.4.0 `.signed.bin` and `dfu_application.zip`
+  files, which load and verify. The WinRT SMP transport and the nRF Cloud release
+  lookup have **not yet been run against a real board or nRF Cloud**.
+- `heartbeat` is tested against the simulator and a stand-in Bluetooth transport.
+  Its MDS collection (WinRT) and HTTPS upload have **not yet been run against a real
+  hub or Memfault**. The hub's `heartbeat` command (1.4.0) builds and fits (174 KB of
+  the 196 KB slot).
 
 ## Files
 
@@ -584,7 +730,13 @@ calibration should stay here.
 | `src/solve.*` | Delay least squares; layout (MDS, Levenberg–Marquardt), position fixes and Kalman filter in 1D, 2D and 3D |
 | `src/link.*` | Link base, simulator link, Bluetooth line handling, finding the hub's serial port |
 | `src/link_serial.cpp` | USB serial (Win32, or POSIX termios) |
-| `src/link_ble.cpp` | Bluetooth LE through WinRT (Nordic UART service) |
+| `src/link_ble.cpp` | Bluetooth LE through WinRT (Nordic UART service, Memfault diagnostic service) |
+| `src/upload.*` | HTTPS (WinRT): Memfault chunk upload, release lookup and download |
+| `src/ota.*` | Firmware update flow: read a board, upload, mark, reset, verify, confirm; nRF Cloud releases |
+| `src/smp.*`, `src/smp_ble.cpp` | SMP (MCUmgr) client; its Bluetooth transport through WinRT |
+| `src/smp_sim.*` | Simulated boards (MCUmgr and MCUboot) and nRF Cloud, for the tests and the simulator |
+| `src/mcuboot.*`, `src/sha256.*`, `src/cbor.*` | MCUboot images (`.signed.bin`, stored `dfu_application.zip`), SHA-256, CBOR |
+| `gui/ota_worker.*`, `gui/ota_window.*` | The firmware update window: its worker (tested) and its drawing |
 | `src/sim.*` | Simulated hub and boards: true positions and delays, noise, multipath outliers, the roster and modes |
 | `src/generator.hpp` | A small C++20 coroutine generator: the simulated hub produces its lines lazily, like the real one |
 | `src/json.*`, `src/util.*` | JSON for the result files; output, Ctrl+C, string helpers |
@@ -603,7 +755,7 @@ calibration should stay here.
 | `Bluetooth is not available in this build` | Bluetooth needs the Windows build (MSVC); use `--port` for USB |
 | `build.cmd: Visual Studio not found` | Install the Build Tools (see *Setup*) |
 | `the Bluetooth link to the hub was lost` | Move closer and run the command again; the hub stopped its mode by itself |
-| `the hub firmware has no mode command` | Update the hub to dwm1001_twr 1.3.0 or later |
+| `the hub firmware has no mode command` | Update the hub, anchors and tags to dwm1001_twr 1.4.0 or later |
 | `no hub found on any serial port` | Use `--ble`, or close other serial terminals and give `--port` |
 | `hub: ... not identified: scan first` | The board did not answer the last scan: check its power, then `scan` |
 | `hub: mode ...: too few identified boards` | Tracking needs an anchor and a tag, field calibration an anchor |
@@ -616,4 +768,11 @@ calibration should stay here.
 | `the fixed boards are nearly in one plane` | Raise or lower one anchor, or use `--dim 2` with `--z` heights |
 | Layout mirrored | `field --side -1` (2D), `--up -1` (3D), or `--order` |
 | Pairs flagged `multipath?` | Clear the line of sight, raise the boards 1 m off the floor, or move them |
+| `heartbeat`: `the hub firmware has no heartbeat command` | Update the hub, anchors and tags to dwm1001_twr 1.4.0 or later |
+| `heartbeat`: `the hub sent no Memfault data` | Another gateway (the phone) collected it first, or the hub has no MDS: check that the hub runs a fleet build |
+| `heartbeat`: `uploading chunk ... failed` | No internet, or the hub's project key is wrong (`CONFIG_MEMFAULT_NCS_PROJECT_KEY` in `fleet/fleet.conf`). The chunks are in `cal_out\<run>\chunks\` |
+| Firmware update: the board is not in the list | It is connected to something else (phone, `istcal --ble`) or off. The hub the window is connected to is listed as *(hub link)* |
+| Firmware update: `the board still runs ...: MCUboot did not keep the new image` | The image was signed with another key (another build machine's MCUboot), or it did not start and was reverted |
+| Firmware update: `runs a test image that is not confirmed yet` | **Confirm running image** (or `ota --confirm`), or reset the board to go back |
+| Firmware update: `nRF Cloud does not know this board ... (HTTP 404)` | The board has never uploaded (send a heartbeat), or no release is activated for its software type and cohort |
 | `@W dropped` lines while tracking | The link is slower than the results: track fewer tags, or lengthen the period (`timing 1500 1000 1000 200` in the console) |

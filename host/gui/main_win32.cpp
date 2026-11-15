@@ -4,6 +4,7 @@
 #include <dxgi.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <commdlg.h>
 
 #include <cstdio>
 #include <fstream>
@@ -168,6 +169,22 @@ std::string narrow(const wchar_t* w) {
     return s;
 }
 
+// The firmware image to upload: a .signed.bin or a dfu_application.zip.
+std::string pick_firmware(HWND owner) {
+    wchar_t path[MAX_PATH] = L"";
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = L"Firmware images (*.bin, *.zip)\0*.bin;*.zip\0All files\0*.*\0";
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = L"Firmware image";
+    // Keep the working folder: cal_out is relative to it.
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return "";
+    return narrow(path);
+}
+
 void show_message(const std::string& text, bool error) {
     // Attached to a console (run from PowerShell or cmd)? Print there too.
     if (AttachConsole(ATTACH_PARENT_PROCESS)) {
@@ -239,6 +256,7 @@ int main() {
     ImGui_ImplDX11_Init(g_dev, g_ctx);
 
     int rc = 0;
+    opts.open_file = [hwnd] { return pick_firmware(hwnd); };
     {
         ist::gui::App app(opts);
         bool done = false;

@@ -13,11 +13,11 @@ through nRF Cloud on boards that already run overAir from **Part 2**. This file 
 reference for the firmware and matches the guide's *Reference: dwm1001\_twr roles,
 commands and testing*.
 
-**Status:** version 1.3.0 adds the hub's roster and `mode` command. The hub image builds
-with NCS v3.4.0 and fits its slot with about 300 bytes to spare (so new hub code has to
-make room first); the new commands have **not yet been run on hardware**. Anchors and
-tags are functionally unchanged from 1.2.0 and work with a 1.3.0 hub. The host program and its
-simulator pass their tests (`host/tests`).
+**Status:** version 1.4.0 adds the hub's `heartbeat` command, on top of the roster and
+`mode` command of 1.3.0. Run **1.4.0 or later on the hub, the anchors and the tags**; the
+host program expects it. The hub image builds with NCS v3.4.0 and uses 174,116 of the
+196,272 bytes of its slot; the new commands have **not yet been run on hardware**. The host
+program and its simulator pass their tests (`host/tests`).
 
 ## Roles
 
@@ -42,7 +42,7 @@ up to three.
 
 ## Building (guide Part 3)
 
-The version is in [`VERSION`](VERSION) (1.3.0). It must be higher than what the boards
+The version is in [`VERSION`](VERSION) (1.4.0). It must be higher than what the boards
 run: overAir 1.1.0 the first time, the previous role build after that, because nRF Cloud
 does not offer downgrades. Leave `EXTRAVERSION` empty. After changing `VERSION`, use
 **Pristine Build**.
@@ -70,8 +70,8 @@ tools\build_twr.cmd
 ```
 
 Without the first line, `tools\build_twr.cmd` builds all three roles itself and then
-collects them. Result: `dwm1001_twr\dist\ist-<role>-v1.3.0.signed.bin` (the nRF Cloud
-payload) and `ist-<role>-v1.3.0.elf` (the symbol file).
+collects them. Result: `dwm1001_twr\dist\ist-<role>-v1.4.0.signed.bin` (the nRF Cloud
+payload) and `ist-<role>-v1.4.0.elf` (the symbol file).
 
 Command-line equivalent of one VS Code configuration:
 
@@ -100,14 +100,14 @@ serial console (115200 8N1) the boot banner shows the role and version, followed
 identity line once the DW1000 is up:
 
 ```text
-*** ist hub v1.3.0 ***
+*** ist hub v1.4.0 ***
 @I 3265 c386bbc4cd613e30 404c404c 16436 1500 0 hub 2
 ```
 
 The `@I` fields are: UWB address, hardware ID (the nRF Cloud device serial), factory
 antenna-delay word from the DW1000 OTP, antenna delay in use, reply delay (UWB µs, the
 first response slot), calibration ID (0 = not calibrated), role, protocol version (2).
-`uwb id` prints the line again; `fleet_info` prints `software: ist-hub 1.3.0`.
+`uwb id` prints the line again; `fleet_info` prints `software: ist-hub 1.4.0`.
 
 ## How a measurement works
 
@@ -170,6 +170,7 @@ Every address given to `pair`, `ring`, `track`, `setcal` or `setpos` must be the
 | `setpos <addr> <x> <y> <z> [flags]` | Send a board its position in mm. Flags: 1 store in flash, 2 capture a heartbeat, 4 clear, 8 keep (tags: no 5 s expiry). During `track`, a tag's position rides in the hub's next response to it | `@P addr result` when stored or cleared |
 | `timing [resp slot final [period_ms]]` | Show or set the exchange timing | `@G resp slot final period_ms raw` |
 | `raw <0\|1>` | Append the four DS-TWR intervals to `@R` lines | `@G ...` |
+| `heartbeat` | Capture a Memfault heartbeat now instead of at the hourly interval; also accepted while a mode runs. The Memfault diagnostic service (MDS) sends it to the Bluetooth central that streams diagnostics (`istcal heartbeat` over `--ble`, or nRF Connect Device Manager), which uploads it to nRF Cloud | `@H 1` (`@H 0`: built without the fleet layer) |
 | `stop` | Abort the running command |  |
 
 Result lines:
@@ -193,7 +194,7 @@ stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags a
 
 1. Install the role images (guide Part 4) and power all three boards. Only the hub needs
    to be connected to the PC (USB, or Bluetooth in range); the others only need power.
-2. Lay them along a tape measure with clear line of sight, at least 1 m above the floor, for example hub at 0 m, tag at 1 m (5 cm beside the line), anchor at 2 m. With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `host\build\istcal.exe --ble console` runs the steps on one connection. The hub needs dwm1001\_twr 1.3.0 or later.
+2. Lay them along a tape measure with clear line of sight, at least 1 m above the floor, for example hub at 0 m, tag at 1 m (5 cm beside the line), anchor at 2 m. With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `host\build\istcal.exe --ble console` runs the steps on one connection. The hub, anchors and tags need dwm1001\_twr 1.4.0 or later.
 3. Run the steps (details in [`host/README.md`](../host/README.md)):
 
 ```powershell

@@ -6,10 +6,14 @@
 #include <iostream>
 #include <limits>
 #include <set>
+#include <condition_variable>
 #include <ctime>
+#include <mutex>
 #include <sstream>
 
+#include "ota.hpp"
 #include "sim.hpp"
+#include "smp_sim.hpp"
 
 namespace ist {
 
@@ -215,7 +219,7 @@ std::vector<Message> Session::run(const std::string& cmd, const Done& done, doub
         if (auto e = as_simple(*msg, 'E')) {
             std::string text = join(e->fields, " ");
             if (text.find("unknown command") != std::string::npos && !words.empty() && words[0] == "mode")
-                throw Abort("the hub firmware has no `mode` command: update the hub to dwm1001_twr 1.3.0 or later");
+                throw Abort("the hub firmware has no `mode` command: update the hub, anchors and tags to dwm1001_twr 1.4.0 or later");
             throw Abort(std::format("hub: {} (command '{}')", text, cmd));
         }
         if (auto w = as_simple(*msg, 'W')) warn("hub: " + join(w->fields, " "));
@@ -1400,6 +1404,246 @@ static void cmd_log(Session& s, const Args& a) {
     say(std::format("{} lines logged to {}", n, (s.run_dir / "raw.log").string()));
 }
 
+// --------------------------------------------------------------------------
+// heartbeat: a Memfault heartbeat from the hub to nRF Cloud
+// --------------------------------------------------------------------------
+
+// The hub captures a heartbeat (its product metrics: power, tracking, ranges,
+// position, calibration). Over Bluetooth this program then does what the
+// nRF Connect Device Manager app does as a gateway: it streams the hub's
+// Memfault chunks over the Memfault diagnostic service (MDS) and POSTs each
+// to the URI the hub gives, which is how they reach nRF Cloud.
+HeartbeatResult cmd_heartbeat(Session& s, const Args& a) {
+    HeartbeatResult res;
+    std::optional<MdsInfo> mds;
+    try {
+        mds = s.link->diagnostics();
+    } catch (const LinkError& e) {
+        throw Abort(e.what());
+    }
+
+    std::vector<Message> msgs;
+    try {
+        msgs = s.run("heartbeat", is_done('H'), 5.0);
+    } catch (const Abort& e) {
+        if (std::string(e.what()).find("unknown command") != std::string::npos)
+            throw Abort("the hub firmware has no `heartbeat` command: update the hub, anchors and tags to dwm1001_twr 1.4.0 or later");
+        throw;
+    }
+    auto* h = as_simple(msgs.back(), 'H');
+    if (!h || h->fields.empty() || h->fields[0] != "1")
+        throw Abort("the hub was built without the fleet layer (-DFLEET=OFF), so it has no Memfault heartbeat");
+    res.captured = true;
+    say("the hub captured a Memfault heartbeat");
+
+    if (!mds) {
+        say(std::format(
+            "the {} link does not carry Memfault diagnostics, so the heartbeat waits on the hub until a Bluetooth\n"
+            "gateway collects it: `istcal --ble heartbeat`, or nRF Connect Device Manager on a phone",
+            s.link->name));
+        return res;
+    }
+    res.device_id = mds->device_id;
+
+    // Stream the chunks until none came for a moment.
+    struct Inbox {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::vector<std::string> chunks;
+    };
+    auto inbox = std::make_shared<Inbox>();
+    auto stop_stream = [&] {
+        try {
+            s.link->diagnostics_stream(false);
+        } catch (const LinkError&) {
+        }
+    };
+    try {
+        s.link->diagnostics_stream(true, [inbox](std::string_view d) {
+            std::lock_guard lk(inbox->mu);
+            inbox->chunks.emplace_back(d);
+            inbox->cv.notify_all();
+        });
+    } catch (const LinkError& e) {
+        throw Abort(e.what());
+    }
+    double wait = a.seconds > 0 ? a.seconds : 10.0;
+    double start = now(), last = start;
+    size_t seen = 0;
+    try {
+        while (true) {
+            check_interrupt();
+            size_t n;
+            {
+                std::unique_lock lk(inbox->mu);
+                inbox->cv.wait_for(lk, std::chrono::milliseconds(200));
+                n = inbox->chunks.size();
+            }
+            if (n != seen) {
+                seen = n;
+                last = now();
+            }
+            if (seen > 0 && now() - last > 1.5) break;  // the hub has sent what it had
+            if (now() - start > wait) break;
+            if (!s.link->alive) break;
+        }
+    } catch (...) {
+        stop_stream();
+        throw;
+    }
+    stop_stream();
+
+    std::vector<std::string> chunks;
+    {
+        std::lock_guard lk(inbox->mu);
+        chunks = inbox->chunks;
+    }
+    if (chunks.empty()) {
+        if (!s.link->alive) throw Abort(std::format("the {} link to the hub was lost", s.link->name));
+        throw Abort(std::format("the hub sent no Memfault data within {:.0f} s (is another gateway, such as the "
+                                "phone app, collecting it?)",
+                                wait));
+    }
+
+    // Each notification: chunk number (5 bits), then the chunk. Keep them.
+    fs::path dir = s.run_dir / "chunks";
+    fs::create_directories(dir);
+    std::vector<std::string> bodies;
+    int expect = -1;
+    for (size_t i = 0; i < chunks.size(); ++i) {
+        const std::string& c = chunks[i];
+        if (c.size() < 2) continue;
+        int num = static_cast<unsigned char>(c[0]) & 0x1F;
+        if (expect >= 0 && num != expect) res.lost += (num - expect + 32) & 0x1F;
+        expect = (num + 1) & 0x1F;
+        bodies.push_back(c.substr(1));
+        res.bytes += c.size() - 1;
+        std::ofstream(dir / std::format("chunk-{:03}.bin", i), std::ios::binary) << bodies.back();
+    }
+    res.chunks = static_cast<int>(bodies.size());
+    Json info = Json::object();
+    info["device_id"] = mds->device_id;
+    info["uri"] = mds->uri;
+    info["chunks"] = res.chunks;
+    info["bytes"] = static_cast<long long>(res.bytes);
+    write_text(dir / "mds.json", info.dump(2) + "\n");
+    say(std::format("collected {} Memfault chunk(s), {} bytes, from device {}", res.chunks, res.bytes,
+                    mds->device_id));
+    if (res.lost) warn(std::format("{} chunk(s) were lost on the way (chunk numbers skipped)", res.lost));
+
+    if (a.dry_run) {
+        say(std::format("--dry-run: not uploaded; the chunks are in {}", dir.string()));
+        return res;
+    }
+    Uploader up = s.uploader;
+    bool simulated = !up && dynamic_cast<SimLink*>(s.link.get()) != nullptr;
+    if (simulated) up = [](const MdsInfo&, const std::string&) { return UploadResult{true, 202, ""}; };
+    if (!up) up = platform_uploader();
+    if (!up)
+        throw Abort(std::format("this build cannot upload over HTTPS; the chunks are in {}", dir.string()));
+    int status = 0;
+    for (auto& b : bodies) {
+        check_interrupt();
+        auto r = up(*mds, b);
+        if (!r.ok)
+            throw Abort(std::format("uploading chunk {} of {} to {} failed: {}. {} chunk(s) went up; the rest are in {}",
+                                    res.uploaded + 1, res.chunks, mds->uri, r.error, res.uploaded, dir.string()));
+        status = r.status;
+        ++res.uploaded;
+    }
+    if (simulated)
+        say(std::format("simulator: {} chunk(s) would go to {} (nothing sent)", res.uploaded, mds->uri));
+    else
+        say(std::format("uploaded {} chunk(s) to {} (HTTP {}); nRF Cloud shows the heartbeat under device {} "
+                        "once Memfault has processed it, usually within a few minutes",
+                        res.uploaded, mds->uri, status, mds->device_id));
+    return res;
+}
+
+// --------------------------------------------------------------------------
+// ota: firmware update over Bluetooth
+// --------------------------------------------------------------------------
+
+static void print_device(const DeviceReport& d) {
+    say(std::format("{} {}", d.name, d.address));
+    if (d.memfault)
+        say(std::format("  software type {}, hardware {}, serial {}", d.memfault->software_type, d.memfault->hardware,
+                        d.memfault->serial));
+    for (auto& s : d.slots)
+        say(std::format("  slot {}: {:<10} {}  {}", s.slot, s.version, short_hash(s.hash), slot_flags(s)));
+}
+
+void cmd_ota(const Args& a) {
+    std::unique_ptr<SmpTransport> t;
+    HttpFn http;
+    std::shared_ptr<SimSmpWorld> world;
+    if (!a.sim.empty()) {
+        world = SimSmpWorld::fleet();
+        t = world->transport();
+        http = world->http();
+        say("simulated boards: ist-hub, ist-anchor and ist-tag on 1.3.0; nRF Cloud offers 1.4.0");
+    } else {
+        t = make_platform_smp();
+        http = platform_http();
+        if (!t) throw Abort("Bluetooth is not available in this build (it needs Windows 10 or later); try --sim");
+    }
+
+    if (a.device.empty()) {
+        say("boards advertising the firmware update service (5 s) ...");
+        auto list = t->scan(5.0);
+        if (list.empty())
+            say("none heard. A board stops advertising while something is connected to it: disconnect phones, "
+                "istgui and `istcal --ble` first");
+        for (auto& d : list) say(std::format("  {:<16} {}  {} dBm", d.name, d.address, d.rssi));
+        return;
+    }
+    if (a.confirm) {
+        print_device(confirm_running(*t, a.device));
+        say("confirmed: the board keeps the image it runs");
+        return;
+    }
+    std::optional<FirmwareImage> img;
+    if (a.cloud) {
+        say(std::format("asking nRF Cloud for the newest release for {} ...", a.device));
+        auto o = cloud_offer(*t, a.device, http);
+        print_device(o.device);
+        say(o.check.message);
+        if (!o.image) return;
+        say(std::format("release {} ({}), {} bytes", o.image->version.str(), short_hash(o.image->hash),
+                        o.image->size()));
+        if (a.check_only) return;
+        img = std::move(o.image);
+    } else if (!a.file.empty()) {
+        try {
+            img = load_image(a.file);
+        } catch (const ImageError& e) {
+            throw Abort(e.what());
+        }
+    } else {
+        print_device(read_device(*t, a.device));
+        return;
+    }
+
+    std::atomic<bool> cancel{false};
+    OtaHooks h;
+    h.cancel = &cancel;
+    h.log = [](const std::string& l) { say(l); };
+    int shown = -10;
+    h.progress = [&](size_t done, size_t total) {
+        if (interrupt_pending()) cancel = true;
+        int pct = total ? static_cast<int>(100 * done / total) : 100;
+        if (pct / 10 != shown / 10 || pct == 100) {
+            if (pct != shown) say(std::format("  {:3}%  {} / {} bytes", pct, done, total));
+            shown = pct;
+        }
+    };
+    h.step = [&](OtaStep) {
+        if (interrupt_pending()) cancel = true;
+    };
+    auto after = run_update(*t, a.device, *img, *parse_mode(a.mode), h);
+    print_device(after);
+}
+
 static void cmd_idle(Session& s, const Args&) {
     s.stop_hub();
     auto f = s.hub_mode();
@@ -1415,6 +1659,8 @@ static const char* CONSOLE_HELP = R"(Commands of this program (each takes the op
   field [...]          field calibration mode: positions of the hub and anchors
   ring [...]           range all pairs and print statistics
   idle                 put the hub back in idle
+  heartbeat [...]      capture a Memfault heartbeat now and send it to nRF Cloud
+  ota [...]            firmware update over Bluetooth (--device, --file or --cloud)
   devices [...]        every board ever identified; --name BOARD=NAME names one
   verbose on|off       show every line to and from the hub
   help, quit
@@ -1482,6 +1728,14 @@ bool console_line(Session& s, const Parser& parser, const std::string& typed) {
             }
             if (sub.command == "devices") {
                 cmd_devices(s.devices, s.roster, sub);
+                return true;
+            }
+            if (sub.command == "ota") {
+                try {
+                    cmd_ota(sub);
+                } catch (const OtaCancelled&) {
+                    error_line("firmware update cancelled");
+                }
                 return true;
             }
             s.begin(sub.command);
@@ -1624,6 +1878,8 @@ void dispatch(Session& s, const Args& a, const Parser& parser) {
         cmd_track(s, a);
     } else if (c == "idle") {
         cmd_idle(s, a);
+    } else if (c == "heartbeat") {
+        cmd_heartbeat(s, a);
     } else if (c == "log") {
         cmd_log(s, a);
     } else if (c == "console") {
@@ -1664,6 +1920,18 @@ int run_main(const std::vector<std::string>& argv) {
     } catch (const UsageError& e) {
         err() << e.usage << "\nistcal: error: " << e.what() << "\n" << std::flush;
         return 2;
+    }
+    if (args.command == "ota") {  // its own Bluetooth connection: no hub link
+        try {
+            cmd_ota(args);
+        } catch (const Abort& e) {
+            error_line(e.what());
+            return 1;
+        } catch (const OtaCancelled&) {
+            error_line("firmware update cancelled");
+            return 130;
+        }
+        return 0;
     }
     if (args.command == "devices") {  // the saved list: no hub needed
         try {
