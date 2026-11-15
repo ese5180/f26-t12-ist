@@ -12,7 +12,10 @@
 #include <zephyr/app_version.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
+#include "deca_device_api.h"
+#include "deca_regs.h"
 #include "fleet_management.h"
 #include "uwb_node.h"
 
@@ -560,6 +563,80 @@ static void handle_setpos(const struct uwb_rx *rx)
 	}
 }
 
+#if defined(CONFIG_TWR_LP_DW_SLEEP)
+/* Shortest gap worth a deep sleep: the wake-up, plus margin for the CPU's
+ * own wake-up and the delayed-TX set-up.
+ */
+#define LP_MIN_SLEEP_US (UWB_WAKE_US + 5000)
+#define LP_TX_LEAD_US 800
+
+/* Sleep the DW1000 for most of the us microseconds until the next POLL and
+ * return that POLL's time in the DW1000's new timebase (its clock restarts
+ * from zero at wake-up), or 0 for "send at once" if the wake-up ran late.
+ * The CPU's 32 kHz clock carries the schedule across the sleep; over one
+ * 100 ms period the two crystals drift apart by a few microseconds at most.
+ * UINT64_MAX: the DW1000 did not come back.
+ */
+static uint64_t lp_sleep_until(uint32_t us)
+{
+	int64_t target = k_ticks_to_us_floor64((uint64_t)k_uptime_ticks()) + us;
+
+	uwb_sleep();
+	k_usleep((int32_t)(us - UWB_WAKE_US));
+	if (uwb_wake() != 0) {
+		return UINT64_MAX;
+	}
+	int64_t left = target - (int64_t)k_ticks_to_us_floor64((uint64_t)k_uptime_ticks());
+
+	if (left < LP_TX_LEAD_US) {
+		return 0;
+	}
+	return uwb_add_us(uwb_now(), (uint32_t)left);
+}
+
+/* `uwb sleeptest`: run by the radio thread, requested from the shell. */
+static atomic_t sleeptest_req;
+static atomic_t sleeptest_ms;
+
+void node_request_sleeptest(uint32_t cycles, uint32_t sleep_ms)
+{
+	atomic_set(&sleeptest_ms, (atomic_val_t)sleep_ms);
+	atomic_set(&sleeptest_req, (atomic_val_t)cycles);
+}
+
+/* Each cycle: sleep, wake, then check the chip ID and that the PHY
+ * configuration and antenna delay came back. @L lines are machine-readable
+ * for the HIL scripts (tools/ppk2_profile.py, Saleae checks).
+ */
+static void run_sleeptest(void)
+{
+	uint32_t n = (uint32_t)atomic_set(&sleeptest_req, 0);
+	uint32_t ms = (uint32_t)atomic_get(&sleeptest_ms);
+	uint32_t bad = 0;
+	uint32_t ref_chan = (uint32_t)dwt_read32bitreg(CHAN_CTRL_ID);
+	uint16_t ref_ant = (uint16_t)dwt_read16bitoffsetreg(TX_ANTD_ID, 0);
+	uint32_t fail0 = uwb_lp.wake_fail;
+
+	printk("@L start %u %u\n", (unsigned int)n, (unsigned int)ms);
+	for (uint32_t i = 0; i < n; i++) {
+		uwb_sleep();
+		k_msleep((int32_t)ms);
+		if (uwb_wake() != 0) {
+			bad = n - i;
+			break;
+		}
+		if (dwt_readdevid() != 0xdeca0130U ||
+		    (uint32_t)dwt_read32bitreg(CHAN_CTRL_ID) != ref_chan ||
+		    (uint16_t)dwt_read16bitoffsetreg(TX_ANTD_ID, 0) != ref_ant) {
+			bad++;
+		}
+	}
+	printk("@L done %u %u %u %u %u\n", (unsigned int)n, (unsigned int)bad,
+	       (unsigned int)(uwb_lp.wake_fail - fail0), (unsigned int)uwb_lp.wake_us_last,
+	       (unsigned int)uwb_lp.wake_us_max);
+}
+#endif
+
 /* Tag: tracking scheduled by the hub. Each of the hub's responses says when
  * to poll next; between polls the DW1000 is idle (about 13 mA instead of
  * 134 mA receiving) and the CPU sleeps. Two polls in a row without the hub's
@@ -603,6 +680,15 @@ static void tag_track(const struct uwb_exch *plan)
 		at = uwb_add_uus(x.poll_tx40, period);
 		uint32_t us = uwb_us_until(at);
 
+#if defined(CONFIG_TWR_LP_DW_SLEEP)
+		if (us > LP_MIN_SLEEP_US) {
+			at = lp_sleep_until(us);
+			if (at == UINT64_MAX) {
+				break; /* DW1000 lost */
+			}
+			continue;
+		}
+#endif
 		if (us > 1500) {
 			k_usleep((int32_t)(us - 1500));
 		}
@@ -659,6 +745,11 @@ void node_run(void)
 	print_identity();
 	for (;;) {
 		housekeeping();
+#if defined(CONFIG_TWR_LP_DW_SLEEP)
+		if (atomic_get(&sleeptest_req) != 0) {
+			run_sleeptest();
+		}
+#endif
 		if (uwb_rx(&rx, 100000, true) != 0) {
 			node_note_result(false);
 			continue;

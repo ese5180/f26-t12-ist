@@ -169,8 +169,33 @@ void uwb_read_diag(struct uwb_diag *d);
 /* Turn the radio off (idle) and clear pending events. */
 void uwb_idle(void);
 
+/* Deep sleep (low-power mode, CONFIG_TWR_LP_DW_SLEEP). uwb_sleep() puts the
+ * DW1000 into DEEPSLEEP (about 1 uA instead of about 13 mA idle); its clock
+ * and system time stop. uwb_wake() wakes it through the SPI chip select,
+ * restores the full configuration and the antenna delay, and leaves it
+ * idle, about UWB_WAKE_US later. If the chip does not answer it is reset
+ * and initialised again. Returns 0, or a negative errno if the DW1000 is
+ * lost. DW1000 timestamps from before the sleep are meaningless after it.
+ */
+#define UWB_WAKE_US 7000
+void uwb_sleep(void);
+int uwb_wake(void);
+
+/* Low-power counters since boot, for `uwb lp`. */
+struct uwb_lp_stats {
+	uint32_t sleeps;
+	uint32_t wake_fail; /* wake-ups that needed a full reset */
+	uint32_t wake_us_last;
+	uint32_t wake_us_max;
+	uint64_t asleep_ms; /* total time the DW1000 spent in deep sleep */
+};
+extern struct uwb_lp_stats uwb_lp;
+
 /* Current DW1000 time, 40 bits. */
 uint64_t uwb_now(void);
+
+/* DW1000 time us microseconds after t. */
+uint64_t uwb_add_us(uint64_t t, uint32_t us);
 
 /* Microseconds from now until DW1000 time t (0 if already past). */
 uint32_t uwb_us_until(uint64_t t);

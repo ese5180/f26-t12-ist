@@ -84,6 +84,11 @@ void dw_port_fast(void)
 	active = &fast;
 }
 
+void dw_port_slow(void)
+{
+	active = &slow;
+}
+
 void dw_port_wait(uint32_t timeout_us)
 {
 	if (irq_ok) {

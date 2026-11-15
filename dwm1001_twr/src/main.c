@@ -12,6 +12,7 @@
  * examples 05a and 05b.
  */
 #include <errno.h>
+#include <stdlib.h>
 #include <zephyr/app_version.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
@@ -81,8 +82,47 @@ static int cmd_uwb_id(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+#if defined(CONFIG_TWR_LP_DW_SLEEP)
+/* `uwb lp`: low-power counters. @L lp <sleeps> <wake_fail> <wake_us_last>
+ * <wake_us_max> <asleep_ms> <uptime_ms>
+ */
+static int cmd_uwb_lp(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	shell_print(sh, "@L lp %u %u %u %u %llu %lld", (unsigned int)uwb_lp.sleeps,
+		    (unsigned int)uwb_lp.wake_fail, (unsigned int)uwb_lp.wake_us_last,
+		    (unsigned int)uwb_lp.wake_us_max, (unsigned long long)uwb_lp.asleep_ms,
+		    (long long)k_uptime_get());
+	return 0;
+}
+
+/* `uwb sleeptest [cycles] [sleep_ms]`: DW1000 deep-sleep/wake self-test. */
+static int cmd_uwb_sleeptest(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t n = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 0) : 20U;
+	uint32_t ms = argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 0) : 90U;
+
+	if (!radio_ready) {
+		shell_error(sh, "DW1000 not initialised");
+		return -ENODEV;
+	}
+	if (n == 0 || n > 100000 || ms == 0 || ms > 60000) {
+		shell_error(sh, "usage: uwb sleeptest [cycles 1..100000] [sleep_ms 1..60000]");
+		return -EINVAL;
+	}
+	node_request_sleeptest(n, ms);
+	return 0;
+}
+#endif
+
 SHELL_STATIC_SUBCMD_SET_CREATE(uwb_cmds,
 	SHELL_CMD_ARG(id, NULL, "Print this board's @I identity line", cmd_uwb_id, 1, 0),
+#if defined(CONFIG_TWR_LP_DW_SLEEP)
+	SHELL_CMD_ARG(lp, NULL, "Low-power counters (@L lp ...)", cmd_uwb_lp, 1, 0),
+	SHELL_CMD_ARG(sleeptest, NULL, "[cycles] [sleep_ms]: DW1000 deep-sleep self-test",
+		      cmd_uwb_sleeptest, 1, 2),
+#endif
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(uwb, &uwb_cmds, "UWB commands", NULL);
 #endif

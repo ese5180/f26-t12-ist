@@ -43,7 +43,16 @@ static void advertise(struct k_work *work)
 {
 	int rc;
 
-	rc = bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
+	/* CONFIG_FLEET_BT_SLOW_ADV comes from the app's Kconfig (dwm1001_twr
+	 * low-power mode); apps without it advertise fast.
+	 */
+	const struct bt_le_adv_param *param =
+		IS_ENABLED(CONFIG_FLEET_BT_SLOW_ADV)
+			? BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONN, BT_GAP_ADV_SLOW_INT_MIN,
+					  BT_GAP_ADV_SLOW_INT_MAX, NULL)
+			: BT_LE_ADV_CONN_FAST_1;
+
+	rc = bt_le_adv_start(param, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
 	if (rc) {
 		LOG_ERR("Advertising failed to start (rc %d)", rc);
 		return;

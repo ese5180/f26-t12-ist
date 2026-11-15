@@ -82,6 +82,15 @@ tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d dwm1001
 If the hub image does not fit its 200 KB slot, drop its Bluetooth link to the PC with
 `-DCONFIG_TWR_HUB_BLE=n` (about 2 KB) and use the USB link.
 
+### Low-power mode (tags)
+
+Tags build with `CONFIG_TWR_LOW_POWER=y` by default: the DW1000 deep-sleeps between
+tracking polls (`CONFIG_TWR_LP_DW_SLEEP`) and Bluetooth advertises every second
+instead of every 30-60 ms (`CONFIG_FLEET_BT_SLOW_ADV`). Add
+`-DCONFIG_TWR_LOW_POWER=n` for the baseline build. The tag shell adds `uwb lp`
+(counters) and `uwb sleeptest [cycles] [sleep_ms]` (deep-sleep self-test). The PPK2
+measurement procedure is in [`docs/closed-loop-hil-plan.md`](../docs/closed-loop-hil-plan.md).
+
 ### Board layer
 
 The code names no board. It finds the DW1000 through the devicetree alias `uwb0`, set in

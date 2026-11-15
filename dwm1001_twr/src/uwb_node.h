@@ -115,5 +115,11 @@ uint16_t node_hello_payload(uint8_t *p);
 /* tracking_active bookkeeping: true while good exchanges keep coming. */
 void node_note_result(bool ok);
 
+/* Ask the radio thread to run `cycles` DW1000 deep-sleep/wake cycles of
+ * sleep_ms each and check the chip after every wake-up (@L lines). Picked up
+ * within about 100 ms while the board is idle. CONFIG_TWR_LP_DW_SLEEP only.
+ */
+void node_request_sleeptest(uint32_t cycles, uint32_t sleep_ms);
+
 /* Anchor and tag main loop; never returns. */
 void node_run(void);

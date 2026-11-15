@@ -83,6 +83,20 @@ static void read_identity(void)
 	uwb_self.addr = fold_addr(id, n > 0 ? (size_t)n : sizeof(uwb_self.hwid));
 }
 
+/* Everything after dwt_initialise(); also run after each deep-sleep wake-up. */
+static void radio_configure(void)
+{
+	dwt_configure(&phy);
+	dwt_setsmarttxpower(1);
+	dwt_configuretxrf(&txrf);
+	dwt_setpreambledetecttimeout(0);
+	dwt_setrxtimeout(0);
+	dwt_setrxaftertxdelay(0);
+	dwt_setinterrupt(0xffffffffUL, 0);
+	dwt_setinterrupt(DW_INTS, 1);
+	uwb_idle();
+}
+
 int uwb_radio_init(uint8_t role)
 {
 	uwb_self.role = role;
@@ -106,17 +120,67 @@ int uwb_radio_init(uint8_t role)
 	uwb_self.otp_ant_delay = (uint32_t)otp;
 
 	dw_port_fast();
-	dwt_configure(&phy);
-	dwt_setsmarttxpower(1);
-	dwt_configuretxrf(&txrf);
-	dwt_setpreambledetecttimeout(0);
-	dwt_setrxtimeout(0);
-	dwt_setrxaftertxdelay(0);
-	dwt_setinterrupt(0xffffffffUL, 0);
-	dwt_setinterrupt(DW_INTS, 1);
-	uwb_idle();
+	radio_configure();
 	return 0;
 }
+
+#if defined(CONFIG_TWR_LP_DW_SLEEP)
+/* dwt_spicswakeup() holds chip select low for one long read: at least
+ * 500 us at the 2 MHz start-up rate (4 us per byte, plus the gaps).
+ */
+#define WAKE_BUF_LEN 160
+static uint8_t wake_buf[WAKE_BUF_LEN];
+static int64_t slept_at_ms;
+
+struct uwb_lp_stats uwb_lp;
+
+void uwb_sleep(void)
+{
+	uwb_idle();
+	/* On wake: restore the AON-saved configuration (and, as set up by
+	 * dwt_initialise, the LDO tune and LDE microcode), keep sleep enabled.
+	 */
+	dwt_configuresleep(DWT_PRESRV_SLEEP | DWT_CONFIG, DWT_WAKE_CS | DWT_SLP_EN);
+	dwt_entersleep();
+	dw_port_slow();
+	slept_at_ms = k_uptime_get();
+	uwb_lp.sleeps++;
+}
+
+int uwb_wake(void)
+{
+	int64_t t0 = now_us();
+	int rc = 0;
+
+	uwb_lp.asleep_ms += (uint64_t)(k_uptime_get() - slept_at_ms);
+	dw_port_slow();
+	if (dwt_spicswakeup(wake_buf, sizeof(wake_buf)) != DWT_SUCCESS) {
+		/* Chip did not come back: reset it and start over. */
+		uwb_lp.wake_fail++;
+		rc = dw_port_init();
+		if (rc == 0 && (dwt_readdevid() != 0xdeca0130U ||
+				dwt_initialise(DWT_LOADUCODE) != DWT_SUCCESS)) {
+			rc = -EIO;
+		}
+		if (rc) {
+			printk("DW1000 lost after deep sleep (%d)\n", rc);
+			return rc;
+		}
+	}
+	dw_port_fast();
+	/* Re-apply everything, not only what the AON array keeps: the RX
+	 * antenna delay (LDE), interrupt mask and TX power are not all retained.
+	 */
+	radio_configure();
+	uwb_set_ant_delay(uwb_self.ant_delay);
+
+	uint32_t us = (uint32_t)(now_us() - t0);
+
+	uwb_lp.wake_us_last = us;
+	uwb_lp.wake_us_max = MAX(uwb_lp.wake_us_max, us);
+	return 0;
+}
+#endif
 
 void uwb_set_ant_delay(uint16_t delay)
 {
@@ -146,6 +210,11 @@ void uwb_idle(void)
 uint64_t uwb_now(void)
 {
 	return ((uint64_t)dwt_readsystimestamphi32() << 8) & DTU_MASK;
+}
+
+uint64_t uwb_add_us(uint64_t t, uint32_t us)
+{
+	return (t + ((uint64_t)us * DTU_PER_US_X10) / 10ULL) & DTU_MASK;
 }
 
 uint32_t uwb_us_until(uint64_t t)

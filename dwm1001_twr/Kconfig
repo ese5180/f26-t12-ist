@@ -66,6 +66,37 @@ config TWR_TRACK_PERIOD_MS
 	  With many tags the hub stretches the period so their exchanges never
 	  overlap.
 
+menuconfig TWR_LOW_POWER
+	bool "Low-power mode"
+	default y if TWR_ROLE_TAG
+	depends on !TWR_ROLE_HUB
+	help
+	  Battery-powered boards (tags) save power with the options below.
+	  Build with -DCONFIG_TWR_LOW_POWER=n for the "before" baseline of a
+	  power measurement (tools/ppk2_profile.py).
+
+if TWR_LOW_POWER
+
+config TWR_LP_DW_SLEEP
+	bool "DW1000 deep sleep between tracking polls"
+	default y
+	help
+	  While tracking, put the DW1000 into DEEPSLEEP (about 1 uA) instead
+	  of IDLE (about 13 mA) between the hub-scheduled polls, and carry the
+	  schedule across the sleep on the CPU clock. Wake-up takes about
+	  7 ms, so it only sleeps in gaps longer than about 12 ms. Adds the
+	  shell commands `uwb lp` and `uwb sleeptest`.
+
+config FLEET_BT_SLOW_ADV
+	bool "Slow Bluetooth advertising (1 s instead of 30-60 ms)"
+	default y
+	help
+	  Read by the fleet layer (fleet/src/fleet_bluetooth.c). Advertising
+	  every 1-1.2 s instead of 30-60 ms: nRF Connect Device Manager and
+	  the OTA take up to about a second longer to find the board.
+
+endif
+
 # Distinct advertised names so Device Manager can tell the boards apart.
 if BT
 config BT_DEVICE_NAME
