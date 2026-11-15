@@ -9,6 +9,14 @@ MEMFAULT_METRICS_KEY_DEFINE(uwb_range_samples, kMemfaultMetricType_Unsigned)
 MEMFAULT_METRICS_KEY_DEFINE(uwb_range_failures, kMemfaultMetricType_Unsigned)
 MEMFAULT_METRICS_KEY_DEFINE(last_uwb_range_mm, kMemfaultMetricType_Signed)
 
+/* Motion (tags with the LIS2DH12; 0 elsewhere): moving at heartbeat time,
+ * accelerometer interrupts in the interval. The PC uses `moving` to reject
+ * calibration samples taken while a board was bumped.
+ */
+MEMFAULT_METRICS_KEY_DEFINE_WITH_RANGE(uwb_moving,
+				       kMemfaultMetricType_Unsigned, 0, 1)
+MEMFAULT_METRICS_KEY_DEFINE(motion_events, kMemfaultMetricType_Unsigned)
+
 /* Board position in the hub anchor's frame (origin = hub, millimetres).
  * Tags report the last fix pushed back by the host; anchors and the hub
  * report their stored layout position. Coordinates are only present while

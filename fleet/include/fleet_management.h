@@ -107,6 +107,12 @@ void fleet_record_uwb_range_mm(int32_t range_mm);
  */
 void fleet_record_uwb_failure(void);
 
+/* Tags with motion detection: whether the board is moving (`uwb_moving` at
+ * heartbeat time), and one accelerometer interrupt (`motion_events`).
+ */
+void fleet_set_moving(bool moving);
+void fleet_record_motion_event(void);
+
 /* Set the board's current position in the hub's frame (origin = hub anchor,
  * millimetres). Reported as `uwb_pos_x_mm`, `uwb_pos_y_mm`, `uwb_pos_z_mm`
  * with `uwb_pos_valid` = 1; this is what the nRF Cloud dashboard charts.
@@ -148,6 +154,8 @@ static inline void fleet_set_power_source(enum fleet_power_source source) { (voi
 static inline void fleet_set_tracking_active(bool active) { (void)active; }
 static inline void fleet_record_uwb_range_mm(int32_t range_mm) { (void)range_mm; }
 static inline void fleet_record_uwb_failure(void) {}
+static inline void fleet_set_moving(bool moving) { (void)moving; }
+static inline void fleet_record_motion_event(void) {}
 static inline void fleet_set_position_mm(int32_t x_mm, int32_t y_mm, int32_t z_mm)
 {
 	(void)x_mm; (void)y_mm; (void)z_mm;

@@ -91,6 +91,36 @@ instead of every 30-60 ms (`CONFIG_FLEET_BT_SLOW_ADV`). Add
 (counters) and `uwb sleeptest [cycles] [sleep_ms]` (deep-sleep self-test). The PPK2
 measurement procedure is in [`docs/closed-loop-hil-plan.md`](../docs/closed-loop-hil-plan.md).
 
+### Motion detection (tags) and motion gating
+
+`CONFIG_TWR_MOTION` (default on for tags and the hub, off on anchors) uses the
+DWM1001's LIS2DH12 through Zephyr's LIS2DH driver (devicetree alias `accel0`): 10 Hz,
+low power, ±2 g, high-pass filter on the interrupt path, any-motion interrupt on INT1
+above `CONFIG_TWR_MOTION_THS_MG` (250 mg). The CPU never polls the sensor; between
+interrupts there is no I2C traffic. A tag is `moving` from the first interrupt until
+`CONFIG_TWR_MOTION_HOLD_MS` (2 s) after the last. It prints `@X ok` / `@X missing` at boot
+(a missing sensor does not stop ranging) and `@X 1` / `@X 0` when `moving` changes, sends
+the state to the hub in its POLL, RESP and HELLO frames, and reports `uwb_moving` and
+`motion_events` in the Memfault heartbeat.
+
+**Motion gating** (a still tag polls only every `CONFIG_TWR_MOTION_STILL_PERIOD_MS`, 1 s,
+instead of every period) is off at every boot and is never stored. Only the hub's
+`motion <addr|all> on|off` turns it on. The hub broadcasts "gating off" when `scan`,
+`mode bench`, `mode field` or `mode idle` starts, and a tag turns it off itself when its
+tracking session ends (`next = 0` or two missed hub answers). A still, gated tag keeps
+answering the hub, flags its POLL "still", and comes back in the first reachable slot
+after an interrupt (within one period). The hub expects no POLL in the slots it agreed
+to leave out, so they produce no `@F` or `@K`.
+
+Tag shell: `motion` prints `@X state <moving> <gating> <interrupts>`, and `motion selftest
+[ms]` turns on the LIS2DH12 self-test for `ms` (default 200) so the interrupt chain runs
+without anyone moving the board (`@X selftest <ms>`, then `@X selftest end`).
+
+Saleae markers (`CONFIG_TWR_MOTION_MARKERS`, pins in the overlay's `zephyr,user`
+`twr-mark-gpios`): P0.27 (J7 pin 4) pulses on each accelerometer interrupt, P0.23 (J7 pin 7)
+follows `moving`, P0.13 (J7 pin 8) is high while the DW1000 is awake (always high on a
+tag built without `CONFIG_TWR_LP_DW_SLEEP`).
+
 ### Board layer
 
 The code names no board. It finds the DW1000 through the devicetree alias `uwb0`, set in
@@ -180,6 +210,7 @@ Every address given to `pair`, `ring`, `track`, `setcal` or `setpos` must be the
 | `timing [resp slot final [period_ms]]` | Show or set the exchange timing | `@G resp slot final period_ms raw` |
 | `raw <0\|1>` | Append the four DS-TWR intervals to `@R` lines | `@G ...` |
 | `heartbeat` | Capture a Memfault heartbeat now instead of at the hourly interval; also accepted while a mode runs. The Memfault diagnostic service (MDS) sends it to the Bluetooth central that streams diagnostics (`istcal heartbeat` over `--ble`, or nRF Connect Device Manager), which uploads it to nRF Cloud | `@H 1` (`@H 0`: built without the fleet layer) |
+| `motion <addr\|all> <on\|off>` | Motion gating of a tag, or of every identified tag (`all off` also broadcasts). Also accepted during `track`: the setting then rides in the hub's next response to the tag | `@X addr gating <0\|1>` when the tag confirms; `@X addr missing` (no accelerometer); `@E motion addr: no answer` |
 | `stop` | Abort the running command |  |
 
 Result lines:
@@ -193,7 +224,9 @@ Result lines:
 `mm` is the DS-TWR range with the delays in use; `fp1..pacc` are the responder's raw
 receive diagnostics, which the PC turns into first-path and total receive power (a gap
 above about 10 dB flags a blocked path). Other lines: `@E` error, `@W dropped <n> lines`
-(the link was slower than the results).
+(the link was slower than the results), `@X <addr> moving <0|1>` (a tag's motion state
+changed; the PC can drop calibration samples taken while it moved) and `@X <addr> gating
+<0|1>`.
 
 On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and change the
 stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags also have
@@ -223,14 +256,16 @@ The whole flow can be rehearsed with no boards: `host\build\istcal.exe --sim 1,1
   sections stay empty on this single-core nRF52832. On the hub, command lines from the
   shell or Bluetooth reach the radio thread through a message queue, and its answers
   leave through a single-producer, single-consumer line queue drained by a low-priority
-  output thread, so a slow UART (about 4 ms per line) never delays a UWB slot. No atomics
-  or locks are used anywhere.
+  output thread, so a slow UART (about 4 ms per line) never delays a UWB slot. The only
+  atomics are the tag's motion state (`src/motion.c`), written on the system work queue
+  by the accelerometer trigger and read by the radio thread.
 - **No floating point on the boards.** Responders compute their own range for the fleet
   metrics with integer math (one 64-bit division); the hub does the same for `@R`.
   Calibration and positions are solved on the PC.
 - Source layout: `src/uwb_radio` (frames, transmit, receive, timestamps), `src/uwb_node`
   (the exchange engine and the anchor/tag loop), `src/hub` (command set, scheduling,
-  output queue), `src/hub_ble` (the Nordic UART service link), `src/dw_port` (SPI, reset
+  output queue), `src/hub_ble` (the Nordic UART service link), `src/motion` (the tag's
+  LIS2DH12 set-up, `moving` state, gating flag and Saleae markers), `src/dw_port` (SPI, reset
   and IRQ port for the vendored driver). Every function is described at its declaration.
 - Antenna delay: a board uses its stored calibration, or the nominal 16436 without one.
   A change (`setcal`, `cal set`, BLE settings) takes effect at once, without a reboot.
@@ -238,8 +273,8 @@ The whole flow can be rehearsed with no boards: `host\build\istcal.exe --sim 1,1
   and expires 5 s after the last update unless flag 8 is set.
 - Ranging stalls during an OTA upload: nRF52 flash erases halt the CPU. Stop tracking
   before updating a board.
-- A tag in tracking does not hear SETCAL or SETPOS frames (except positions in the hub's
-  response); stop tracking first.
+- A tag in tracking does not hear SETCAL, SETPOS or MOTION frames (positions and the
+  gating state ride in the hub's response instead); stop tracking first for SETCAL.
 - The Bluetooth link is unauthenticated, like the OTA service it shares the connection
   with. Anyone in range can command the hub.
 - Next steps not done yet: DW1000 deep sleep between tag polls (12 µA instead of 13 mA,
@@ -255,7 +290,7 @@ The whole flow can be rehearsed with no boards: `host\build\istcal.exe --sim 1,1
 | `prj.conf` | App settings: GPIO, SPI, console, shell, stack size, hardware ID |
 | `sysbuild.conf` | Builds MCUboot as well, with the same layout and key as overAir |
 | `VERSION` | Image version: boot banner, MCUboot header, nRF Cloud Software Version |
-| `boards/decawave_dwm1001_dev.overlay` | Board layer: the `uwb0` alias, Zephyr's DW1000 driver off |
+| `boards/decawave_dwm1001_dev.overlay` | Board layer: the `uwb0` and `accel0` aliases, Zephyr's DW1000 driver off, LIS2DH12 any-motion on INT1, the Saleae marker pins |
 | `src/` | See *Implementation notes* |
 | `vendor/decadriver/` | Decawave DW1000 driver (unchanged) |
 

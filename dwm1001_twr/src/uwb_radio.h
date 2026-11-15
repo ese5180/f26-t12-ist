@@ -48,7 +48,8 @@ enum uwb_type {
 	UWB_REPORT = 0x24,   /* responder -> hub, in its slot: its timestamps and diagnostics */
 	UWB_SETCAL = 0x30,   /* hub -> node: store an antenna delay */
 	UWB_SETPOS = 0x31,   /* hub -> node: position */
-	UWB_ACK = 0x3f,      /* node -> hub: result of SETCAL / SETPOS */
+	UWB_MOTION = 0x32,   /* hub -> tag or all: u8 motion gating 0/1 (ACK only if unicast) */
+	UWB_ACK = 0x3f,      /* node -> hub: result of SETCAL / SETPOS / MOTION */
 };
 
 enum uwb_role {
@@ -61,9 +62,22 @@ enum uwb_role {
 #define UWB_CMD_EXCH 1  /* one exchange with the listed responders */
 #define UWB_CMD_TRACK 2 /* tag: start hub-scheduled tracking */
 
-/* RESP flags (hub's response to a tracking tag only). */
-#define UWB_RESP_NEXT 0x01 /* u32 next_uus follows: poll again this long after this poll; 0 = stop */
-#define UWB_RESP_POS 0x02  /* 3 x i32 position (mm) follows */
+/* RESP flags. NEXT, POS and GATE only in the hub's response to a tracking
+ * tag; the fields follow in this order.
+ */
+#define UWB_RESP_NEXT 0x01   /* u32 next_uus follows: poll again this long after this poll; 0 = stop */
+#define UWB_RESP_POS 0x02    /* 3 x i32 position (mm) follows */
+#define UWB_RESP_MOTION 0x04 /* u8 motion flags (UWB_MF_*) of the responder follow */
+#define UWB_RESP_GATE 0x08   /* u8 gating 0/1, u8 skip, u32 period_uus follow: while still,
+			      * the tag may leave out `skip` slots of period_uus after this poll */
+
+/* Motion flags: the first payload byte of a POLL, the UWB_RESP_MOTION byte
+ * and the last HELLO byte. 0 from boards without motion detection.
+ */
+#define UWB_MF_SENSOR 0x01 /* accelerometer present; the other bits are valid */
+#define UWB_MF_MOVING 0x02 /* motion within the last CONFIG_TWR_MOTION_HOLD_MS */
+#define UWB_MF_GATED 0x04  /* motion gating on (only ever set by the hub) */
+#define UWB_MF_STILL 0x08  /* POLL only: the tag skips the slots the hub allowed */
 
 /* SETPOS flags. */
 #define UWB_POS_STORE 0x01     /* fixed boards: keep in flash */
@@ -218,6 +232,12 @@ static inline uint64_t uwb_add_uus(uint64_t t, uint32_t uus)
  * Returns false if the intervals are inconsistent.
  */
 bool uwb_dstwr_mm(uint32_t ra, uint32_t rb, uint32_t da, uint32_t db, int32_t *mm);
+
+/* UWB microseconds to microseconds (1 UUS = 1.0256 us). */
+static inline uint32_t uwb_uus_to_us(uint32_t uus)
+{
+	return (uint32_t)(((uint64_t)uus * UUS_TO_DTU * 10ULL) / 638976ULL);
+}
 
 /* Little-endian helpers for payload building. */
 static inline uint8_t *put16(uint8_t *p, uint16_t v)

@@ -32,6 +32,8 @@ struct uwb_exch {
 	uint16_t resp[UWB_MAX_RESP];
 	struct uwb_timing tm;
 
+	uint8_t poll_flags; /* UWB_MF_* of the initiator, first byte of its POLL */
+
 	/* Initiator side: own, or from the FINAL frame. */
 	bool have_poll;
 	bool have_final;
@@ -48,12 +50,17 @@ struct uwb_exch {
 	uint32_t resp_tx[UWB_MAX_RESP];
 	uint32_t final_rx[UWB_MAX_RESP];
 	struct uwb_diag diag[UWB_MAX_RESP];
+	uint8_t resp_mf[UWB_MAX_RESP]; /* initiator: UWB_MF_* each responder sent */
 
 	/* Extra fields in R0's RESP, used by the hub to steer a tracking tag. */
 	bool have_next;
 	uint32_t next_uus;
 	bool have_pos;
 	int32_t pos[3];
+	bool have_gate;
+	bool gate;
+	uint8_t gate_skip;
+	uint32_t gate_period; /* UUS */
 };
 
 /* Encode the timing and responder list (shared by CMD and POLL payloads);
@@ -67,7 +74,7 @@ bool exch_get_plan(const uint8_t *p, uint16_t len, struct uwb_exch *x);
 /* Slot of addr in the exchange's responder list, or -1. */
 int exch_slot(const struct uwb_exch *x, uint16_t addr);
 
-/* Run an exchange as initiator (x: seq, n, resp, tm filled in). poll_at is
+/* Run an exchange as initiator (x: seq, n, resp, tm, poll_flags filled in). poll_at is
  * the 40-bit time for the POLL, or 0 for now. Fills the initiator side.
  */
 int exch_initiate(struct uwb_exch *x, uint64_t poll_at);
@@ -105,9 +112,11 @@ int node_identity(char *buf, size_t len);
 
 /* Length of the HELLO payload: role, hardware ID (8), factory delay word (4),
  * delay in use (2), calibration ID (4), has-position flag, position (3 x 4),
- * protocol version, firmware version (3).
+ * protocol version, firmware version (3), motion flags (UWB_MF_*). Boards
+ * before motion detection send the first UWB_HELLO_MIN bytes.
  */
-#define UWB_HELLO_LEN 36
+#define UWB_HELLO_LEN 37
+#define UWB_HELLO_MIN 36
 
 /* Build the HELLO payload; returns its length (UWB_HELLO_LEN). */
 uint16_t node_hello_payload(uint8_t *p);

@@ -6,11 +6,28 @@
  * reset-gpios; int-gpios (the DW1000 IRQ line) is optional but lets the
  * radio thread sleep instead of polling.
  *
+ * Motion detection (CONFIG_TWR_MOTION, tags) uses the `accel0` alias and
+ * the optional twr-mark-gpios markers in zephyr,user.
+ *
  * Zephyr uses this file instead of app.overlay for this board.
  */
+#include <zephyr/dt-bindings/sensor/lis2dh.h>
+
 / {
 	aliases {
 		uwb0 = &ieee802154;
+		accel0 = &lis2dh12;
+	};
+
+	/* Saleae markers, unused by the board (J7 pins 4, 7, 8):
+	 *   0  P0.27  pulse on every accelerometer interrupt
+	 *   1  P0.23  the tag's `moving` state
+	 *   2  P0.13  high while the DW1000 is awake
+	 */
+	zephyr,user {
+		twr-mark-gpios = <&gpio0 27 GPIO_ACTIVE_HIGH>,
+				 <&gpio0 23 GPIO_ACTIVE_HIGH>,
+				 <&gpio0 13 GPIO_ACTIVE_HIGH>;
 	};
 };
 
@@ -21,4 +38,15 @@
 &ieee802154 {
 	status = "disabled";
 	spi-max-frequency = <8000000>;
+};
+
+/* LIS2DH12 (I2C 0x19). Only INT1 (P0.25) reaches the nRF52, so the
+ * any-motion interrupt goes there. The interrupt is latched in the sensor
+ * until the driver reads INT1_SRC; a level interrupt cannot miss an event
+ * that latches again before the pin is re-armed. (With anym-on-int1 the
+ * driver arms that pin with int2-gpio-config.)
+ */
+&lis2dh12 {
+	anym-on-int1;
+	int2-gpio-config = <LIS2DH_DT_GPIO_INT_LEVEL_HIGH>;
 };

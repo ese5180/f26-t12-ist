@@ -7,7 +7,7 @@ roles, NCS v3.4.0).
 
 | Part | Feature | Verified with | Status |
 | --- | --- | --- | --- |
-| 1 | LIS2DH12 motion detection on the tag; motion gating **off at boot, enabled only by the hub** | Saleae: I2C decode + marker timing; accelerometer self-test; operator wiggle on notification | **plan** (below), no code yet |
+| 1 | LIS2DH12 motion detection on the tag; motion gating **off at boot, enabled only by the hub** | Saleae: I2C decode + marker timing; accelerometer self-test; operator wiggle on notification | **firmware done and builds** (closed-loop step 1), Saleae checks not yet run |
 | 2 | Tag low-power mode: DW1000 deep sleep between polls, slow BLE advertising | PPK2 before/after; Saleae for the poll timing | **firmware done and builds** (commit `3b370ab`), not yet run on hardware |
 
 ---
@@ -56,7 +56,7 @@ Things to know before clipping on:
 - **LIS2DH12 INT1 (P0.25) is inside the module** and can't be probed. The firmware
   copies it to the CH2 marker in its interrupt handler, so the timing chain starts at CH2.
 - The marker pins (P0.27, P0.23, P0.13) are unused by the board and the current
-  firmware. **The markers are not in the firmware yet.** Part 1 adds them.
+  firmware. Part 1 added them (`CONFIG_TWR_MOTION_MARKERS`, `zephyr,user` `twr-mark-gpios` in the overlay).
 - Logic level is 3.4 V (3V4 rail). Set the Saleae digital threshold to 3.3 V.
 - **J4 is a solder bridge, closed at the factory.** Open it only for PPK2 work. With a
   header on J2, a jumper shunt on J2 restores normal operation without re-soldering.
@@ -113,6 +113,17 @@ host program in the same change as MOT-09.
    calibration survives). Flash the hub only if step 1 changed it.
 3. Run the checks below. Save every capture (`.sal`) and CSV under
    `GeneratedFiles/saleae/` and commit them with the code.
+
+Step 1 build results (NCS v3.4.0, slot 196,272 B, `CONFIG_TWR_MOTION` default on for tag and hub):
+
+| Build | Command (extra CMake args) | Flash | Before |
+| --- | --- | --- | --- |
+| tag (low power + motion) | `-DCONFIG_TWR_ROLE_TAG=y` → `dwm1001_twr\b_tag` | 176,928 B | 167,536 B |
+| hub | `-DCONFIG_TWR_ROLE_HUB=y` → `dwm1001_twr\b_hub` | 175,668 B | 174,116 B |
+| anchor (no motion) | `-DCONFIG_TWR_ROLE_ANCHOR=y` → `dwm1001_twr\b_anchor` | 166,528 B | |
+
+Step 2 therefore flashes `dwm1001_twr\b_tag`. The hub changed too (the `motion` command),
+so check E needs the hub reflashed; ask first, it is the calibrated hub.
 
 ### Saleae checks
 
@@ -176,8 +187,8 @@ New tag shell commands, all printing machine-readable `@L` lines:
   every wake-up: `@L done <cycles> <bad> <resets> <wake_us_last> <wake_us_max>`.
   `bad` and `resets` must be 0.
 
-The DW1000-awake marker on P0.13 (J7 pin 8, PPK2 D0) is not in this commit. It comes
-with Part 1's marker GPIOs, after which the PPK2 CSV shows each wake-up directly.
+The DW1000-awake marker on P0.13 (J7 pin 8, PPK2 D0) was not in this commit; it came
+with Part 1's marker GPIOs, so the PPK2 CSV now shows each wake-up directly.
 
 Build results (NCS v3.4.0, tag role, slot 196,272 B):
 

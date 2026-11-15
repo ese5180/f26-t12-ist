@@ -15,6 +15,7 @@
 #include "deca_device_api.h"
 #include "deca_regs.h"
 #include "dw_port.h"
+#include "motion.h"
 #include "uwb_radio.h"
 
 /* OTP word with the factory antenna delays (both 16-bit halves). */
@@ -142,6 +143,7 @@ void uwb_sleep(void)
 	 */
 	dwt_configuresleep(DWT_PRESRV_SLEEP | DWT_CONFIG, DWT_WAKE_CS | DWT_SLP_EN);
 	dwt_entersleep();
+	motion_mark_dw(false);
 	dw_port_slow();
 	slept_at_ms = k_uptime_get();
 	uwb_lp.sleeps++;
@@ -153,6 +155,7 @@ int uwb_wake(void)
 	int rc = 0;
 
 	uwb_lp.asleep_ms += (uint64_t)(k_uptime_get() - slept_at_ms);
+	motion_mark_dw(true);
 	dw_port_slow();
 	if (dwt_spicswakeup(wake_buf, sizeof(wake_buf)) != DWT_SUCCESS) {
 		/* Chip did not come back: reset it and start over. */

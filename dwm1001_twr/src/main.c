@@ -20,6 +20,7 @@
 #include <zephyr/shell/shell.h>
 #endif
 #include "fleet_management.h"
+#include "motion.h"
 #include "uwb_node.h"
 #include "uwb_radio.h"
 #if defined(CONFIG_TWR_ROLE_HUB)
@@ -45,6 +46,10 @@ int main(void)
 	fleet_set_power_source(ROLE == UWB_ROLE_TAG ? FLEET_POWER_BATTERY : FLEET_POWER_EXTERNAL);
 	fleet_set_tracking_active(false);
 	fleet_bt_start();
+	/* Tags: LIS2DH12 motion detection (@X ok / @X missing). A missing
+	 * sensor does not stop ranging.
+	 */
+	motion_init();
 
 	int rc = uwb_radio_init(ROLE);
 

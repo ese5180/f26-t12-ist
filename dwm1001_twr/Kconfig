@@ -97,6 +97,82 @@ config FLEET_BT_SLOW_ADV
 
 endif
 
+menuconfig TWR_MOTION
+	bool "Motion detection (tag) and hub-commanded motion gating"
+	default y if TWR_ROLE_TAG || TWR_ROLE_HUB
+	depends on !TWR_ROLE_ANCHOR
+	select SENSOR if TWR_ROLE_TAG
+	imply LIS2DH_ACCEL_HP_FILTERS if TWR_ROLE_TAG
+	help
+	  Tag: the on-module LIS2DH12 (devicetree alias accel0) interrupts
+	  on motion; the tag reports `moving` to the hub and in the Memfault
+	  heartbeat. Motion gating (a still tag polls only once per
+	  TWR_MOTION_STILL_PERIOD_MS) is off at every boot and is turned on
+	  and off only by the hub's `motion` command.
+	  Hub: the `motion <addr|all> on|off` command, @X lines, and
+	  `motion all off` whenever scan, bench, field or idle starts.
+
+if TWR_MOTION
+
+config TWR_MOTION_THS_MG
+	int "Motion threshold (mg, high-pass filtered)"
+	default 250
+	range 16 2000
+	depends on TWR_ROLE_TAG
+	help
+	  INT1 asserts when any axis, gravity removed by the high-pass
+	  filter, exceeds this. 16 mg steps at +/-2 g.
+
+config TWR_MOTION_HOLD_MS
+	int "Time without motion before the tag counts as still (ms)"
+	default 2000
+	range 100 60000
+	depends on TWR_ROLE_TAG
+
+config TWR_MOTION_STILL_PERIOD_MS
+	int "Polling period of a still tag while gating is on (ms)"
+	default 1000
+	range 100 10000
+	help
+	  Read by the hub, which tells each tag how many of its slots it may
+	  skip while still (and expects no POLL in them), so set it in the
+	  hub build.
+
+config TWR_MOTION_SELFTEST
+	bool "Shell: motion selftest [ms] (LIS2DH12 self-test)"
+	default y
+	depends on TWR_ROLE_TAG
+	imply LIS2DH_SELF_TEST
+
+config TWR_MOTION_MARKERS
+	bool "Saleae marker GPIOs (accelerometer interrupt, moving, DW1000 awake)"
+	default y
+	depends on TWR_ROLE_TAG
+	help
+	  Drives the three pins of the twr-mark-gpios property in the
+	  zephyr,user devicetree node (on the DWM1001-DEV: P0.27, P0.23,
+	  P0.13 on J7 pins 4, 7, 8).
+
+endif
+
+# LIS2DH12 set-up for MOT-02: interrupt handled on the system work queue,
+# +/-2 g, low-power mode, 10 Hz.
+choice LIS2DH_TRIGGER_MODE
+	default LIS2DH_TRIGGER_GLOBAL_THREAD if TWR_MOTION
+endchoice
+
+choice LIS2DH_ACCEL_RANGE
+	default LIS2DH_ACCEL_RANGE_2G if TWR_MOTION
+endchoice
+
+choice LIS2DH_OPER_MODE
+	default LIS2DH_OPER_MODE_LOW_POWER if TWR_MOTION
+endchoice
+
+choice LIS2DH_ODR
+	default LIS2DH_ODR_2 if TWR_MOTION
+endchoice
+
 # Distinct advertised names so Device Manager can tell the boards apart.
 if BT
 config BT_DEVICE_NAME

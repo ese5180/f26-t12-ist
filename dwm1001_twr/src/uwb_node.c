@@ -17,6 +17,7 @@
 #include "deca_device_api.h"
 #include "deca_regs.h"
 #include "fleet_management.h"
+#include "motion.h"
 #include "uwb_node.h"
 
 #define ANT_DELAY_NOMINAL 16436
@@ -85,29 +86,57 @@ static uint32_t final_offset(const struct uwb_exch *x)
 	return resp_window(x) + x->tm.final_uus;
 }
 
-/* Optional fields the hub puts in its RESP to a tracking tag. */
-static void parse_resp_extra(struct uwb_exch *x, const struct uwb_rx *rx)
+/* Optional RESP fields: the responder's motion flags, and from R0 (the hub,
+ * answering a tracking tag) the schedule, a position and the gating state.
+ */
+static void parse_resp_extra(struct uwb_exch *x, int k, const struct uwb_rx *rx)
 {
 	const uint8_t *p = rx->pl;
 	uint16_t left = rx->pl_len;
 
+	x->resp_mf[k] = 0;
 	if (left < 1) {
 		return;
 	}
 	uint8_t flags = *p++;
 
 	left--;
-	if ((flags & UWB_RESP_NEXT) && left >= 4) {
-		x->next_uus = get32(p);
-		x->have_next = true;
+	if (flags & UWB_RESP_NEXT) {
+		if (left < 4) {
+			return;
+		}
+		if (k == 0) {
+			x->next_uus = get32(p);
+			x->have_next = true;
+		}
 		p += 4;
 		left -= 4;
 	}
-	if ((flags & UWB_RESP_POS) && left >= 12) {
-		for (int i = 0; i < 3; i++) {
-			x->pos[i] = (int32_t)get32(p + 4 * i);
+	if (flags & UWB_RESP_POS) {
+		if (left < 12) {
+			return;
 		}
-		x->have_pos = true;
+		if (k == 0) {
+			for (int i = 0; i < 3; i++) {
+				x->pos[i] = (int32_t)get32(p + 4 * i);
+			}
+			x->have_pos = true;
+		}
+		p += 12;
+		left -= 12;
+	}
+	if (flags & UWB_RESP_MOTION) {
+		if (left < 1) {
+			return;
+		}
+		x->resp_mf[k] = *p++;
+		left--;
+	}
+	if ((flags & UWB_RESP_GATE) && left >= 6 && k == 0) {
+		x->gate = p[0] != 0;
+		x->gate_skip = p[1];
+		x->gate_period = get32(p + 2);
+		x->have_gate = true;
 	}
 }
 
@@ -137,13 +166,14 @@ int exch_initiate(struct uwb_exch *x, uint64_t poll_at)
 	uint32_t wait_us = 2000;
 	int rc = -ETIME;
 
-	*p++ = 0; /* flags */
+	*p++ = x->poll_flags;
 	p = exch_put_plan(p, x);
 	len = (uint16_t)(p - f);
 	x->have_poll = false;
 	x->have_final = false;
 	x->have_next = false;
 	x->have_pos = false;
+	x->have_gate = false;
 	x->rxmask = 0;
 
 	if (poll_at != 0) {
@@ -188,9 +218,7 @@ int exch_initiate(struct uwb_exch *x, uint64_t poll_at)
 		}
 		x->resp_rx[k] = (uint32_t)rx.ts;
 		x->rxmask |= BIT(k);
-		if (k == 0) {
-			parse_resp_extra(x, &rx);
-		}
+		parse_resp_extra(x, k, &rx);
 	}
 	uwb_idle();
 
@@ -224,6 +252,7 @@ int exch_from_poll(struct uwb_exch *x, const struct uwb_rx *poll)
 	}
 	x->seq = poll->seq;
 	x->init = poll->src;
+	x->poll_flags = poll->pl[0];
 	return exch_slot(x, uwb_self.addr);
 }
 
@@ -424,6 +453,7 @@ uint16_t node_hello_payload(uint8_t *p)
 	*p++ = APP_VERSION_MAJOR;
 	*p++ = APP_VERSION_MINOR;
 	*p++ = APP_PATCHLEVEL;
+	*p++ = motion_flags();
 	return (uint16_t)(p - s);
 }
 
@@ -570,30 +600,6 @@ static void handle_setpos(const struct uwb_rx *rx)
 #define LP_MIN_SLEEP_US (UWB_WAKE_US + 5000)
 #define LP_TX_LEAD_US 800
 
-/* Sleep the DW1000 for most of the us microseconds until the next POLL and
- * return that POLL's time in the DW1000's new timebase (its clock restarts
- * from zero at wake-up), or 0 for "send at once" if the wake-up ran late.
- * The CPU's 32 kHz clock carries the schedule across the sleep; over one
- * 100 ms period the two crystals drift apart by a few microseconds at most.
- * UINT64_MAX: the DW1000 did not come back.
- */
-static uint64_t lp_sleep_until(uint32_t us)
-{
-	int64_t target = k_ticks_to_us_floor64((uint64_t)k_uptime_ticks()) + us;
-
-	uwb_sleep();
-	k_usleep((int32_t)(us - UWB_WAKE_US));
-	if (uwb_wake() != 0) {
-		return UINT64_MAX;
-	}
-	int64_t left = target - (int64_t)k_ticks_to_us_floor64((uint64_t)k_uptime_ticks());
-
-	if (left < LP_TX_LEAD_US) {
-		return 0;
-	}
-	return uwb_add_us(uwb_now(), (uint32_t)left);
-}
-
 /* `uwb sleeptest`: run by the radio thread, requested from the shell. */
 static atomic_t sleeptest_req;
 static atomic_t sleeptest_ms;
@@ -637,10 +643,94 @@ static void run_sleeptest(void)
 }
 #endif
 
+static inline int64_t cpu_us(void)
+{
+	return (int64_t)k_ticks_to_us_floor64((uint64_t)k_uptime_ticks());
+}
+
+/* Tag, gating on and still: wait for motion until the last allowed slot.
+ * Slot j starts at t0 + us + j * slot_us; lead is how long before a slot the
+ * tag must decide (the DW1000 wake-up). Returns the slot to poll in: skip,
+ * or the first one still reachable after an accelerometer interrupt.
+ */
+static uint32_t still_wait(int64_t t0, uint32_t us, uint32_t slot_us, uint32_t skip,
+			   uint32_t lead)
+{
+	int64_t last = t0 + us + (int64_t)skip * slot_us - lead;
+	int64_t now = cpu_us();
+
+	if (now >= last || !motion_wait(K_USEC(last - now))) {
+		return skip;
+	}
+	now = cpu_us();
+	for (uint32_t j = 0; j < skip; j++) {
+		if (t0 + us + (int64_t)j * slot_us - lead > now) {
+			return j;
+		}
+	}
+	return skip;
+}
+
+/* Tag: wait for the POLL slot at DW1000 time `at`, or, with skip > 0, for
+ * the slot skip periods later unless motion comes first. With low power the
+ * DW1000 sleeps through the wait; its clock restarts from zero at wake-up,
+ * so the CPU's 32 kHz clock carries the schedule (over one second the two
+ * crystals drift apart by a few tens of microseconds at most). Returns the
+ * POLL time, 0 for "send at once" if the wake-up ran late, or UINT64_MAX if
+ * the DW1000 did not come back.
+ */
+static uint64_t tag_wait(uint64_t at, uint32_t skip, uint32_t period_uus)
+{
+	uint32_t us = uwb_us_until(at);
+	uint32_t slot_us = uwb_uus_to_us(period_uus);
+	int64_t t0 = cpu_us();
+	uint32_t j = 0;
+
+#if defined(CONFIG_TWR_LP_DW_SLEEP)
+	if ((uint64_t)us + (uint64_t)skip * slot_us > LP_MIN_SLEEP_US) {
+		uwb_sleep();
+		if (skip) {
+			j = still_wait(t0, us, slot_us, skip, LP_MIN_SLEEP_US);
+		}
+		int64_t target = t0 + us + (int64_t)j * slot_us;
+		int64_t w = target - UWB_WAKE_US - cpu_us();
+
+		if (w > 0) {
+			k_usleep((int32_t)w);
+		}
+		if (uwb_wake() != 0) {
+			return UINT64_MAX;
+		}
+		int64_t left = target - cpu_us();
+
+		if (left < LP_TX_LEAD_US) {
+			return 0;
+		}
+		return uwb_add_us(uwb_now(), (uint32_t)left);
+	}
+#endif
+	if (skip) {
+		j = still_wait(t0, us, slot_us, skip, 3000);
+		at = uwb_add_uus(at, j * period_uus);
+		us = uwb_us_until(at);
+	}
+	if (us > 1500) {
+		k_usleep((int32_t)(us - 1500));
+	}
+	return at;
+}
+
 /* Tag: tracking scheduled by the hub. Each of the hub's responses says when
  * to poll next; between polls the DW1000 is idle (about 13 mA instead of
- * 134 mA receiving) and the CPU sleeps. Two polls in a row without the hub's
- * answer, or a "next = 0", end tracking and the tag listens again.
+ * 134 mA receiving) or asleep, and the CPU sleeps. Two polls in a row
+ * without the hub's answer, or a "next = 0", end tracking and the tag
+ * listens again.
+ *
+ * Motion gating (MOT-09): with the hub's gating on and the tag still, the
+ * POLL says "still" and the tag leaves out the next `skip` slots the hub
+ * allowed (about CONFIG_TWR_MOTION_STILL_PERIOD_MS between polls), coming
+ * back in the first reachable slot after an accelerometer interrupt. The
+ * end of the session turns gating off (MOT-08).
  */
 static void tag_track(const struct uwb_exch *plan)
 {
@@ -649,10 +739,17 @@ static void tag_track(const struct uwb_exch *plan)
 	uint8_t miss = 0;
 	uint8_t seq = plan->seq;
 	uint64_t at = 0;
+	uint8_t skip = 0;
+	uint32_t grid = 0;
 
 	for (;;) {
 		x = *plan;
 		x.seq = seq++;
+		/* Decide at POLL time; an interrupt from here on ends the wait. */
+		motion_wait_reset();
+		bool still = skip != 0 && miss == 0 && motion_gated() && !motion_moving();
+
+		x.poll_flags = motion_flags() | (still ? UWB_MF_STILL : 0);
 		int rc = exch_initiate(&x, at);
 		bool ok = rc == 0 && x.rxmask != 0;
 
@@ -669,6 +766,11 @@ static void tag_track(const struct uwb_exch *plan)
 		} else if (++miss >= 2 || period == 0) {
 			break;
 		}
+		if (x.have_gate) {
+			motion_set_gating(x.gate, false);
+			skip = x.gate ? x.gate_skip : 0;
+			grid = x.gate_period;
+		}
 		if (x.have_pos) {
 			tag_set_position(x.pos, false);
 		}
@@ -677,23 +779,16 @@ static void tag_track(const struct uwb_exch *plan)
 		if (!x.have_poll) {
 			break;
 		}
-		at = uwb_add_uus(x.poll_tx40, period);
-		uint32_t us = uwb_us_until(at);
+		/* Without the hub's answer it may not have seen "still": no skip. */
+		bool skipping = still && x.have_next && grid != 0;
 
-#if defined(CONFIG_TWR_LP_DW_SLEEP)
-		if (us > LP_MIN_SLEEP_US) {
-			at = lp_sleep_until(us);
-			if (at == UINT64_MAX) {
-				break; /* DW1000 lost */
-			}
-			continue;
-		}
-#endif
-		if (us > 1500) {
-			k_usleep((int32_t)(us - 1500));
+		at = tag_wait(uwb_add_uus(x.poll_tx40, period), skipping ? skip : 0, grid);
+		if (at == UINT64_MAX) {
+			break; /* DW1000 lost */
 		}
 	}
 	uwb_idle();
+	motion_set_gating(false, false);
 }
 
 static void handle_cmd(const struct uwb_rx *rx)
@@ -706,6 +801,7 @@ static void handle_cmd(const struct uwb_rx *rx)
 	}
 	x.seq = rx->seq;
 	x.init = uwb_self.addr;
+	x.poll_flags = motion_flags();
 	if (rx->pl[0] == UWB_CMD_TRACK && uwb_self.role == UWB_ROLE_TAG) {
 		tag_track(&x);
 		return;
@@ -727,7 +823,9 @@ static void handle_poll(const struct uwb_rx *rx)
 	}
 	uint32_t iv[4];
 	int32_t mm;
-	bool ok = exch_respond(&x, rx, slot, NULL, 0, true) == 0 && exch_range(&x, slot, iv, &mm);
+	uint8_t pl[2] = { UWB_RESP_MOTION, motion_flags() };
+	bool ok = exch_respond(&x, rx, slot, pl, pl[1] ? 2 : 0, true) == 0 &&
+		  exch_range(&x, slot, iv, &mm);
 
 	if (ok) {
 		fleet_record_uwb_range_mm(mm);
@@ -736,6 +834,26 @@ static void handle_poll(const struct uwb_rx *rx)
 	}
 	node_note_result(ok);
 }
+
+#if defined(CONFIG_TWR_MOTION)
+/* MOTION from the hub: gating on or off (MOT-07); acknowledged if unicast,
+ * with -ENODEV if there is no sensor (gating then stays off).
+ */
+static void handle_motion(const struct uwb_rx *rx)
+{
+	if (rx->pl_len < 1) {
+		return;
+	}
+	bool unicast = rx->dst == uwb_self.addr;
+
+	motion_set_gating(rx->pl[0] != 0, unicast);
+	if (unicast) {
+		uint8_t mf = motion_flags();
+
+		send_ack(rx, UWB_MOTION, mf ? 0 : -ENODEV, mf);
+	}
+}
+#endif
 
 void node_run(void)
 {
@@ -776,6 +894,11 @@ void node_run(void)
 				handle_setpos(&rx);
 			}
 			break;
+#if defined(CONFIG_TWR_MOTION)
+		case UWB_MOTION:
+			handle_motion(&rx); /* to this board or broadcast */
+			break;
+#endif
 		default:
 			break;
 		}

@@ -36,6 +36,7 @@ static volatile int32_t last_range_mm;
 static volatile bool last_range_valid;
 static volatile int32_t pos_mm[3];
 static volatile bool pos_valid;
+static volatile bool moving;
 
 static char device_serial[(DEVICE_ID_MAX_BYTES * 2) + 1];
 
@@ -110,6 +111,18 @@ void fleet_record_uwb_failure(void)
 	(void)MEMFAULT_METRIC_ADD(uwb_range_failures, 1);
 }
 
+/* Motion state of a tag (dwm1001_twr motion.c). */
+void fleet_set_moving(bool now_moving)
+{
+	moving = now_moving;
+}
+
+/* Count one accelerometer interrupt. */
+void fleet_record_motion_event(void)
+{
+	(void)MEMFAULT_METRIC_ADD(motion_events, 1);
+}
+
 /* Remember the board position (hub frame, millimetres) and mark it valid. */
 void fleet_set_position_mm(int32_t x_mm, int32_t y_mm, int32_t z_mm)
 {
@@ -153,6 +166,11 @@ void memfault_metrics_heartbeat_collect_data(void)
 		    MEMFAULT_METRICS_KEY(uwb_range_failures), &count) != 0) {
 		(void)MEMFAULT_METRIC_SET_UNSIGNED(uwb_range_failures, 0);
 	}
+	if (memfault_metrics_heartbeat_read_unsigned(
+		    MEMFAULT_METRICS_KEY(motion_events), &count) != 0) {
+		(void)MEMFAULT_METRIC_SET_UNSIGNED(motion_events, 0);
+	}
+	(void)MEMFAULT_METRIC_SET_UNSIGNED(uwb_moving, moving);
 
 	if (last_range_valid) {
 		(void)MEMFAULT_METRIC_SET_SIGNED(last_uwb_range_mm, last_range_mm);

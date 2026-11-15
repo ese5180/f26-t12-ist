@@ -24,6 +24,9 @@
  *   setpos <addr> <x> <y> <z> [flags]    @P <addr> <result> when stored or cleared
  *   timing [resp slot final [period_ms]] @G <resp> <slot> <final> <period_ms> <raw>
  *   raw <0|1>                            add the four DS-TWR intervals to @R lines
+ *   motion <addr|all> <on|off>           motion gating of a tag (or every identified tag), also
+ *                                        while tracking: @X <addr> gating <0|1> once the tag
+ *                                        confirms, @X <addr> missing (no accelerometer)
  *   heartbeat                            capture a Memfault heartbeat now (also while a
  *                                        mode runs): @H <1|0> (0: a build without the
  *                                        fleet layer). MDS sends it to the Bluetooth
@@ -43,6 +46,17 @@
  *   @R <seq> <init> <resp> <mm> <fp1> <fp2> <fp3> <cir> <pacc> [<Ra> <Rb> <Da> <Db>]
  *   @F <seq> <init> <resp> <reason>   1 no poll, 2 no response, 3 no final,
  *                                     4 no report, 5 inconsistent timestamps
+ *
+ *   @X <addr> moving <0|1>            a tag's motion state changed (from its POLL, RESP or
+ *                                     HELLO), so the PC can reject samples taken while it moved
+ *   @X <addr> gating <0|1>            a tag's motion gating changed or was acknowledged
+ *
+ * Motion gating (CONFIG_TWR_MOTION) is off on every tag at boot and is only
+ * turned on by `motion`. scan, `mode bench`, `mode field` and `mode idle`
+ * first broadcast "gating off" (MOT-08); a tag also turns it off itself when
+ * its tracking session ends. While gating is on and a tag is still, the
+ * tag polls only about every CONFIG_TWR_MOTION_STILL_PERIOD_MS and the
+ * hub leaves out the slots in between (no @F/@K for them).
  *
  * mm is the integer DS-TWR range; fp1..pacc are the responder's diagnostics
  * of the FINAL frame (the PC turns them into first-path and receive power).
@@ -162,6 +176,7 @@ static volatile bool stop_req;
  */
 static struct hub_cmd pending;
 static bool have_pending;
+static bool idle_off_req; /* `mode idle` stopped a command: gating off after it */
 
 void hub_submit(uint8_t link, const char *line, size_t len)
 {
@@ -288,6 +303,8 @@ static int parse_list(char *s, uint16_t *list, int max)
 struct node {
 	uint16_t addr;
 	uint8_t role;
+	uint8_t mf; /* last UWB_MF_* seen from it, 0 = unknown */
+	bool gate;  /* motion gating as last set by the hub */
 };
 
 static struct node roster[MAX_BOARDS];
@@ -316,6 +333,39 @@ static bool identified(const uint16_t *list, int n)
 	}
 	return true;
 }
+
+/* ---- Motion state of the tags ---- */
+
+#if defined(CONFIG_TWR_MOTION)
+/* Motion flags from a board's POLL, RESP, HELLO or ACK: @X lines on change
+ * (say_gate: always the gating line, as an acknowledgement).
+ */
+static void note_motion(uint16_t addr, uint8_t mf, bool say_gate)
+{
+	struct node *r = roster_find(addr);
+
+	if (r == NULL || !(mf & UWB_MF_SENSOR)) {
+		return;
+	}
+	uint8_t was = r->mf;
+	bool first = !(was & UWB_MF_SENSOR);
+
+	r->mf = mf;
+	if (first || ((was ^ mf) & UWB_MF_MOVING)) {
+		out("@X %04x moving %d", addr, (mf & UWB_MF_MOVING) ? 1 : 0);
+	}
+	if (say_gate || first || ((was ^ mf) & UWB_MF_GATED)) {
+		out("@X %04x gating %d", addr, (mf & UWB_MF_GATED) ? 1 : 0);
+	}
+}
+#else
+static inline void note_motion(uint16_t addr, uint8_t mf, bool say_gate)
+{
+	ARG_UNUSED(addr);
+	ARG_UNUSED(mf);
+	ARG_UNUSED(say_gate);
+}
+#endif
 
 /* ---- Exchanges ---- */
 
@@ -459,12 +509,18 @@ static int exchange(uint16_t init, const uint16_t *list, uint8_t n)
 		struct uwb_rx poll;
 
 		if (send_cmd(&x, UWB_CMD_EXCH) && wait_poll(&x, &poll, POLL_TIMEOUT_US)) {
+			if (poll.pl_len >= 1) {
+				note_motion(init, poll.pl[0], false);
+			}
 			take_part(&x, &poll, NULL, 0);
 		} else {
 			no_poll = true;
 		}
 	}
 	uwb_idle();
+	for (int k = 0; k < n; k++) {
+		note_motion(x.resp[k], x.resp_mf[k], false);
+	}
 	return emit(&x, no_poll);
 }
 
@@ -497,6 +553,58 @@ static bool send_and_ack(const uint8_t *f, uint16_t len, uint16_t addr, uint8_t 
 		}
 	}
 }
+
+/* ---- Motion gating commands (MOT-07, MOT-08) ---- */
+
+#if defined(CONFIG_TWR_MOTION)
+/* Gating off on every tag in range, identified or not; no ACKs. Tags that
+ * are tracking do not listen, but their session ends with the command that
+ * stopped it, and that turns their gating off.
+ */
+static void motion_all_off(void)
+{
+	uint8_t f[UWB_HDR_LEN + 1];
+	uint16_t len = uwb_frame_header(f, UWB_MOTION, ++seq, UWB_BCAST);
+
+	f[len++] = 0;
+	for (int i = 0; i < 2; i++) {
+		if (uwb_tx(f, len, 0, false) == 0) {
+			(void)uwb_tx_done(NULL, 2000);
+		}
+		k_busy_wait(500);
+	}
+	uwb_idle();
+	for (int i = 0; i < roster_n; i++) {
+		roster[i].gate = false;
+	}
+}
+
+/* Gating of one listening tag, acknowledged. */
+static void motion_send(struct node *r, bool on)
+{
+	uint8_t f[UWB_HDR_LEN + 1];
+	uint16_t len = uwb_frame_header(f, UWB_MOTION, ++seq, r->addr);
+	int rc = -ETIMEDOUT;
+	uint16_t value = 0;
+	bool acked = false;
+
+	f[len++] = on ? 1 : 0;
+	for (int i = 0; i < 3 && !acked; i++) {
+		acked = send_and_ack(f, len, r->addr, UWB_MOTION, &rc, &value);
+	}
+	if (!acked) {
+		out("@E motion %04x: no answer", r->addr);
+	} else if (rc != 0 || !(value & UWB_MF_SENSOR)) {
+		r->gate = false;
+		out("@X %04x missing", r->addr);
+	} else {
+		r->gate = (value & UWB_MF_GATED) != 0;
+		note_motion(r->addr, (uint8_t)value, true);
+	}
+}
+#else
+static inline void motion_all_off(void) {}
+#endif
 
 /* ---- Commands ---- */
 
@@ -533,6 +641,7 @@ static void cmd_scan(uint32_t rounds)
 	const uint8_t nslots = 16;
 	const uint16_t slot_uus = 1000;
 
+	motion_all_off();
 	roster_n = 0;
 	(void)node_hello_payload(f);
 	emit_hello(uwb_self.addr, f);
@@ -560,14 +669,17 @@ static void cmd_scan(uint32_t rounds)
 				break;
 			}
 			arm = true;
-			if (rx.type != UWB_HELLO || rx.seq != seq || rx.pl_len < UWB_HELLO_LEN) {
+			if (rx.type != UWB_HELLO || rx.seq != seq || rx.pl_len < UWB_HELLO_MIN) {
 				continue;
 			}
 			count++;
 			if (roster_find(rx.src) == NULL && roster_n < MAX_BOARDS) {
-				roster[roster_n].addr = rx.src;
-				roster[roster_n++].role = rx.pl[0];
+				roster[roster_n] = (struct node){ .addr = rx.src, .role = rx.pl[0] };
+				roster_n++;
 				emit_hello(rx.src, rx.pl);
+				if (rx.pl_len > UWB_HELLO_MIN) {
+					note_motion(rx.src, rx.pl[UWB_HELLO_MIN], false);
+				}
 			}
 		}
 		uwb_idle();
@@ -687,6 +799,9 @@ struct trk {
 	bool done;
 	bool pos_pending;
 	int32_t pos[3];
+	bool was_active; /* has polled in this session */
+	bool gate;       /* motion gating sent in every RESP */
+	uint8_t skip_left; /* still tag: slots it leaves out before polling again */
 };
 
 static struct trk trk[TRK_MAX];
@@ -696,6 +811,7 @@ static uint8_t trk_nl;
 static uint32_t trk_period; /* UUS */
 static uint32_t trk_rounds;
 static bool trk_stopping;
+static uint8_t trk_skip; /* slots a still, gated tag may leave out */
 
 static struct trk *trk_find(uint16_t addr)
 {
@@ -723,13 +839,15 @@ static void trk_end_cycle(struct trk *t, int ok)
 static void trk_poll(struct trk *t, const struct uwb_rx *poll)
 {
 	struct uwb_exch x;
-	uint8_t pl[1 + 4 + 12];
+	uint8_t pl[1 + 4 + 12 + 6];
 	uint8_t *p = pl;
 
 	memset(&x, 0, sizeof(x));
 	if (exch_from_poll(&x, poll) < -1) {
 		return;
 	}
+	t->was_active = true;
+	note_motion(t->addr, x.poll_flags, false);
 	t->due = uwb_add_uus(t->due, trk_period);
 	bool last = trk_stopping || (trk_rounds != 0 && t->cycle + 1 >= trk_rounds);
 	uint32_t next = 0;
@@ -739,7 +857,8 @@ static void trk_poll(struct trk *t, const struct uwb_rx *poll)
 
 		next = (uint32_t)CLAMP(d, (int64_t)trk_period / 2, (int64_t)trk_period * 2);
 	}
-	*p++ = UWB_RESP_NEXT | (t->pos_pending ? UWB_RESP_POS : 0);
+	*p++ = UWB_RESP_NEXT | (t->pos_pending ? UWB_RESP_POS : 0) |
+	       (IS_ENABLED(CONFIG_TWR_MOTION) ? UWB_RESP_GATE : 0);
 	p = put32(p, next);
 	if (t->pos_pending) {
 		for (int i = 0; i < 3; i++) {
@@ -747,6 +866,15 @@ static void trk_poll(struct trk *t, const struct uwb_rx *poll)
 		}
 		t->pos_pending = false;
 	}
+#if defined(CONFIG_TWR_MOTION)
+	/* The gating state goes out in every RESP, so the tag follows the hub
+	 * even if one is lost. A "still" POLL leaves out the next trk_skip slots.
+	 */
+	*p++ = t->gate ? 1 : 0;
+	*p++ = trk_skip;
+	p = put32(p, trk_period);
+	t->skip_left = (t->gate && (x.poll_flags & UWB_MF_STILL)) ? trk_skip : 0;
+#endif
 	take_part(&x, poll, pl, (uint8_t)(p - pl));
 	uwb_idle();
 	t->miss = 0;
@@ -756,6 +884,12 @@ static void trk_poll(struct trk *t, const struct uwb_rx *poll)
 
 static void trk_miss(struct trk *t)
 {
+	if (t->skip_left != 0) {
+		/* A still tag leaving out this slot, as agreed: not a miss. */
+		t->skip_left--;
+		t->due = uwb_add_uus(t->due, trk_period);
+		return;
+	}
 	for (int k = 0; k < trk_nl; k++) {
 		out("@F 0 %04x %04x 1", t->addr, trk_list[k]);
 	}
@@ -772,6 +906,15 @@ static void trk_kick(struct trk *t)
 	struct uwb_exch x;
 	struct uwb_rx poll;
 
+	if (t->was_active) {
+		/* The tag's session ended, and with it its gating. */
+		struct node *r = roster_find(t->addr);
+
+		t->gate = false;
+		if (r != NULL) {
+			r->gate = false;
+		}
+	}
 	memset(&x, 0, sizeof(x));
 	x.seq = ++seq;
 	x.init = t->addr;
@@ -824,9 +967,20 @@ static void cmd_track(uint32_t rounds, const uint16_t *tags, int nt, const uint1
 	uint32_t phase = trk_period / (uint32_t)nt;
 	uint64_t base = uwb_add_uus(uwb_now(), 5000);
 
+#if defined(CONFIG_TWR_MOTION)
+	uint32_t still = (uint32_t)CONFIG_TWR_MOTION_STILL_PERIOD_MS * UUS_PER_MS;
+
+	trk_skip = (uint8_t)MIN(255U, MAX(1U, still / trk_period) - 1U);
+#else
+	trk_skip = 0;
+#endif
 	trk_n = (uint8_t)nt;
 	for (int i = 0; i < nt; i++) {
-		trk[i] = (struct trk){ .addr = tags[i], .due = uwb_add_uus(base, (uint32_t)i * phase) };
+		struct node *r = roster_find(tags[i]);
+
+		trk[i] = (struct trk){ .addr = tags[i],
+				       .due = uwb_add_uus(base, (uint32_t)i * phase),
+				       .gate = r != NULL && r->gate };
 	}
 	trk_rounds = rounds;
 	trk_stopping = false;
@@ -878,7 +1032,12 @@ static void cmd_track(uint32_t rounds, const uint16_t *tags, int nt, const uint1
 	uint32_t cycles = 0;
 
 	for (int i = 0; i < trk_n; i++) {
+		struct node *r = roster_find(trk[i].addr);
+
 		cycles = MAX(cycles, trk[i].cycle);
+		if (r != NULL) {
+			r->gate = false; /* session over: the tag turned gating off */
+		}
 	}
 	out("@T %u", cycles);
 }
@@ -957,6 +1116,63 @@ static void cmd_setpos(char **t, int n)
 	}
 	out("@P %04x %d", addr, rc);
 }
+
+#if defined(CONFIG_TWR_MOTION)
+/* motion <addr|all> <on|off>. While tracking, the setting goes out in the
+ * hub's next RESP to the tag and is confirmed by its next POLL (@X gating
+ * on change). Otherwise each tag gets a MOTION frame and acknowledges it.
+ */
+static void cmd_motion(char **t, int n)
+{
+	uint16_t addr = 0;
+	bool all = n == 3 && strcmp(t[1], "all") == 0;
+
+	if (n != 3 || (!all && !parse_addr(t[1], &addr)) ||
+	    (strcmp(t[2], "on") != 0 && strcmp(t[2], "off") != 0)) {
+		usage(t[0]);
+		return;
+	}
+	bool on = strcmp(t[2], "on") == 0;
+
+	if (!all) {
+		struct node *r = roster_find(addr);
+
+		if (r == NULL || r->role != UWB_ROLE_TAG) {
+			out("@E %04x is not an identified tag (scan)", addr);
+			return;
+		}
+	}
+	if (tracking) {
+		bool found = false;
+
+		for (int i = 0; i < trk_n; i++) {
+			struct node *r = roster_find(trk[i].addr);
+
+			if (r == NULL || (!all && trk[i].addr != addr)) {
+				continue;
+			}
+			found = true;
+			trk[i].gate = on;
+			r->gate = on;
+			if ((r->mf & UWB_MF_SENSOR) && ((r->mf & UWB_MF_GATED) != 0) == on) {
+				out("@X %04x gating %d", r->addr, on ? 1 : 0); /* already so */
+			}
+		}
+		if (!found && !all) {
+			out("@E busy"); /* not in this tracking session */
+		}
+		return;
+	}
+	if (all && !on) {
+		motion_all_off(); /* also reaches tags the scan missed */
+	}
+	for (int i = 0; i < roster_n && !stop_req; i++) {
+		if (roster[i].role == UWB_ROLE_TAG && (all || roster[i].addr == addr)) {
+			motion_send(&roster[i], on);
+		}
+	}
+}
+#endif
 
 /* ---- System modes ---- */
 
@@ -1037,6 +1253,9 @@ static void cmd_mode(char **t, int n)
 	    (m == MODE_BENCH && nf + nt < 2)) {
 		out("@E mode %s: too few identified boards (scan)", t[1]);
 		return;
+	}
+	if (m != MODE_TRACK) {
+		motion_all_off(); /* MOT-08: calibration and idle run ungated */
 	}
 	mode = (uint8_t)m;
 	emit_mode();
@@ -1156,6 +1375,10 @@ static void exec(char *line)
 		cmd_timing(t, 1);
 	} else if (strcmp(t[0], "heartbeat") == 0) {
 		cmd_heartbeat();
+#if defined(CONFIG_TWR_MOTION)
+	} else if (strcmp(t[0], "motion") == 0) {
+		cmd_motion(t, n);
+#endif
 	} else if (strcmp(t[0], "stop") == 0) {
 		/* Nothing running. */
 	} else {
@@ -1193,6 +1416,8 @@ static bool cmd_side(void)
 				if (strcmp(t[1], mode_names[MODE_IDLE]) != 0) {
 					pending = whole;
 					have_pending = true;
+				} else {
+					idle_off_req = true;
 				}
 			}
 		} else if (strcmp(t[0], "id") == 0) {
@@ -1201,6 +1426,10 @@ static bool cmd_side(void)
 			cmd_heartbeat();
 		} else if (strcmp(t[0], "setpos") == 0 && tracking) {
 			cmd_setpos(t, n);
+#if defined(CONFIG_TWR_MOTION)
+		} else if (strcmp(t[0], "motion") == 0 && tracking) {
+			cmd_motion(t, n);
+#endif
 		} else {
 			out("@E busy");
 		}
@@ -1231,6 +1460,10 @@ void hub_run(void)
 			stop_req = false;
 			exec(c.line);
 			uwb_idle();
+			if (idle_off_req) {
+				idle_off_req = false;
+				motion_all_off();
+			}
 			report_drops();
 		}
 		if (fleet_cal_take_change()) {
