@@ -205,6 +205,12 @@ std::vector<Cmd> build_commands() {
                   float_opt("--seconds", &Args::seconds, "SECONDS",
                             "stop after this long (default: when the command ends)")},
                  {}});
+    c.push_back({"devices", {}, "every board this PC has identified, with its name, power and last sighting",
+                 {append("--name", &Args::name, "BOARD=NAME",
+                         "name a board (by roster name, address, hardware ID or its current name); "
+                         "BOARD= removes the name (repeat)"),
+                  append("--forget", &Args::forget, "BOARD", "remove a board from the list (repeat)")},
+                 {}});
     c.push_back({"console", {}, "interactive: run commands on one connection and watch the hub's lines", {}, {}});
     {
         Cmd a{"all", {}, "scan, bench, field and track in one go", ranging_opts(),

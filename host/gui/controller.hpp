@@ -1,0 +1,188 @@
+// The GUI's side of istcal: one Session on a worker thread, fed with the same
+// command lines the console takes, and a snapshot of what it knows for the
+// window to draw. Nothing here depends on the GUI toolkit, so the tests drive
+// it against the simulator.
+#pragma once
+
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <ostream>
+#include <streambuf>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "app.hpp"
+
+namespace ist::gui {
+
+namespace fs = std::filesystem;
+
+// ---- the log pane ----
+
+struct LogLine {
+    enum class Kind { Out, Err, Command, Hub };
+    Kind kind = Kind::Out;
+    std::string text;
+};
+
+class LogSink {
+public:
+    void add(LogLine::Kind kind, std::string text);
+    // Lines after `from` (a count returned before), and the new count.
+    std::vector<LogLine> since(size_t from, size_t& total) const;
+    void clear();
+
+private:
+    mutable std::mutex mu_;
+    std::deque<LogLine> lines_;
+    size_t dropped_ = 0;  // lines removed from the front
+};
+
+// An ostream buffer that hands complete lines to a LogSink.
+class LineBuf : public std::streambuf {
+public:
+    LineBuf(LogSink& sink, LogLine::Kind kind) : sink_(sink), kind_(kind) {}
+
+protected:
+    int_type overflow(int_type c) override;
+    std::streamsize xsputn(const char* s, std::streamsize n) override;
+    int sync() override;
+
+private:
+    void put(char c);
+    LogSink& sink_;
+    LogLine::Kind kind_;
+    std::mutex mu_;
+    std::string cur_;
+};
+
+// ---- the program's options ----
+
+struct LinkSpec {
+    enum class Kind { Ble, Usb, Sim };
+    Kind kind = Kind::Ble;
+    std::string target;  // Bluetooth name or address, COM port ("" = find it), simulator boards
+    int seed = 1;
+    bool fast = false;
+};
+
+struct GuiOptions {
+    std::optional<LinkSpec> link;  // connect at start
+    std::string out = "cal_out";
+    bool demo = false;             // after connecting: field calibration, then tracking
+    std::string screenshot;        // save the window to this file and quit
+    double after = 6.0;            // ... after this many seconds
+    bool help = false;
+};
+// Throws UsageError.
+GuiOptions parse_gui_args(const std::vector<std::string>& argv);
+std::string gui_usage();
+
+// `track --cal both` and so on, from parts; values with blanks are quoted.
+std::string quote(const std::string& word);
+
+// ---- what the window shows ----
+
+struct TagView {
+    int addr = 0;
+    std::optional<Vec3> pos, pos_raw;
+    std::deque<Vec3> trail;
+    std::vector<std::pair<int, double>> ranges;  // responder, metres
+    std::string method;
+    double t = 0;      // tracking time of the last cycle
+    double wall = 0;   // when it came in
+};
+
+struct Snapshot {
+    bool connected = false;
+    bool connecting = false;
+    std::string link_name;   // Bluetooth, USB, simulator
+    std::string link_text;   // what it is connected to
+    bool busy = false;
+    std::string job;         // the running command line
+    std::vector<std::string> mode{"?"};  // the hub's @M fields: mode dim anchors tags
+    std::vector<Board> roster;
+    double roster_time = 0;
+    std::vector<DeviceRecord> devices;
+    std::map<int, double> heard;  // address -> when a line last involved it
+    std::string hub_hwid;         // the hub this link talks to
+
+    // Map: positions of the fixed boards and tags.
+    int dim = 0;
+    std::map<int, Vec3> fixed, fixed_raw;
+    std::string fixed_source;
+    unsigned layout_gen = 0;  // changes when the fixed positions change
+    bool tracking = false;
+    std::map<int, TagView> tags;
+    std::string last_error;
+    fs::path run_dir;
+};
+
+class Controller {
+public:
+    explicit Controller(fs::path out, bool capture_output = true);
+    ~Controller();
+    Controller(const Controller&) = delete;
+    Controller& operator=(const Controller&) = delete;
+
+    const Parser parser;
+    LogSink& log() { return log_; }
+    const fs::path& out_dir() const { return out_; }
+
+    void connect(const LinkSpec& spec);
+    void disconnect();
+    // Run one console line (a command of this program or a raw hub command).
+    // False when busy or not connected.
+    bool command(const std::string& line);
+    // Stop the running command (Ctrl+C in the terminal).
+    void stop();
+    // Re-read the fixed-board positions (after a field calibration).
+    void refresh_layout();
+    void clear_trails();
+
+    // Name or forget a device; the error, if any.
+    std::optional<std::string> rename(const std::string& hwid, const std::string& label);
+    std::optional<std::string> forget(const std::string& hwid);
+
+    Snapshot snapshot() const;
+    bool busy() const;
+    // Waits until no command runs (tests); false on timeout.
+    bool wait_idle(double timeout);
+
+    size_t trail_length = 400;
+
+private:
+    void worker();
+    void post(std::string name, std::function<void()> job);
+    void attach(Session& s);
+    void update_layout_locked(Session& s);
+    void teardown();
+    DeviceRegistry& registry();
+
+    fs::path out_;
+    LogSink log_;
+    LineBuf out_buf_{log_, LogLine::Kind::Out}, err_buf_{log_, LogLine::Kind::Err};
+    std::ostream out_stream_{&out_buf_}, err_stream_{&err_buf_};
+    std::pair<std::ostream*, std::ostream*> prev_out_{nullptr, nullptr};
+    bool captured_ = false;
+
+    mutable std::mutex mu_;  // the snapshot and the session pointer
+    std::condition_variable cv_;
+    std::deque<std::pair<std::string, std::function<void()>>> jobs_;
+    bool quit_ = false;
+    bool running_ = false;
+    Snapshot snap_;
+    std::shared_ptr<Link> link_;
+    std::unique_ptr<Session> session_;
+    DeviceRegistry offline_;  // the device list while not connected
+    std::thread thread_;
+};
+
+}  // namespace ist::gui

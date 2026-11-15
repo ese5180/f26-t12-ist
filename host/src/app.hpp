@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "cli.hpp"
+#include "devices.hpp"
 #include "json.hpp"
 #include "link.hpp"
 #include "protocol.hpp"
@@ -32,6 +33,23 @@ namespace fs = std::filesystem;
 
 using Done = std::function<bool(const Message&)>;
 using OnMsg = std::function<void(const Message&)>;
+
+// What tracking reports as it runs, for a live display (the GUI).
+struct TrackEvent {
+    enum class Kind { Start, Cycle, Stop };
+    Kind kind = Kind::Start;
+    // Start: the dimension (0: no fixed-board positions, ranges only), the
+    // fixed boards' positions with and without the corrections, the tags.
+    int dim = 0;
+    std::map<int, Vec3> fixed, fixed_raw;
+    std::vector<int> tags;
+    // Cycle: one tag's ranges (responder, metres) and its estimates.
+    int tag = 0;
+    double t = 0;
+    std::vector<std::pair<int, double>> ranges;
+    std::optional<Vec3> pos, pos_raw;  // with and without the corrections
+    std::string method;
+};
 
 Done is_done(char kind, const char* first = nullptr);
 
@@ -46,6 +64,13 @@ public:
     fs::path run_dir;
     bool verbose = false;
     std::vector<Board> roster;
+    DeviceRegistry devices;  // every board ever identified (devices.json)
+
+    // Observers, all called on the thread running the session: every @
+    // message received, the roster after every change, tracking as it runs.
+    OnMsg on_message;
+    std::function<void(const std::vector<Board>&)> on_roster;
+    std::function<void(const TrackEvent&)> on_track;
 
     void begin(const std::string& command);  // a new output folder
     void set_verbose(bool on);
@@ -53,7 +78,7 @@ public:
 
     void load_roster();
     void save_roster();
-    Board& board(const std::string& key);  // by name, address or (unique) role
+    Board& board(const std::string& key);  // by name, address, (unique) role or the user's label
     std::string name(int addr) const;
     Board& hub();
     std::vector<Board*> anchors();
@@ -81,6 +106,15 @@ double correction_m(const std::map<int, int>& delays, int a, int b);
 bool calibrated(const Session& s);
 std::optional<Json> load_layout(const Session& s);
 
+// Positions of the fixed boards as tracking would use them: --anchor
+// positions, else the field calibration, else what the boards have stored.
+struct FixedPositions {
+    std::map<int, Vec3> on, off;  // with and without the calibration corrections
+    std::optional<int> dim;       // of the field calibration
+    std::string source;
+};
+FixedPositions fixed_positions(Session& s, const std::vector<std::string>& manual = {}, bool quiet = false);
+
 // One row of track.csv.
 struct TrackRow {
     double t = 0;
@@ -102,6 +136,11 @@ int stream(Session& s, const std::optional<std::string>& cmd, double seconds = 0
 // Reads one console line; nothing at the end of input.
 using InputFn = std::function<std::optional<std::string>(const std::string& prompt)>;
 void cmd_console(Session& s, const Args& a, const Parser& parser, InputFn input = {});
+// One console line, as typed at `ist>`; false when it asks to leave.
+bool console_line(Session& s, const Parser& parser, const std::string& line);
+
+// `devices`: the boards ever identified; --name and --forget change the list.
+void cmd_devices(DeviceRegistry& reg, const std::vector<Board>& roster, const Args& a);
 
 void dispatch(Session& s, const Args& a, const Parser& parser);
 std::shared_ptr<Link> open_link(const Args& a);

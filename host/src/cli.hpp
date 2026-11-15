@@ -38,6 +38,7 @@ struct Args {
     bool fixed_only = false;
     bool tags_on_line = false;
     std::optional<std::string> cmd;
+    std::vector<std::string> name, forget;  // devices
 };
 
 // A bad command line; what() is the problem, usage the line to show.

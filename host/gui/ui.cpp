@@ -1,0 +1,1345 @@
+#include "ui.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+#include <filesystem>
+#include <format>
+
+#include "imgui.h"
+#include "misc/cpp/imgui_stdlib.h"
+
+namespace ist::gui {
+
+namespace {
+
+ImFont* g_mono = nullptr;
+float g_scale = 1.0f;
+
+// ---- colours ----
+const ImU32 C_HUB = IM_COL32(236, 178, 46, 255);
+const ImU32 C_ANCHOR = IM_COL32(74, 144, 226, 255);
+const ImU32 C_TAG = IM_COL32(239, 83, 80, 255);
+const ImU32 C_RAW = IM_COL32(200, 200, 200, 200);
+const ImU32 C_OFF = IM_COL32(130, 130, 130, 255);
+const ImU32 C_GRID = IM_COL32(255, 255, 255, 22);
+const ImU32 C_GRID_MAJOR = IM_COL32(255, 255, 255, 48);
+const ImU32 C_X = IM_COL32(230, 90, 90, 255);
+const ImU32 C_Y = IM_COL32(110, 200, 110, 255);
+const ImU32 C_Z = IM_COL32(100, 150, 255, 255);
+const ImVec4 V_GREEN{0.36f, 0.80f, 0.42f, 1};
+const ImVec4 V_YELLOW{0.95f, 0.78f, 0.30f, 1};
+const ImVec4 V_GREY{0.55f, 0.55f, 0.55f, 1};
+const ImVec4 V_RED{0.95f, 0.42f, 0.40f, 1};
+const ImVec4 V_CMD{0.55f, 0.75f, 1.00f, 1};
+const ImVec4 V_HUBLINE{0.62f, 0.62f, 0.62f, 1};
+
+float S(float v) { return v * g_scale; }
+
+ImU32 role_colour(const std::string& role) {
+    if (role == "hub") return C_HUB;
+    if (role == "anchor") return C_ANCHOR;
+    if (role == "tag") return C_TAG;
+    return C_OFF;
+}
+
+ImU32 with_alpha(ImU32 c, int a) { return (c & 0x00FFFFFFu) | (static_cast<ImU32>(a) << 24); }
+
+ImVec2 V(P2 p) { return {static_cast<float>(p.x), static_cast<float>(p.y)}; }
+
+std::string fmt_ago(double t) {
+    if (t <= 0) return "never";
+    double d = now() - t;
+    if (d < 0) d = 0;
+    if (d < 60) return std::format("{:.0f} s ago", d);
+    if (d < 3600) return std::format("{:.0f} min ago", d / 60);
+    if (d < 86400) return std::format("{:.1f} h ago", d / 3600);
+    std::time_t tt = static_cast<std::time_t>(t);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &tt);
+#else
+    localtime_r(&tt, &tm);
+#endif
+    char buf[32];
+    std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", &tm);
+    return buf;
+}
+
+std::string fmt_time(double t) {
+    if (t <= 0) return "-";
+    std::time_t tt = static_cast<std::time_t>(t);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &tt);
+#else
+    localtime_r(&tt, &tm);
+#endif
+    char buf[32];
+    std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tm);
+    return buf;
+}
+
+std::string num(double v) {
+    std::string s = std::format("{:.3f}", v);
+    while (!s.empty() && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    return s == "-0" ? "0" : s;
+}
+
+// ---- device status ----
+
+enum class Live { Online, Identified, Offline };
+
+const double HEARD_RECENT = 30.0;  // seconds
+
+int roster_addr(const Snapshot& s, const std::string& hwid) {
+    for (auto& b : s.roster)
+        if (b.hwid == hwid) return b.addr;
+    return -1;
+}
+
+Live live_state(const Snapshot& s, const DeviceRecord& r) {
+    if (!s.connected) return Live::Offline;
+    if (r.role == "hub" && r.hwid == s.hub_hwid) return Live::Online;
+    int a = roster_addr(s, r.hwid);
+    if (a < 0) return Live::Offline;
+    auto it = s.heard.find(a);
+    if (it != s.heard.end() && now() - it->second < HEARD_RECENT) return Live::Online;
+    return Live::Identified;
+}
+
+ImVec4 live_colour(Live l) {
+    switch (l) {
+        case Live::Online: return V_GREEN;
+        case Live::Identified: return V_YELLOW;
+        default: return V_GREY;
+    }
+}
+
+const char* live_name(Live l) {
+    switch (l) {
+        case Live::Online: return "online";
+        case Live::Identified: return "identified";
+        default: return "offline";
+    }
+}
+
+std::string power_status(const Snapshot& s, const DeviceRecord& r) {
+    Live l = live_state(s, r);
+    std::string src = r.power() == PowerSource::External  ? "External"
+                      : r.power() == PowerSource::Battery ? "Battery"
+                                                          : "Unknown";
+    if (l == Live::Online && r.role == "hub") return src + " - on (link up)";
+    if (l == Live::Online) {
+        int a = roster_addr(s, r.hwid);
+        return src + " - on (heard " + fmt_ago(s.heard.at(a)) + ")";
+    }
+    if (l == Live::Identified) return src + " - on at the last scan";
+    return src + " - off or out of range";
+}
+
+void dot(ImVec4 c) {
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float h = ImGui::GetTextLineHeight();
+    ImGui::GetWindowDrawList()->AddCircleFilled({p.x + h * 0.4f, p.y + h * 0.55f}, h * 0.3f,
+                                                ImGui::ColorConvertFloat4ToU32(c));
+    ImGui::Dummy({h * 0.85f, h});
+}
+
+void help_marker(const char* text) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("(?)");
+    if (ImGui::BeginItemTooltip()) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+        ImGui::TextUnformatted(text);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
+bool section(const char* title, bool open = true) {
+    return ImGui::CollapsingHeader(title, open ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+}
+
+// A button that is greyed out (and does nothing) when `enabled` is false.
+bool button(const char* label, bool enabled, ImVec2 size = {0, 0}) {
+    ImGui::BeginDisabled(!enabled);
+    bool r = ImGui::Button(label, size);
+    ImGui::EndDisabled();
+    return r;
+}
+
+int history_cb(ImGuiInputTextCallbackData* d) {
+    auto* app = static_cast<std::pair<std::vector<std::string>*, int*>*>(d->UserData);
+    auto& hist = *app->first;
+    int& pos = *app->second;
+    if (hist.empty()) return 0;
+    int prev = pos;
+    if (d->EventKey == ImGuiKey_UpArrow) {
+        pos = pos < 0 ? static_cast<int>(hist.size()) - 1 : std::max(0, pos - 1);
+    } else if (d->EventKey == ImGuiKey_DownArrow) {
+        if (pos >= 0 && ++pos >= static_cast<int>(hist.size())) pos = -1;
+    }
+    if (prev != pos) {
+        d->DeleteChars(0, d->BufTextLen);
+        if (pos >= 0) d->InsertChars(0, hist[static_cast<size_t>(pos)].c_str());
+    }
+    return 0;
+}
+
+}  // namespace
+
+// --------------------------------------------------------------------------
+// style
+// --------------------------------------------------------------------------
+
+void setup_style(float scale) {
+    g_scale = scale;
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->Clear();
+    float px = std::round(17.0f * scale);
+    const char* sans[] = {"C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                          "/usr/share/fonts/TTF/DejaVuSans.ttf", "/System/Library/Fonts/Helvetica.ttc"};
+    const char* mono[] = {"C:\\Windows\\Fonts\\consola.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                          "/usr/share/fonts/TTF/DejaVuSansMono.ttf", "/System/Library/Fonts/Menlo.ttc"};
+    ImFont* main = nullptr;
+    for (auto p : sans)
+        if (std::filesystem::exists(p) && (main = io.Fonts->AddFontFromFileTTF(p, px))) break;
+    if (!main) {
+        ImFontConfig cfg;
+        cfg.SizePixels = std::round(13.0f * scale);
+        io.Fonts->AddFontDefault(&cfg);
+    }
+    g_mono = nullptr;
+    for (auto p : mono)
+        if (std::filesystem::exists(p) && (g_mono = io.Fonts->AddFontFromFileTTF(p, std::round(15.0f * scale))))
+            break;
+
+    ImGui::StyleColorsDark();
+    ImGuiStyle& st = ImGui::GetStyle();
+    st.WindowRounding = 0;
+    st.ChildRounding = 4;
+    st.FrameRounding = 4;
+    st.GrabRounding = 4;
+    st.PopupRounding = 4;
+    st.TabRounding = 4;
+    st.FramePadding = {8, 4};
+    st.ItemSpacing = {8, 6};
+    st.CellPadding = {6, 3};
+    st.ScrollbarSize = 14;
+    ImVec4* c = st.Colors;
+    c[ImGuiCol_WindowBg] = {0.105f, 0.115f, 0.13f, 1};
+    c[ImGuiCol_ChildBg] = {0.085f, 0.093f, 0.105f, 1};
+    c[ImGuiCol_Header] = {0.20f, 0.30f, 0.45f, 0.70f};
+    c[ImGuiCol_HeaderHovered] = {0.25f, 0.38f, 0.56f, 0.85f};
+    c[ImGuiCol_HeaderActive] = {0.28f, 0.42f, 0.62f, 1};
+    c[ImGuiCol_Button] = {0.20f, 0.30f, 0.45f, 0.80f};
+    c[ImGuiCol_ButtonHovered] = {0.27f, 0.41f, 0.60f, 1};
+    c[ImGuiCol_ButtonActive] = {0.31f, 0.47f, 0.68f, 1};
+    c[ImGuiCol_FrameBg] = {0.21f, 0.23f, 0.27f, 1};
+    c[ImGuiCol_FrameBgHovered] = {0.27f, 0.31f, 0.37f, 1};
+    c[ImGuiCol_CheckMark] = {0.45f, 0.70f, 1.00f, 1};
+    c[ImGuiCol_TitleBgActive] = {0.16f, 0.22f, 0.32f, 1};
+    st.ScaleAllSizes(scale);
+}
+
+// --------------------------------------------------------------------------
+// app
+// --------------------------------------------------------------------------
+
+App::App(GuiOptions opts) : opts_(std::move(opts)) {
+    ctl_ = std::make_unique<Controller>(opts_.out);
+    t0_ = now();
+    ctl_->log().add(LogLine::Kind::Out, "istgui: the window of istcal. Connect to the hub at the top; type `help` here "
+                                        "for the console commands.");
+    if (opts_.link) {
+        link_kind_ = opts_.link->kind == LinkSpec::Kind::Ble ? 0 : opts_.link->kind == LinkSpec::Kind::Usb ? 1 : 2;
+        if (link_kind_ == 0) ble_name_ = opts_.link->target;
+        if (link_kind_ == 1) port_ = opts_.link->target;
+        if (link_kind_ == 2) sim_ = opts_.link->target;
+        ctl_->connect(*opts_.link);
+        if (opts_.demo) {
+            run("field --rounds 20");
+            run("track");
+            demo_queued_ = true;
+        }
+    }
+    try {
+        for (auto& p : list_serial_ports()) ports_.push_back(p.device);
+    } catch (...) {
+    }
+}
+
+App::~App() = default;
+
+bool App::screenshot_due() {
+    if (opts_.screenshot.empty() || shot_taken_) return false;
+    if (now() - t0_ < opts_.after) return false;
+    shot_taken_ = true;
+    return true;
+}
+
+void App::screenshot_done(bool ok, const std::string& why) {
+    if (!ok) error_line("screenshot: " + why);
+    quit_ = true;
+}
+
+void App::run(const std::string& line) {
+    if (!ctl_->command(line)) return;
+    history_.push_back(line);
+    hist_pos_ = -1;
+    scroll_bottom_ = true;
+}
+
+std::string App::display_name(const Snapshot& s, int addr) const {
+    for (auto& b : s.roster) {
+        if (b.addr != addr) continue;
+        for (auto& d : s.devices)
+            if (d.hwid == b.hwid && !d.label.empty()) return d.label;
+        return b.name;
+    }
+    for (auto& d : s.devices)
+        if (d.addr == addr) return d.display();
+    return hex4(addr);
+}
+
+void App::frame() {
+    Snapshot s = ctl_->snapshot();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {S(8), S(8)});
+    ImGui::Begin("istgui", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImGui::PopStyleVar();
+
+    toolbar(s);
+    ImGui::Separator();
+
+    float left_w = S(330), right_w = S(470);
+    float avail_w = ImGui::GetContentRegionAvail().x;
+    float avail_h = ImGui::GetContentRegionAvail().y;
+    float mid_w = std::max(S(300), avail_w - left_w - right_w - 2 * ImGui::GetStyle().ItemSpacing.x);
+
+    ImGui::BeginChild("controls", {left_w, avail_h}, ImGuiChildFlags_Borders);
+    controls(s);
+    ImGui::EndChild();
+    ImGui::SameLine();
+
+    ImGui::BeginGroup();
+    float console_h = std::max(S(160), avail_h * 0.32f);
+    ImGui::BeginChild("map", {mid_w, avail_h - console_h - ImGui::GetStyle().ItemSpacing.y}, ImGuiChildFlags_Borders,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    map(s);
+    ImGui::EndChild();
+    ImGui::BeginChild("console", {mid_w, console_h}, ImGuiChildFlags_Borders);
+    console(s);
+    ImGui::EndChild();
+    ImGui::EndGroup();
+    ImGui::SameLine();
+
+    ImGui::BeginGroup();
+    float tags_h = std::max(S(150), avail_h * 0.30f);
+    ImGui::BeginChild("devices", {right_w, avail_h - tags_h - ImGui::GetStyle().ItemSpacing.y},
+                      ImGuiChildFlags_Borders);
+    devices(s);
+    ImGui::EndChild();
+    ImGui::BeginChild("tags", {right_w, tags_h}, ImGuiChildFlags_Borders);
+    tags(s);
+    ImGui::EndChild();
+    ImGui::EndGroup();
+
+    ImGui::End();
+}
+
+// --------------------------------------------------------------------------
+// toolbar: the connection
+// --------------------------------------------------------------------------
+
+void App::toolbar(const Snapshot& s) {
+    bool idle_link = !s.connected && !s.connecting;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Hub link");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!idle_link);
+    ImGui::RadioButton("Bluetooth", &link_kind_, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("USB", &link_kind_, 1);
+    ImGui::SameLine();
+    ImGui::RadioButton("Simulator", &link_kind_, 2);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(S(190));
+    if (link_kind_ == 0) {
+        ImGui::InputTextWithHint("##ble", "name or address", &ble_name_);
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::TextUnformatted("Advertised name (ist-hub) or Bluetooth address of the hub.\n"
+                                   "Disconnect phones first: the hub serves one connection at a time.");
+            ImGui::EndTooltip();
+        }
+    } else if (link_kind_ == 1) {
+        std::string preview = port_.empty() ? "find the hub" : port_;
+        if (ImGui::BeginCombo("##port", preview.c_str())) {
+            if (ImGui::Selectable("find the hub", port_.empty())) port_.clear();
+            for (auto& p : ports_)
+                if (ImGui::Selectable(p.c_str(), p == port_)) port_ = p;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Refresh ports")) {
+            ports_.clear();
+            try {
+                for (auto& p : list_serial_ports()) ports_.push_back(p.device);
+            } catch (...) {
+            }
+        }
+    } else {
+        ImGui::InputTextWithHint("##sim", "anchors,tags", &sim_);
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::TextUnformatted("No hardware: a simulated hub with ANCHORS,TAGS boards.\n"
+                                   "1,1 tracks along a line, 2,1 in a plane, 3,1 in space.");
+            ImGui::EndTooltip();
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (idle_link) {
+        if (ImGui::Button("Connect", {S(110), 0})) {
+            LinkSpec spec;
+            spec.kind = link_kind_ == 0 ? LinkSpec::Kind::Ble : link_kind_ == 1 ? LinkSpec::Kind::Usb : LinkSpec::Kind::Sim;
+            spec.target = link_kind_ == 0 ? trim(ble_name_) : link_kind_ == 1 ? port_ : trim(sim_);
+            if (opts_.link) {
+                spec.seed = opts_.link->seed;
+                spec.fast = opts_.link->fast;
+            }
+            ctl_->connect(spec);
+        }
+    } else if (ImGui::Button(s.connecting ? "Cancel" : "Disconnect", {S(110), 0})) {
+        ctl_->disconnect();
+    }
+
+    ImGui::SameLine(0, S(24));
+    if (s.connecting) {
+        dot(V_YELLOW);
+        ImGui::SameLine();
+        ImGui::TextUnformatted("connecting ...");
+    } else if (s.connected) {
+        dot(V_GREEN);
+        ImGui::SameLine();
+        ImGui::Text("%s: %s", s.link_name.c_str(), s.link_text.c_str());
+        ImGui::SameLine(0, S(18));
+        std::string mode = s.mode.empty() ? "?" : s.mode[0];
+        ImGui::TextDisabled("hub mode");
+        ImGui::SameLine();
+        ImGui::TextColored(mode == "idle" ? V_HUBLINE : V_GREEN, "%s", mode.c_str());
+        if (s.mode.size() >= 4) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%sD, %s anchor(s), %s tag(s))", s.mode[1].c_str(), s.mode[2].c_str(),
+                                s.mode[3].c_str());
+        }
+    } else {
+        dot(s.last_error.empty() ? V_GREY : V_RED);
+        ImGui::SameLine();
+        if (s.last_error.empty())
+            ImGui::TextDisabled("not connected");
+        else
+            ImGui::TextColored(V_RED, "%s", s.last_error.c_str());
+    }
+    if (s.busy) {
+        ImGui::SameLine(0, S(18));
+        ImGui::TextColored(V_YELLOW, "running: %s", s.job.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Stop")) ctl_->stop();
+    }
+}
+
+// --------------------------------------------------------------------------
+// controls: the commands
+// --------------------------------------------------------------------------
+
+void App::controls(const Snapshot& s) {
+    bool ready = s.connected && !s.busy;
+    float full = ImGui::GetContentRegionAvail().x;
+    float half = (full - ImGui::GetStyle().ItemSpacing.x) / 2;
+
+    // The hub, then the anchors by address (the frame order), then the tags.
+    std::vector<const Board*> fixed, anchors, tagsv, all;
+    for (auto& b : s.roster) {
+        if (b.role == "hub") fixed.push_back(&b);
+        if (b.role == "anchor") anchors.push_back(&b);
+        if (b.role == "tag") tagsv.push_back(&b);
+    }
+    auto by_addr = [](auto a, auto b) { return a->addr < b->addr; };
+    std::stable_sort(anchors.begin(), anchors.end(), by_addr);
+    std::stable_sort(tagsv.begin(), tagsv.end(), by_addr);
+    fixed.insert(fixed.end(), anchors.begin(), anchors.end());
+    all = fixed;
+    all.insert(all.end(), tagsv.begin(), tagsv.end());
+    auto label_of = [&](const Board* b) { return display_name(s, b->addr); };
+
+    // ---- the big two ----
+    {
+        bool stoppable = s.busy;
+        ImGui::PushStyleColor(ImGuiCol_Button, stoppable ? ImVec4{0.62f, 0.20f, 0.20f, 1} : ImVec4{0.30f, 0.20f, 0.20f, 1});
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, {0.75f, 0.26f, 0.26f, 1});
+        if (button("Stop", stoppable, {half, S(34)})) ctl_->stop();
+        ImGui::PopStyleColor(2);
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::TextUnformatted("Stops the running command, like Ctrl+C in the terminal.");
+            ImGui::EndTooltip();
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, {0.18f, 0.48f, 0.30f, 1});
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, {0.22f, 0.58f, 0.36f, 1});
+        if (button("Track", ready, {half, S(34)})) {
+            std::string l = std::format("track --cal {}", cal_ == 0 ? "on" : cal_ == 1 ? "off" : "both");
+            if (seconds_ > 0) l += " --seconds " + num(seconds_);
+            if (tag_z_ != 0) l += " --tag-z " + num(tag_z_);
+            if (no_ekf_) l += " --no-ekf";
+            if (push_) l += " --push";
+            if (manual_)
+                for (auto b : fixed) {
+                    auto& p = manual_pos_[b->name];
+                    l += std::format(" --anchor {}={},{},{}", b->name, num(p[0]), num(p[1]), num(p[2]));
+                }
+            if (!trim(track_extra_).empty()) l += " " + trim(track_extra_);
+            run(l);
+        }
+        ImGui::PopStyleColor(2);
+    }
+
+    // ---- hub ----
+    if (section("Hub")) {
+        float third = (full - 2 * ImGui::GetStyle().ItemSpacing.x) / 3;
+        if (button("Scan", ready, {third, 0})) run(std::format("scan --rounds {}", scan_rounds_));
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::TextUnformatted("The hub identifies every anchor and tag in range.");
+            ImGui::EndTooltip();
+        }
+        ImGui::SameLine();
+        if (button("Status", ready, {third, 0})) run("status");
+        ImGui::SameLine();
+        if (button("Idle", ready, {third, 0})) run("idle");
+        ImGui::SetNextItemWidth(S(110));
+        ImGui::InputInt("scan rounds", &scan_rounds_);
+        scan_rounds_ = std::clamp(scan_rounds_, 1, 20);
+        if (ImGui::Checkbox("Show every hub line (verbose)", &verbose_)) run(verbose_ ? "verbose on" : "verbose off");
+        if (!s.roster.empty()) {
+            int na = 0, nt = 0;
+            for (auto& b : s.roster) {
+                na += b.role == "anchor";
+                nt += b.role == "tag";
+            }
+            int dim = max_dim(na);
+            ImGui::TextDisabled("%d anchor(s), %d tag(s): %s", na, nt,
+                                dim == 1   ? "tracking along a line (1D)"
+                                : dim == 2 ? "tracking in a plane (2D)"
+                                : dim == 3 ? "tracking in space (3D)"
+                                           : "an anchor is needed");
+        } else if (s.connected) {
+            ImGui::TextDisabled("no boards identified yet: Scan");
+        }
+    }
+
+    // ---- tracking ----
+    if (section("Tracking")) {
+        ImGui::TextUnformatted("Calibration corrections");
+        ImGui::RadioButton("on", &cal_, 0);
+        ImGui::SameLine();
+        ImGui::RadioButton("off", &cal_, 1);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("both", &cal_, 2)) show_raw_ = true;
+        help_marker("on: ranges with the stored antenna delays (normal).\noff: as an uncalibrated system would "
+                    "report.\nboth: side by side; the map then also shows the uncorrected position.");
+        ImGui::SetNextItemWidth(S(110));
+        ImGui::InputFloat("seconds (0: until Stop)", &seconds_, 5, 30, "%.0f");
+        seconds_ = std::max(0.0f, seconds_);
+        ImGui::SetNextItemWidth(S(110));
+        ImGui::InputFloat("tag height (m)", &tag_z_, 0.1f, 0.5f, "%.2f");
+        help_marker("2D: the tag's fixed height. 3D: the starting value.");
+        ImGui::Checkbox("no filter (independent fixes)", &no_ekf_);
+        ImGui::Checkbox("push positions to the tags", &push_);
+        help_marker("Sends each tag its position, which it reports to nRF Cloud (--push).");
+        ImGui::Checkbox("tape-measured fixed-board positions", &manual_);
+        help_marker("Track with positions you measured, instead of the field calibration (--anchor). The hub is "
+                    "the origin, the first anchor on +x.");
+        if (manual_) {
+            if (fixed.empty()) ImGui::TextDisabled("scan first");
+            if (ImGui::BeginTable("manual", 4, ImGuiTableFlags_SizingStretchSame)) {
+                for (auto b : fixed) {
+                    ImGui::PushID(b->name.c_str());
+                    auto it = manual_pos_.find(b->name);
+                    if (it == manual_pos_.end()) {
+                        std::array<float, 3> init{0, 0, 0};
+                        if (auto f = s.fixed.find(b->addr); f != s.fixed.end())
+                            init = {static_cast<float>(f->second[0]), static_cast<float>(f->second[1]),
+                                    static_cast<float>(f->second[2])};
+                        it = manual_pos_.emplace(b->name, init).first;
+                    }
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted(label_of(b).c_str());
+                    for (int i = 0; i < 3; ++i) {
+                        ImGui::TableNextColumn();
+                        ImGui::SetNextItemWidth(-1);
+                        ImGui::PushID(i);
+                        ImGui::InputFloat("##v", &it->second[static_cast<size_t>(i)], 0, 0, "%.3f");
+                        ImGui::PopID();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+        }
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##trackx", "more options, e.g. --tags tag1 --dim 2", &track_extra_);
+    }
+
+    // ---- bench ----
+    if (section("Bench calibration (antenna delays)", false)) {
+        ImGui::TextWrapped("Lay the boards out with clear line of sight and enter where each stands, in metres "
+                           "(e.g. along a tape). Boards left unticked keep their factory delay.");
+        if (all.empty()) ImGui::TextDisabled("scan first");
+        if (!all.empty() && ImGui::BeginTable("bench", 5, ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("board", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+            ImGui::TableSetupColumn("x", ImGuiTableColumnFlags_WidthStretch, 1);
+            ImGui::TableSetupColumn("y", ImGuiTableColumnFlags_WidthStretch, 1);
+            ImGui::TableSetupColumn("z", ImGuiTableColumnFlags_WidthStretch, 1);
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 0);
+            ImGui::TableHeadersRow();
+            for (auto b : all) {
+                ImGui::PushID(b->name.c_str());
+                auto& e = bench_pos_[b->name];
+                ImGui::TableNextColumn();
+                ImGui::Checkbox(label_of(b).c_str(), &e.first);
+                for (int i = 0; i < 3; ++i) {
+                    ImGui::TableNextColumn();
+                    ImGui::BeginDisabled(!e.first);
+                    ImGui::SetNextItemWidth(-1);
+                    ImGui::PushID(i);
+                    ImGui::InputFloat("##v", &e.second[static_cast<size_t>(i)], 0, 0, "%.3f");
+                    ImGui::PopID();
+                    ImGui::EndDisabled();
+                }
+                ImGui::TableNextColumn();
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        ImGui::SetNextItemWidth(S(110));
+        ImGui::InputInt("rounds##bench", &bench_rounds_, 10);
+        bench_rounds_ = std::clamp(bench_rounds_, 1, 1000);
+        ImGui::Checkbox("dry run (store nothing)##bench", &bench_dry_);
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##benchx", "more options, e.g. --dist hub-anchor=2.000", &bench_extra_);
+        if (button("Run bench calibration", ready, {full, 0})) {
+            std::string l = std::format("bench --rounds {}", bench_rounds_);
+            for (auto b : all) {
+                auto& e = bench_pos_[b->name];
+                if (e.first)
+                    l += std::format(" --pos {}={},{},{}", b->name, num(e.second[0]), num(e.second[1]), num(e.second[2]));
+            }
+            if (bench_dry_) l += " --dry-run";
+            if (!trim(bench_extra_).empty()) l += " " + trim(bench_extra_);
+            run(l);
+        }
+        if (button("Clear stored delays", ready, {full, 0})) ImGui::OpenPopup("clear delays?");
+        if (ImGui::BeginPopupModal("clear delays?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextUnformatted("Remove the stored antenna delays from every identified board\n"
+                                   "(back to the nominal value)?");
+            if (ImGui::Button("Clear", {S(120), 0})) {
+                run("bench --clear");
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", {S(120), 0})) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+    }
+
+    // ---- field ----
+    if (section("Field calibration (anchor positions)", false)) {
+        ImGui::TextWrapped("The hub and anchors range each other to find where they stand: hub at the origin, "
+                           "first anchor on +x, second on the +y side, third above.");
+        ImGui::SetNextItemWidth(S(110));
+        ImGui::InputInt("rounds##field", &field_rounds_, 10);
+        field_rounds_ = std::clamp(field_rounds_, 1, 1000);
+        ImGui::Checkbox("second anchor on the -y side", &field_flip_y_);
+        ImGui::Checkbox("third anchor below (3D)", &field_flip_z_);
+        ImGui::Checkbox("fixed boards only (leave the tags out)", &field_fixed_only_);
+        ImGui::Checkbox("measured heights", &field_heights_);
+        help_marker("Heights of the fixed boards in metres (--z). In 3D, heights for every fixed board give a "
+                    "level, floor-aligned frame.");
+        if (field_heights_) {
+            if (fixed.empty()) ImGui::TextDisabled("scan first");
+            for (auto b : fixed) {
+                ImGui::PushID(b->name.c_str());
+                ImGui::SetNextItemWidth(S(110));
+                ImGui::InputFloat(label_of(b).c_str(), &field_z_[b->name], 0.1f, 0.5f, "%.3f");
+                ImGui::PopID();
+            }
+        }
+        ImGui::Checkbox("dry run (store nothing)##field", &field_dry_);
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##fieldx", "more options, e.g. --dist hub-anchor1=4.0", &field_extra_);
+        if (button("Run field calibration", ready, {full, 0})) {
+            std::string l = std::format("field --rounds {}", field_rounds_);
+            if (field_flip_y_) l += " --side -1";
+            if (field_flip_z_) l += " --up -1";
+            if (field_fixed_only_) l += " --fixed-only";
+            if (field_heights_)
+                for (auto b : fixed) l += std::format(" --z {}={}", b->name, num(field_z_[b->name]));
+            if (field_dry_) l += " --dry-run";
+            if (!trim(field_extra_).empty()) l += " " + trim(field_extra_);
+            run(l);
+        }
+        if (button("Clear stored positions", ready, {full, 0})) ImGui::OpenPopup("clear positions?");
+        if (ImGui::BeginPopupModal("clear positions?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextUnformatted("Remove the stored positions from the hub and anchors,\nand the saved layout?");
+            if (ImGui::Button("Clear", {S(120), 0})) {
+                run("field --clear");
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", {S(120), 0})) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+    }
+
+    // ---- ring ----
+    if (section("Range check", false)) {
+        ImGui::TextWrapped("Range every pair of boards and print the statistics (mean, spread, signal) "
+                           "without solving anything.");
+        ImGui::SetNextItemWidth(S(110));
+        ImGui::InputInt("rounds##ring", &ring_rounds_, 10);
+        ring_rounds_ = std::clamp(ring_rounds_, 1, 1000);
+        if (button("Range all pairs", ready, {full, 0})) run(std::format("ring --rounds {}", ring_rounds_));
+    }
+
+    // ---- files ----
+    if (section("Output", false)) {
+        ImGui::TextWrapped("Logs and results: %s", (s.run_dir.empty() ? ctl_->out_dir() : s.run_dir).string().c_str());
+        ImGui::TextWrapped("Device list: %s", (ctl_->out_dir() / "devices.json").string().c_str());
+    }
+}
+
+// --------------------------------------------------------------------------
+// map
+// --------------------------------------------------------------------------
+
+void App::map(const Snapshot& s) {
+    // toolbar row
+    if (ImGui::Button("Fit")) fit_ = true;
+    ImGui::SameLine();
+    if (ImGui::Button("Turn left")) view_.rotate(1);
+    ImGui::SameLine();
+    if (ImGui::Button("Turn right")) view_.rotate(-1);
+    ImGui::SameLine();
+    if (ImGui::Button("-")) {
+        ImVec2 c = ImGui::GetWindowPos();
+        ImVec2 sz = ImGui::GetWindowSize();
+        view_.zoom(1 / 1.25, {c.x + sz.x / 2, c.y + sz.y / 2});
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("+")) {
+        ImVec2 c = ImGui::GetWindowPos();
+        ImVec2 sz = ImGui::GetWindowSize();
+        view_.zoom(1.25, {c.x + sz.x / 2, c.y + sz.y / 2});
+    }
+    ImGui::SameLine(0, S(16));
+    ImGui::Checkbox("grid", &show_grid_);
+    ImGui::SameLine();
+    ImGui::Checkbox("labels", &show_labels_);
+    ImGui::SameLine();
+    ImGui::Checkbox("trails", &show_trails_);
+    ImGui::SameLine();
+    ImGui::Checkbox("ranges", &show_rings_);
+    ImGui::SameLine();
+    ImGui::Checkbox("uncorrected", &show_raw_);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear trails")) ctl_->clear_trails();
+
+    ImVec2 lo = ImGui::GetCursorScreenPos();
+    ImVec2 sz = ImGui::GetContentRegionAvail();
+    sz.x = std::max(sz.x, 50.0f);
+    sz.y = std::max(sz.y, 50.0f);
+    ImVec2 hi{lo.x + sz.x, lo.y + sz.y};
+
+    ImGui::InvisibleButton("canvas", sz, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
+                                             ImGuiButtonFlags_MouseButtonMiddle);
+    bool hovered = ImGui::IsItemHovered();
+    ImGuiIO& io = ImGui::GetIO();
+    if (ImGui::IsItemActive() && (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2) ||
+                                  ImGui::IsMouseDragging(ImGuiMouseButton_Right, 2) ||
+                                  ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 2))) {
+        view_.origin.x += io.MouseDelta.x;
+        view_.origin.y += io.MouseDelta.y;
+    }
+    if (hovered && io.MouseWheel != 0)
+        view_.zoom(std::pow(1.15, io.MouseWheel), {io.MousePos.x, io.MousePos.y});
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PushClipRect(lo, hi, true);
+    draw_map(dl, lo, hi, s);
+    dl->PopClipRect();
+}
+
+void App::draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Snapshot& s) {
+    dl->AddRectFilled(lo, hi, IM_COL32(18, 21, 26, 255));
+
+    // What goes on the map.
+    struct Mark {
+        int addr;
+        std::string role, name, hwid;
+        Vec3 pos;
+        bool raw = false;
+        bool live = true;
+    };
+    std::vector<Mark> marks;
+    std::map<int, const Board*> by_addr;
+    for (auto& b : s.roster) by_addr[b.addr] = &b;
+    auto role_of = [&](int a) -> std::string {
+        auto it = by_addr.find(a);
+        if (it != by_addr.end()) return it->second->role;
+        for (auto& d : s.devices)
+            if (d.addr == a) return d.role;
+        return "anchor";
+    };
+    auto hwid_of = [&](int a) -> std::string {
+        auto it = by_addr.find(a);
+        return it != by_addr.end() ? it->second->hwid : "";
+    };
+    auto heard_recent = [&](int a) {
+        auto it = s.heard.find(a);
+        return it != s.heard.end() && now() - it->second < HEARD_RECENT;
+    };
+    bool hub_placed = false;
+    for (auto& [a, p] : s.fixed) {
+        std::string role = role_of(a);
+        hub_placed |= role == "hub";
+        marks.push_back({a, role, display_name(s, a), hwid_of(a), p, false,
+                         s.connected && (role == "hub" || heard_recent(a) || by_addr.count(a))});
+    }
+    // The hub is the origin of the frame even before any calibration.
+    if (!hub_placed)
+        for (auto& b : s.roster)
+            if (b.role == "hub") marks.push_back({b.addr, "hub", display_name(s, b.addr), b.hwid, {0, 0, 0}, false, s.connected});
+    for (auto& [a, t] : s.tags) {
+        if (t.pos) marks.push_back({a, "tag", display_name(s, a), hwid_of(a), *t.pos, false, now() - t.wall < 3});
+        if (show_raw_ && t.pos_raw)
+            marks.push_back({a, "tag", display_name(s, a) + " (uncorrected)", hwid_of(a), *t.pos_raw, true,
+                             now() - t.wall < 3});
+    }
+
+    // Fit the view when the layout changes, or on request.
+    if (layout_gen_ != s.layout_gen) {
+        layout_gen_ = s.layout_gen;
+        fit_ = true;
+    }
+    if (fit_) {
+        std::vector<Vec3> pts{{0, 0, 0}};
+        for (auto& m : marks) {
+            pts.push_back(m.pos);
+            pts.push_back({m.pos[0], m.pos[1], 0});
+        }
+        for (auto& [a, t] : s.tags)
+            for (auto& p : t.trail) pts.push_back(p);
+        // at least a 4 m square around the origin
+        for (double x : {-1.0, 3.0})
+            for (double y : {-1.0, 3.0}) pts.push_back({x, y, 0});
+        // leave room for the labels (right of each mark) and the legend (top right)
+        view_.fit(pts, {lo.x + S(20), lo.y + S(30)}, {hi.x - S(150), hi.y - S(30)}, S(30));
+        fit_ = false;
+    }
+
+    // ---- floor grid at z = 0 ----
+    double minx = -1, maxx = 3, miny = -1, maxy = 3;
+    for (auto& m : marks) {
+        minx = std::min(minx, m.pos[0]);
+        maxx = std::max(maxx, m.pos[0]);
+        miny = std::min(miny, m.pos[1]);
+        maxy = std::max(maxy, m.pos[1]);
+    }
+    double step = nice_step(std::max(maxx - minx, maxy - miny) + 2, 12);
+    minx = std::floor((minx - step) / step) * step;
+    maxx = std::ceil((maxx + step) / step) * step;
+    miny = std::floor((miny - step) / step) * step;
+    maxy = std::ceil((maxy + step) / step) * step;
+    if (show_grid_) {
+        ImVec2 quad[4] = {V(view_.to_screen(minx, miny, 0)), V(view_.to_screen(maxx, miny, 0)),
+                          V(view_.to_screen(maxx, maxy, 0)), V(view_.to_screen(minx, maxy, 0))};
+        dl->AddConvexPolyFilled(quad, 4, IM_COL32(255, 255, 255, 8));
+        int k = 0;
+        for (double x = minx; x <= maxx + 1e-9; x += step, ++k) {
+            bool major = std::abs(std::fmod(std::abs(x) + 1e-9, step * 5)) < 1e-6;
+            dl->AddLine(V(view_.to_screen(x, miny, 0)), V(view_.to_screen(x, maxy, 0)), major ? C_GRID_MAJOR : C_GRID);
+        }
+        for (double y = miny; y <= maxy + 1e-9; y += step) {
+            bool major = std::abs(std::fmod(std::abs(y) + 1e-9, step * 5)) < 1e-6;
+            dl->AddLine(V(view_.to_screen(minx, y, 0)), V(view_.to_screen(maxx, y, 0)), major ? C_GRID_MAJOR : C_GRID);
+        }
+        (void)k;
+    }
+
+    // ---- axes from the hub ----
+    {
+        double len = step * 2;
+        P2 o = view_.to_screen(0, 0, 0);
+        const ImU32 cols[3] = {C_X, C_Y, C_Z};
+        const char* names[3] = {"x", "y", "z"};
+        for (int i = 0; i < 3; ++i) {
+            if (i == 2 && s.dim < 3) continue;
+            P2 e = view_.to_screen(i == 0 ? len : 0, i == 1 ? len : 0, i == 2 ? len : 0);
+            if (i == 1 && s.dim < 2 && s.dim != 0) continue;
+            dl->AddLine(V(o), V(e), with_alpha(cols[i], 170), S(2));
+            dl->AddText({static_cast<float>(e.x) + S(4), static_cast<float>(e.y) - S(8)}, cols[i], names[i]);
+        }
+    }
+
+    // ---- 1D: the hub-anchor line ----
+    if (s.dim == 1 && s.fixed.size() >= 2) {
+        auto it = s.fixed.begin();
+        Vec3 a = it->second, b = std::next(it)->second;
+        dl->AddLine(V(view_.to_screen(a[0], a[1], a[2])), V(view_.to_screen(b[0], b[1], b[2])),
+                    IM_COL32(255, 255, 255, 60), S(3));
+    }
+
+    // ---- range rings: each tag's ranges around the fixed boards ----
+    bool rings = show_rings_ || s.dim == 0;
+    if (rings) {
+        for (auto& [a, t] : s.tags) {
+            if (now() - t.wall > 5) continue;
+            for (auto& [resp, d] : t.ranges) {
+                auto f = s.fixed.find(resp);
+                if (f == s.fixed.end()) continue;
+                Vec3 c = f->second;
+                double h = t.pos ? (*t.pos)[2] : c[2];
+                double dz = h - c[2];
+                double r2 = d * d - dz * dz;
+                if (r2 <= 0) continue;
+                double r = std::sqrt(r2);
+                ImVec2 pts[96];
+                for (int i = 0; i < 96; ++i) {
+                    double th = 2 * 3.14159265358979 * i / 96;
+                    pts[i] = V(view_.to_screen(c[0] + r * std::cos(th), c[1] + r * std::sin(th), h));
+                }
+                dl->AddPolyline(pts, 96, with_alpha(role_colour(role_of(resp)), 90), ImDrawFlags_Closed, S(1.5f));
+            }
+        }
+    }
+
+    // ---- trails ----
+    if (show_trails_) {
+        for (auto& [a, t] : s.tags) {
+            if (t.trail.size() < 2) continue;
+            size_t n = t.trail.size();
+            ImVec2 prev = V(view_.to_screen(t.trail[0]));
+            for (size_t i = 1; i < n; ++i) {
+                ImVec2 cur = V(view_.to_screen(t.trail[i]));
+                int alpha = static_cast<int>(20 + 150.0 * i / n);
+                dl->AddLine(prev, cur, with_alpha(C_TAG, alpha), S(2));
+                prev = cur;
+            }
+        }
+    }
+
+    // ---- boards, far to near ----
+    std::stable_sort(marks.begin(), marks.end(), [&](const Mark& x, const Mark& y) {
+        return view_.depth(x.pos[0], x.pos[1], x.pos[2]) < view_.depth(y.pos[0], y.pos[1], y.pos[2]);
+    });
+    ImVec2 mouse = ImGui::GetIO().MousePos;
+    const Mark* hover = nullptr;
+    float best = S(14) * S(14);
+    for (auto& m : marks) {
+        ImVec2 p = V(view_.to_screen(m.pos));
+        ImVec2 g = V(view_.to_screen(m.pos[0], m.pos[1], 0));
+        ImU32 col = m.live ? role_colour(m.role) : C_OFF;
+        if (m.raw) col = C_RAW;
+        // shadow on the floor and the stem up to the board
+        dl->AddEllipseFilled(g, {S(9), S(4.5f)}, IM_COL32(0, 0, 0, 110));
+        if (std::abs(m.pos[2]) > 1e-3) dl->AddLine(g, p, with_alpha(col, 120), S(1.5f));
+        float r = S(m.role == "tag" ? 7.0f : 8.5f);
+        if (m.role == "tag") {
+            if (m.raw)
+                dl->AddCircle(p, r, col, 0, S(2));
+            else {
+                dl->AddCircleFilled(p, r, col);
+                dl->AddCircle(p, r, IM_COL32(255, 255, 255, 200), 0, S(1.5f));
+            }
+        } else {
+            // a diamond for the fixed boards: the hub larger
+            float q = m.role == "hub" ? r * 1.3f : r;
+            ImVec2 d[4] = {{p.x, p.y - q}, {p.x + q, p.y}, {p.x, p.y + q}, {p.x - q, p.y}};
+            dl->AddConvexPolyFilled(d, 4, col);
+            dl->AddPolyline(d, 4, IM_COL32(255, 255, 255, 200), ImDrawFlags_Closed, S(1.5f));
+        }
+        if (m.addr == selected_ && !m.raw) dl->AddCircle(p, r + S(6), IM_COL32(255, 255, 255, 230), 0, S(2));
+        if (show_labels_ && !m.raw) {
+            std::string text = m.name;
+            ImVec2 ts = ImGui::CalcTextSize(text.c_str());
+            ImVec2 tp{p.x + r + S(6), p.y - ts.y / 2};
+            dl->AddRectFilled({tp.x - S(3), tp.y - S(1)}, {tp.x + ts.x + S(3), tp.y + ts.y + S(1)},
+                              IM_COL32(0, 0, 0, 150), S(3));
+            dl->AddText(tp, IM_COL32(235, 235, 235, 255), text.c_str());
+        }
+        float dx = mouse.x - p.x, dy = mouse.y - p.y;
+        if (ImGui::IsItemHovered() && dx * dx + dy * dy < best) {
+            best = dx * dx + dy * dy;
+            hover = &m;
+        }
+    }
+    if (hover) {
+        ImGui::BeginTooltip();
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(role_colour(hover->role)), "%s", hover->name.c_str());
+        ImGui::Text("%s %04x%s", hover->role.c_str(), hover->addr, hover->hwid.empty() ? "" : ("  " + hover->hwid).c_str());
+        int d = std::max(s.dim, 1);
+        if (d == 1)
+            ImGui::Text("x %.3f m", hover->pos[0]);
+        else if (d == 2)
+            ImGui::Text("x %.3f  y %.3f m  (z %.2f)", hover->pos[0], hover->pos[1], hover->pos[2]);
+        else
+            ImGui::Text("x %.3f  y %.3f  z %.3f m", hover->pos[0], hover->pos[1], hover->pos[2]);
+        auto h = s.heard.find(hover->addr);
+        ImGui::TextDisabled("last heard %s", h == s.heard.end() ? "-" : fmt_ago(h->second).c_str());
+        if (auto t = s.tags.find(hover->addr); t != s.tags.end() && hover->role == "tag") {
+            for (auto& [resp, rng] : t->second.ranges)
+                ImGui::TextDisabled("  to %s: %.3f m", display_name(s, resp).c_str(), rng);
+        }
+        ImGui::EndTooltip();
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            selected_ = hover->addr;
+            if (!hover->hwid.empty()) sel_hwid_ = hover->hwid;
+        }
+    }
+
+    // ---- overlays: compass, legend, notes ----
+    {
+        // axis tripod, bottom left
+        ImVec2 base{lo.x + S(40), hi.y - S(36)};
+        const ImU32 cols[3] = {C_X, C_Y, C_Z};
+        const char* names[3] = {"x", "y", "z"};
+        for (int i = 0; i < 3; ++i) {
+            P2 a = view_.axis(i);
+            ImVec2 e{base.x + static_cast<float>(a.x) * S(22), base.y + static_cast<float>(a.y) * S(22)};
+            dl->AddLine(base, e, cols[i], S(2));
+            dl->AddText({e.x + S(2), e.y - S(7)}, cols[i], names[i]);
+        }
+        std::string note = std::format("grid {} m   view {} deg   isometric", num(step), view_.quarter * 90);
+        dl->AddText({lo.x + S(80), hi.y - S(24)}, IM_COL32(170, 170, 170, 255), note.c_str());
+    }
+    {
+        // legend, top right
+        float y = lo.y + S(10);
+        float x = hi.x - S(150);
+        auto entry = [&](ImU32 c, const char* text, bool diamond) {
+            ImVec2 p{x, y + S(8)};
+            if (diamond) {
+                ImVec2 d[4] = {{p.x, p.y - S(6)}, {p.x + S(6), p.y}, {p.x, p.y + S(6)}, {p.x - S(6), p.y}};
+                dl->AddConvexPolyFilled(d, 4, c);
+            } else {
+                dl->AddCircleFilled(p, S(5.5f), c);
+            }
+            dl->AddText({x + S(14), y}, IM_COL32(210, 210, 210, 255), text);
+            y += S(20);
+        };
+        dl->AddRectFilled({x - S(12), y - S(6)}, {hi.x - S(8), y + S(20) * 4 + S(2)}, IM_COL32(0, 0, 0, 120), S(4));
+        entry(C_HUB, "hub (origin)", true);
+        entry(C_ANCHOR, "anchor", true);
+        entry(C_TAG, "tag", false);
+        entry(C_OFF, "not heard", true);
+    }
+    const char* msg = nullptr;
+    if (!s.connected && marks.empty())
+        msg = "Connect to the hub (top bar) to see the boards.";
+    else if (s.connected && s.fixed.size() < 2)
+        msg = "No anchor positions yet: run Field calibration, or track with tape-measured positions.";
+    else if (s.connected && s.tracking && s.dim == 0)
+        msg = "Tracking shows ranges only: the fixed boards have no positions.";
+    if (msg) {
+        ImVec2 ts = ImGui::CalcTextSize(msg);
+        ImVec2 p{(lo.x + hi.x - ts.x) / 2, lo.y + S(14)};
+        dl->AddRectFilled({p.x - S(10), p.y - S(6)}, {p.x + ts.x + S(10), p.y + ts.y + S(6)}, IM_COL32(40, 40, 20, 220),
+                          S(4));
+        dl->AddText(p, IM_COL32(240, 220, 150, 255), msg);
+    }
+}
+
+// --------------------------------------------------------------------------
+// devices
+// --------------------------------------------------------------------------
+
+void App::devices(const Snapshot& s) {
+    ImGui::TextUnformatted("Devices");
+    ImGui::SameLine();
+    ImGui::TextDisabled("every hub and anchor seen from this PC");
+    ImGui::SameLine();
+    ImGui::Checkbox("tags too", &show_tag_devices_);
+
+    std::vector<const DeviceRecord*> recs;
+    for (auto& d : s.devices)
+        if (d.role != "tag" || show_tag_devices_) recs.push_back(&d);
+
+    float detail_h = S(200);
+    float table_h = std::max(S(80), ImGui::GetContentRegionAvail().y - detail_h);
+    if (ImGui::BeginTable("devtable", 5,
+                          ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY |
+                              ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable,
+                          {0, table_h})) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, S(18));
+        ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+        ImGui::TableSetupColumn("role", ImGuiTableColumnFlags_WidthStretch, 0.7f);
+        ImGui::TableSetupColumn("power", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+        ImGui::TableSetupColumn("last seen", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableHeadersRow();
+        if (recs.empty()) {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextDisabled("none yet: connect and scan");
+        }
+        for (auto d : recs) {
+            ImGui::PushID(d->hwid.c_str());
+            ImGui::TableNextRow();
+            Live l = live_state(s, *d);
+            ImGui::TableSetColumnIndex(0);
+            dot(live_colour(l));
+            ImGui::TableSetColumnIndex(1);
+            bool sel = d->hwid == sel_hwid_;
+            std::string nm = d->display().empty() ? d->hwid : d->display();
+            if (ImGui::Selectable(nm.c_str(), sel, ImGuiSelectableFlags_SpanAllColumns)) {
+                sel_hwid_ = d->hwid;
+                int a = roster_addr(s, d->hwid);
+                selected_ = a >= 0 ? a : d->addr;
+            }
+            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                rename_for_ = d->hwid;
+                rename_buf_ = d->label;
+            }
+            if (ImGui::BeginItemTooltip()) {
+                ImGui::Text("%s  %s %04x", d->hwid.c_str(), d->role.c_str(), d->addr);
+                ImGui::TextDisabled("%s. Double-click to rename.", live_name(l));
+                ImGui::EndTooltip();
+            }
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(role_colour(d->role)), "%s", d->role.c_str());
+            ImGui::TableSetColumnIndex(3);
+            ImGui::TextUnformatted(power_status(s, *d).c_str());
+            ImGui::TableSetColumnIndex(4);
+            ImGui::TextUnformatted(l == Live::Online ? "now" : fmt_ago(d->last_seen).c_str());
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+
+    // ---- the selected device ----
+    ImGui::Separator();
+    const DeviceRecord* d = nullptr;
+    for (auto& r : s.devices)
+        if (r.hwid == sel_hwid_) d = &r;
+    if (!d) {
+        ImGui::TextDisabled("Select a device to see its details and name it.");
+        return;
+    }
+    Live l = live_state(s, *d);
+    dot(live_colour(l));
+    ImGui::SameLine();
+    ImGui::Text("%s", d->display().c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s, %s", d->role.c_str(), live_name(l));
+    if (ImGui::BeginTable("detail", 4, ImGuiTableFlags_SizingStretchProp)) {
+        auto row = [&](const char* k, const std::string& v, const char* k2, const std::string& v2) {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::TextDisabled("%s", k);
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(v.c_str());
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextDisabled("%s", k2);
+            ImGui::TableSetColumnIndex(3);
+            ImGui::TextUnformatted(v2.c_str());
+        };
+        row("hardware id", d->hwid, "address", hex4(d->addr));
+        row("firmware", d->version.empty() ? "-" : d->version, "link", d->link.empty() ? "-" : d->link);
+        row("antenna delay", std::to_string(d->delay), "bench cal", d->cal_id ? std::to_string(d->cal_id) : "none");
+        row("position (mm)", d->has_pos ? std::format("{} {} {}", d->pos_mm[0], d->pos_mm[1], d->pos_mm[2]) : "none",
+            "scans", std::to_string(d->scans));
+        row("first seen", fmt_time(d->first_seen), "last seen", fmt_time(d->last_seen));
+        ImGui::EndTable();
+    }
+    ImGui::TextDisabled("Power: %s", power_status(s, *d).c_str());
+    help_marker("The boards do not report a battery level. The hub and anchors run on external power and a tag on a "
+                "battery (as the firmware reports to Memfault); whether a board is on follows from whether it "
+                "answers: green = heard in the last 30 s, yellow = answered the last scan, grey = not answering.");
+
+    if (rename_for_ != d->hwid) {
+        rename_for_ = d->hwid;
+        rename_buf_ = d->label;
+    }
+    ImGui::SetNextItemWidth(S(200));
+    bool enter = ImGui::InputTextWithHint("##rename", "name, e.g. stage-left", &rename_buf_,
+                                          ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if (ImGui::Button("Save name") || enter) {
+        auto e = ctl_->rename(d->hwid, rename_buf_);
+        device_msg_ = e ? *e : (trim(rename_buf_).empty() ? "name removed" : "saved");
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Forget")) ImGui::OpenPopup("forget?");
+    if (ImGui::BeginPopupModal("forget?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Remove %s (%s) from the device list?\nIt comes back, without its name, at the next scan that "
+                    "finds it.",
+                    d->display().c_str(), d->hwid.c_str());
+        if (ImGui::Button("Forget", {S(120), 0})) {
+            auto e = ctl_->forget(d->hwid);
+            device_msg_ = e ? *e : "forgotten";
+            sel_hwid_.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", {S(120), 0})) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (!device_msg_.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", device_msg_.c_str());
+    }
+}
+
+// --------------------------------------------------------------------------
+// tags: live positions
+// --------------------------------------------------------------------------
+
+void App::tags(const Snapshot& s) {
+    ImGui::TextUnformatted("Tags");
+    ImGui::SameLine();
+    if (s.tracking)
+        ImGui::TextColored(V_GREEN, "tracking in %s", s.dim ? std::format("{}D", s.dim).c_str() : "ranges only");
+    else
+        ImGui::TextDisabled("press Track to follow them");
+    if (ImGui::BeginTable("tagtable", 6,
+                          ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY |
+                              ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("tag", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+        ImGui::TableSetupColumn("x (m)", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("y (m)", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("z (m)", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("fix", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("age", ImGuiTableColumnFlags_WidthStretch, 0.6f);
+        ImGui::TableHeadersRow();
+        for (auto& [a, t] : s.tags) {
+            ImGui::PushID(a);
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            if (ImGui::Selectable(display_name(s, a).c_str(), selected_ == a, ImGuiSelectableFlags_SpanAllColumns))
+                selected_ = a;
+            const std::optional<Vec3>& p = t.pos ? t.pos : t.pos_raw;
+            for (int i = 0; i < 3; ++i) {
+                ImGui::TableSetColumnIndex(1 + i);
+                if (p && i < std::max(s.dim, 1))
+                    ImGui::Text("%.3f", (*p)[static_cast<size_t>(i)]);
+                else
+                    ImGui::TextDisabled("-");
+            }
+            ImGui::TableSetColumnIndex(4);
+            if (t.method.empty() && !t.ranges.empty()) {
+                std::string r;
+                for (auto& [resp, d] : t.ranges) r += std::format("{} {:.2f}  ", display_name(s, resp), d);
+                ImGui::TextUnformatted(r.c_str());
+            } else {
+                ImGui::TextUnformatted(t.method.empty() ? "-" : t.method.c_str());
+            }
+            ImGui::TableSetColumnIndex(5);
+            if (t.wall > 0) {
+                double age = now() - t.wall;
+                ImGui::TextColored(age < 2 ? V_GREEN : V_GREY, "%.1f s", age);
+            } else {
+                ImGui::TextDisabled("-");
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+}
+
+// --------------------------------------------------------------------------
+// console: the log and the `ist>` line
+// --------------------------------------------------------------------------
+
+void App::console(const Snapshot& s) {
+    size_t total = 0;
+    auto fresh = ctl_->log().since(log_total_, total);
+    if (total < log_total_) lines_.clear();  // cleared
+    for (auto& l : fresh) lines_.push_back(std::move(l));
+    if (lines_.size() > 20000) lines_.erase(lines_.begin(), lines_.begin() + static_cast<long>(lines_.size() - 20000));
+    log_total_ = total;
+
+    ImGui::TextUnformatted("Console");
+    ImGui::SameLine();
+    ImGui::TextDisabled("the same commands as `istcal console`");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Copy")) {
+        std::string all;
+        for (auto& l : lines_) all += l.text + "\n";
+        ImGui::SetClipboardText(all.c_str());
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear")) {
+        ctl_->log().clear();
+        lines_.clear();
+    }
+
+    float input_h = ImGui::GetFrameHeightWithSpacing();
+    ImGui::BeginChild("log", {0, -input_h}, ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    if (g_mono) ImGui::PushFont(g_mono);
+    ImGuiListClipper clip;
+    clip.Begin(static_cast<int>(lines_.size()));
+    while (clip.Step()) {
+        for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+            auto& l = lines_[static_cast<size_t>(i)];
+            ImVec4 c = l.kind == LogLine::Kind::Command ? V_CMD
+                       : l.kind == LogLine::Kind::Hub   ? V_HUBLINE
+                       : l.kind == LogLine::Kind::Err   ? (starts_with(l.text, "warning") ? V_YELLOW : V_RED)
+                                                        : ImGui::GetStyleColorVec4(ImGuiCol_Text);
+            ImGui::PushStyleColor(ImGuiCol_Text, c);
+            ImGui::TextUnformatted(l.text.c_str());
+            ImGui::PopStyleColor();
+        }
+    }
+    if (g_mono) ImGui::PopFont();
+    if (!fresh.empty() && (scroll_bottom_ || ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - S(40)))
+        ImGui::SetScrollHereY(1.0f);
+    scroll_bottom_ = false;
+    ImGui::EndChild();
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(V_CMD, "ist>");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-S(70));
+    std::pair<std::vector<std::string>*, int*> ud{&history_, &hist_pos_};
+    if (focus_input_) {
+        ImGui::SetKeyboardFocusHere();
+        focus_input_ = false;
+    }
+    bool enter = ImGui::InputTextWithHint("##input",
+                                          s.connected ? (s.busy ? "a command is running (Stop ends it)"
+                                                                : "scan, track --cal both, mode, help ...")
+                                                      : "connect first",
+                                          &input_,
+                                          ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory,
+                                          history_cb, &ud);
+    ImGui::SameLine();
+    bool send = ImGui::Button("Send", {-1, 0});
+    if ((enter || send) && !trim(input_).empty()) {
+        if (s.busy) {
+            ctl_->log().add(LogLine::Kind::Err, "error: a command is running: Stop it first");
+        } else {
+            run(input_);
+            input_.clear();
+        }
+        focus_input_ = true;
+    }
+}
+
+}  // namespace ist::gui

@@ -42,8 +42,11 @@ fix has one spare range, which shows up as the fit error.
 
 `istcal` is a C++20 program with no dependencies beyond the operating system:
 Bluetooth goes through the Windows Runtime (Windows 10 or later), USB through the
-Win32 serial API. It needs the **Visual Studio 2022 Build Tools** with the C++
-workload, plus CMake and Ninja:
+Win32 serial API. `istgui`, its window (see *The window* below), adds
+[Dear ImGui](https://github.com/ocornut/imgui), which CMake downloads at the first
+build (pinned to v1.91.9b and checked by hash; `-DIST_IMGUI_DIR=...` uses a local
+copy instead, `-DIST_GUI=OFF` skips the window). Both need the **Visual Studio
+2022 Build Tools** with the C++ workload, plus CMake and Ninja:
 
 ```powershell
 winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
@@ -60,8 +63,174 @@ host\build.cmd test
 host\build\istcal.exe --help
 ```
 
+```powershell
+host\build\istgui.exe
+```
+
 On Linux or macOS the same CMake project builds with g++ or clang (USB and the
 simulator; there is no Bluetooth backend there): `cmake -S host -B host/build && cmake --build host/build`.
+`istgui` is built there too when GLFW 3 and OpenGL are installed (`apt install libglfw3-dev`).
+
+## The window: istgui
+
+`istgui` runs the same commands as `istcal`, on one connection, with buttons and a
+map. The terminal program is unchanged, and the window has the same console built
+in.
+
+```powershell
+host\build\istgui.exe                     # pick the link in the window
+host\build\istgui.exe --ble               # connect to ist-hub at start
+host\build\istgui.exe --sim 2,1 --demo    # no hardware: field calibration, then tracking
+```
+
+| Area | What it does |
+| --- | --- |
+| Top bar | The link (Bluetooth name or address, USB port, or the simulator), Connect/Disconnect, the hub's mode, the running command and **Stop** (Ctrl+C in the terminal) |
+| Left | **Track** with its options (`--cal on/off/both`, time, tag height, filter, `--push`, tape-measured `--anchor` positions), **Scan / Status / Idle**, **bench** calibration with a position table per board, **field** calibration (mirror conventions, heights, dry run), **range check** (`ring`), and a field for any further options |
+| Map | The hub, anchors and tags in an **isometric** view: hub at the origin, x and y on the floor grid, z up, each board on a stem over its floor shadow. Drag to pan, wheel to zoom, **Turn left/right** in quarter turns (it stays isometric), **Fit**. Tags leave a trail; *ranges* draws each tag's ranges as circles around the fixed boards (always, when they have no positions); *uncorrected* adds the position without the calibration corrections (`--cal both`). Hover a board for its details, click it to select it in the device list |
+| Console | Everything `istcal` prints, and an `ist>` line that takes exactly what `istcal console` takes (Up/Down for history). Every button shows the command line it ran, so the terminal equivalent is always in view |
+| Devices | Every hub and anchor this PC has identified (tick *tags too* for the tags), whether or not it is on now, with its **status** and **power status**. Select one for its hardware ID, address, firmware, antenna delay, stored position and sightings, and to **name** it or forget it |
+| Tags | Each tag's latest position, fix method and age |
+
+Every button runs a console line, so the window writes the same `cal_out\` folders
+(`raw.log`, CSV and JSON) as the terminal.
+
+### Building the window
+
+`istgui` is built by the same command as `istcal`; nothing extra to install on
+Windows. From the repository root, in a plain PowerShell or cmd prompt:
+
+```powershell
+host\build.cmd test
+```
+
+1. `build.cmd` finds Visual Studio 2022 (or its Build Tools) through `vswhere` and
+   sets up its environment, so no Developer Prompt is needed.
+2. The first run configures CMake (Ninja, Release) into `host\build\` and downloads
+   Dear ImGui v1.91.9b into `host\build\_deps\` (checked by SHA-256). This needs
+   internet access once. Offline, point CMake at a local copy instead:
+   `cmake -S host -B host\build -G Ninja -DIST_IMGUI_DIR=C:\src\imgui`.
+3. It builds `host\build\istcal.exe`, `host\build\istgui.exe` and
+   `host\build\ist_tests.exe`, then (with `test`) runs the tests, which include
+   the window's controller against the simulator. Expect `87 passed, 0 failed`.
+
+Later runs only rebuild what changed. To start over, delete `host\build\`.
+`-DIST_GUI=OFF` builds only the terminal program.
+
+From WSL, call the same script through Windows (a Linux build has no Bluetooth):
+`cmd.exe /c "host\build.cmd test"`.
+
+On Linux, install GLFW and OpenGL headers first, then build with CMake. The window
+is built when they are found (the configure step says so if not). This path has
+not been compiled yet (see *Status*):
+
+```sh
+sudo apt install build-essential cmake ninja-build libglfw3-dev libgl-dev
+cmake -S host -B host/build -G Ninja && cmake --build host/build
+host/build/istgui --sim 2,1 --demo
+```
+
+### Starting the window
+
+```powershell
+host\build\istgui.exe [--ble [NAME] | --port PORT | --sim ANCHORS,TAGS] [--out DIR] [--demo]
+```
+
+| Option | Effect |
+| --- | --- |
+| *(none)* | Opens unconnected; pick the link in the top bar |
+| `--ble [NAME]` | Connect over Bluetooth at start (default `ist-hub`, or a name or address) |
+| `--port COM7` | Connect over USB at start |
+| `--sim 2,1` | Connect to the simulated hub at start (anchors, tags) |
+| `--out DIR` | Output folder (default `cal_out`, shared with `istcal`; relative to the folder it was started from) |
+| `--demo` | After connecting: a field calibration, then tracking |
+| `--screenshot FILE [--after S]` | Save the window as a `.bmp` after S seconds (default 6) and quit; for documentation and checks |
+| `--help` | Usage (printed in the terminal it was started from, otherwise a message box) |
+
+`istgui.exe` can also be started by double-clicking it; it then writes `cal_out\`
+next to the working folder Explorer gives it (`host\build\`). Start it from the
+repository root to share `cal_out\` with `istcal`.
+
+### Using the window, step by step
+
+Try it first without boards: `host\build\istgui.exe --sim 2,1 --demo` shows a
+simulated 2D system calibrating and then tracking a tag.
+
+With the boards:
+
+1. **Power the hub, anchors and tags.** Only the hub must be in Bluetooth range of
+   the PC; disconnect any phone from it first.
+2. **Connect.** In the top bar choose *Bluetooth* (name `ist-hub`), *USB* (pick the
+   port, or leave it empty to search; *Refresh ports* lists them again) or
+   *Simulator* (`anchors,tags`), and press **Connect**. The green dot and the
+   text beside it show what you are connected to; the hub's mode follows.
+3. **Scan.** *Hub ▸ Scan* identifies the boards. They appear in **Devices** (tick
+   *tags too* for tags) and the line under the buttons says how many anchors and
+   tags there are and the dimension that gives. Select a device to see its details
+   and give it a name (**Save name**); names work in every field that takes a
+   board name.
+4. **Bench calibration** (once per set of boards). Open *Bench calibration
+   (antenna delays)*, lay the boards out as described in [bench](#bench), tick each
+   board in the table and enter its position in metres, then **Run bench
+   calibration**. Tick *dry run* to solve without storing. *Clear stored delays*
+   undoes it.
+5. **Field calibration** (each time the hub or anchors are set up or moved). Open
+   *Field calibration (anchor positions)* and press **Run field calibration**. If
+   the map comes out mirrored, tick *second anchor on the -y side* (2D) or *third
+   anchor below* (3D) and run it again. *measured heights* takes each fixed board's
+   height (`--z`). The map redraws with the solved layout.
+6. **Track.** Choose the calibration corrections (*on*, *off*, or *both* to see
+   what the calibration is worth), a duration (0 runs until **Stop**), and the tag
+   height, then press **Track**. Tags move on the map with a trail, and the
+   **Tags** table lists each position, fix method and age. Without a field
+   calibration, tick *tape-measured fixed-board positions* and enter them, or the
+   map shows range circles only.
+7. **Stop** (left panel or top bar) ends the running command, like Ctrl+C in the
+   terminal. *Hub ▸ Idle* also stops the hub's mode.
+
+While a command runs, the other buttons wait for it. *Range check* ranges every
+pair without solving, to check line of sight. *Output* shows the folder the last
+run wrote to.
+
+**The map.** Drag to pan, scroll to zoom (around the mouse pointer), **Turn
+left/right** to rotate a quarter turn, **Fit** to frame all boards. *ranges* draws
+each tag's ranges as circles around the fixed boards, *uncorrected* adds the
+position without the calibration corrections, *Clear trails* starts the trails
+again. Hover a board for its details; click it to select it in **Devices**.
+
+**The console** at the bottom takes everything `istcal console` takes: this
+program's commands (`track --cal both --seconds 30`, `field --dry-run`, ...) and
+raw hub commands (`mode`, `timing ...`), with Up/Down for history. Each button
+prints the command line it ran, so whatever you do in the window can be repeated
+with `istcal`. *Show every hub line (verbose)* shows the raw `@` lines; **Copy**
+puts the console on the clipboard.
+
+### Devices, names and power status
+
+Every scan, from either program, adds the boards it finds to
+`cal_out\devices.json`, keyed by hardware ID, so a board stays in the list when it
+is off. A name you give a board works wherever a board name is taken
+(`--pos stage-left=2.0`, `--anchor`, `--boards`, ...), except inside `--dist A-B=M`,
+which splits on `-`: there use the roster name.
+
+```powershell
+host\build\istcal.exe devices                                  # the list (no hub needed)
+host\build\istcal.exe devices --name anchor1=stage-left        # name one (anchor1= removes it)
+host\build\istcal.exe devices --forget 612e7696                # by name, address or hardware ID
+```
+
+| Status | Meaning |
+| --- | --- |
+| online (green) | The hub: the link is up. Anchors and tags: heard (a scan answer or a range) in the last 30 s |
+| identified (yellow) | Answered the last scan, quiet since |
+| offline (grey) | Not in the last scan, or not connected |
+
+Power status: the boards do not report a battery level or supply voltage over
+UWB, so the host cannot show one. What it shows is the power source of the
+board's role (hub and anchors external, tags battery; the firmware reports the
+same to Memfault as `power_source`) together with the status above: *External -
+on (heard 2 s ago)*, *External - on at the last scan*, *External - off or out of
+range*.
 
 ### Connecting
 
@@ -344,6 +513,7 @@ Other hub commands (`pair`, `ring`, `track` with explicit lists, `setcal`, `setp
 | `idle` | Stop the running mode |
 | `log --cmd "..."` | Send one hub command and show its lines |
 | `console` | Interactive session on one connection |
+| `devices [--name BOARD=NAME] [--forget BOARD]` | Every board ever identified, its name, power and last sighting; works without a hub |
 | `all` | `bench`, `field` and `track` in one go |
 
 `bench` and `field` also take `--rounds N` (default 50; each pair is ranged twice
@@ -361,6 +531,7 @@ Every command writes `cal_out\<date>-<time>-<command>\`:
 | `roster.json` | The identified boards |
 | `ranges.csv` | Every range of `bench`, `field` or `ring`: time, sequence, initiator, responder, mm, first-path and receive power |
 | `calibration.json` | `bench`: each board's offset, uncertainty and new delay |
+| `devices.json` | (in `cal_out\` only) every board ever identified, with the names given to them |
 | `layout.json` | `field`: dimension, fit error, each fixed board's position with and without corrections, the delays it was solved with |
 | `track.csv` | Per tag cycle: time, tag, `cal` (on/off), x, y, z, ranges used, fit error, method. In 1D also `off_line_m`, the tag's apparent distance from the line; near the line a few centimetres of range noise show up as decimetres there, so only a large value means something |
 | `track_ranges.csv` | The ranges behind `track.csv` |
@@ -388,9 +559,12 @@ calibration should stay here.
 ## Status
 
 - The host program is tested against the simulated hub: `host\build.cmd test`
-  (73 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
-  2D and 3D, and the whole flow with 1, 2, 3 and 4 anchors). Run a subset by name:
+  (87 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
+  2D and 3D, the whole flow with 1, 2, 3 and 4 anchors, the device list, and the
+  window's controller and isometric projection). Run a subset by name:
   `host\build.cmd test field`.
+- `istgui` has been run against the simulator on Windows (MSVC, Direct3D 11). Its
+  Linux/macOS front end (`gui/main_glfw.cpp`) has **not been compiled yet**.
 - The Bluetooth link's line handling is tested against a stand-in transport. The
   WinRT transport scans, but has **not yet connected to a real hub**.
 - The USB serial link has **not yet been run against a real hub** either, and the
@@ -403,7 +577,7 @@ calibration should stay here.
 | File | Purpose |
 | --- | --- |
 | `CMakeLists.txt`, `build.cmd` | Build (MSVC on Windows; any C++20 compiler elsewhere) |
-| `src/main.cpp` | Entry point |
+| `src/main.cpp` | Entry point of `istcal` |
 | `src/app.*` | The session, the commands, the console and the output files |
 | `src/cli.*` | The command line (global options, commands and their options, help) |
 | `src/protocol.*` | Parsing of the hub's `@` lines; radio constants and signal-power formulas |
@@ -414,6 +588,11 @@ calibration should stay here.
 | `src/sim.*` | Simulated hub and boards: true positions and delays, noise, multipath outliers, the roster and modes |
 | `src/generator.hpp` | A small C++20 coroutine generator: the simulated hub produces its lines lazily, like the real one |
 | `src/json.*`, `src/util.*` | JSON for the result files; output, Ctrl+C, string helpers |
+| `src/devices.*` | The list of every board ever identified (`devices.json`), names, power source |
+| `gui/controller.*` | The window's worker: one session on a background thread, fed console lines; the state the window draws |
+| `gui/iso.hpp` | The isometric projection of the map |
+| `gui/ui.*` | The window (Dear ImGui) |
+| `gui/main_win32.cpp`, `gui/main_glfw.cpp` | Window and graphics setup: Win32 + Direct3D 11, or GLFW + OpenGL |
 | `tests/` | See *Status* |
 
 ## Troubleshooting

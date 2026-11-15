@@ -1,0 +1,500 @@
+#include "controller.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <format>
+
+#include "util.hpp"
+
+namespace ist::gui {
+
+// --------------------------------------------------------------------------
+// log
+// --------------------------------------------------------------------------
+
+namespace {
+const size_t LOG_MAX = 20000;
+}
+
+void LogSink::add(LogLine::Kind kind, std::string text) {
+    if (kind == LogLine::Kind::Out && (starts_with(text, "    hub ") || starts_with(text, "  @")))
+        kind = LogLine::Kind::Hub;
+    std::lock_guard lk(mu_);
+    lines_.push_back({kind, std::move(text)});
+    while (lines_.size() > LOG_MAX) {
+        lines_.pop_front();
+        ++dropped_;
+    }
+}
+
+std::vector<LogLine> LogSink::since(size_t from, size_t& total) const {
+    std::lock_guard lk(mu_);
+    total = dropped_ + lines_.size();
+    size_t start = from < dropped_ ? 0 : from - dropped_;
+    std::vector<LogLine> out;
+    for (size_t i = start; i < lines_.size(); ++i) out.push_back(lines_[i]);
+    return out;
+}
+
+void LogSink::clear() {
+    std::lock_guard lk(mu_);
+    dropped_ += lines_.size();
+    lines_.clear();
+}
+
+void LineBuf::put(char c) {
+    if (c == '\r') return;
+    if (c == '\n') {
+        sink_.add(kind_, std::move(cur_));
+        cur_.clear();
+    } else {
+        cur_ += c;
+    }
+}
+
+LineBuf::int_type LineBuf::overflow(int_type c) {
+    if (c == traits_type::eof()) return traits_type::not_eof(c);
+    std::lock_guard lk(mu_);
+    put(static_cast<char>(c));
+    return c;
+}
+
+std::streamsize LineBuf::xsputn(const char* s, std::streamsize n) {
+    std::lock_guard lk(mu_);
+    for (std::streamsize i = 0; i < n; ++i) put(s[i]);
+    return n;
+}
+
+int LineBuf::sync() { return 0; }  // partial lines wait for their end
+
+// --------------------------------------------------------------------------
+// options
+// --------------------------------------------------------------------------
+
+std::string gui_usage() {
+    return "usage: istgui [--ble [NAME] | --port PORT | --sim N] [--out OUT] [--demo]\n"
+           "              [--screenshot FILE [--after SECONDS]]\n"
+           "\n"
+           "istgui: the window of istcal. Map of the hub, anchors and tags, buttons for\n"
+           "scan, tracking and calibration, the devices seen so far, and the same console\n"
+           "as `istcal console`.\n"
+           "\n"
+           "  --ble [NAME]       connect over Bluetooth at start (default ist-hub)\n"
+           "  --port PORT        connect over USB at start (the hub's serial port)\n"
+           "  --sim N            connect to the simulator at start (ANCHORS,TAGS, e.g. 2,1)\n"
+           "  --out OUT          output folder (default cal_out, shared with istcal)\n"
+           "  --demo             after connecting: field calibration, then tracking\n"
+           "  --screenshot FILE  save the window as a .bmp and quit (after --after seconds, default 6)\n";
+}
+
+GuiOptions parse_gui_args(const std::vector<std::string>& argv) {
+    GuiOptions o;
+    auto fail = [](const std::string& m) { throw UsageError(m, gui_usage()); };
+    auto set_link = [&](LinkSpec::Kind k, std::string target) {
+        if (o.link) fail("only one of --ble, --port and --sim may be given");
+        LinkSpec s;
+        s.kind = k;
+        s.target = std::move(target);
+        o.link = s;
+    };
+    int seed = 1;
+    bool fast = false;
+    for (size_t i = 0; i < argv.size(); ++i) {
+        std::string a = argv[i];
+        std::optional<std::string> inl;
+        if (auto eq = a.find('='); eq != std::string::npos && starts_with(a, "--")) {
+            inl = a.substr(eq + 1);
+            a = a.substr(0, eq);
+        }
+        auto value = [&]() -> std::string {
+            if (inl) return *inl;
+            if (i + 1 >= argv.size()) fail(std::format("argument {}: expected one argument", a));
+            return argv[++i];
+        };
+        if (a == "-h" || a == "--help") {
+            o.help = true;
+        } else if (a == "--ble") {
+            std::string t = inl ? *inl : "";
+            if (!inl && i + 1 < argv.size() && !starts_with(argv[i + 1], "-")) t = argv[++i];
+            set_link(LinkSpec::Kind::Ble, t.empty() ? "ist-hub" : t);
+        } else if (a == "--port") {
+            set_link(LinkSpec::Kind::Usb, value());
+        } else if (a == "--sim") {
+            set_link(LinkSpec::Kind::Sim, value());
+        } else if (a == "--out") {
+            o.out = value();
+        } else if (a == "--demo") {
+            o.demo = true;
+        } else if (a == "--screenshot") {
+            o.screenshot = value();
+        } else if (a == "--after") {
+            double d;
+            if (!parse_double(value(), d) || d < 0) fail("argument --after: expected seconds");
+            o.after = d;
+        } else if (a == "--seed") {
+            long long v;
+            if (!parse_int(value(), v)) fail("argument --seed: expected a number");
+            seed = static_cast<int>(v);
+        } else if (a == "--fast") {
+            fast = true;
+        } else {
+            fail("unrecognized arguments: " + argv[i]);
+        }
+    }
+    if (o.link) {
+        o.link->seed = seed;
+        o.link->fast = fast;
+    }
+    if (o.demo && !o.link) fail("--demo needs --ble, --port or --sim");
+    return o;
+}
+
+std::string quote(const std::string& w) {
+    if (w.empty()) return "\"\"";
+    bool plain = std::none_of(w.begin(), w.end(), [](char c) { return c == ' ' || c == '\t' || c == '"' || c == '\''; });
+    if (plain) return w;
+    std::string out = "\"";
+    for (char c : w) {
+        if (c == '"' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out + "\"";
+}
+
+// --------------------------------------------------------------------------
+// controller
+// --------------------------------------------------------------------------
+
+Controller::Controller(fs::path out, bool capture_output) : out_(std::move(out)) {
+    std::error_code ec;
+    fs::create_directories(out_, ec);
+    offline_.load(out_ / "devices.json");
+    if (capture_output) {
+        prev_out_ = set_output(&out_stream_, &err_stream_);
+        captured_ = true;
+    }
+    thread_ = std::thread([this] { worker(); });
+}
+
+Controller::~Controller() {
+    {
+        std::lock_guard lk(mu_);
+        quit_ = true;
+        jobs_.clear();
+        if (running_) raise_interrupt();
+    }
+    cv_.notify_all();
+    if (thread_.joinable()) thread_.join();
+    if (captured_) set_output(prev_out_.first, prev_out_.second);
+}
+
+void Controller::post(std::string name, std::function<void()> job) {
+    {
+        std::lock_guard lk(mu_);
+        jobs_.emplace_back(std::move(name), std::move(job));
+    }
+    cv_.notify_all();
+}
+
+bool Controller::busy() const {
+    std::lock_guard lk(mu_);
+    return running_ || !jobs_.empty();
+}
+
+bool Controller::wait_idle(double timeout) {
+    double end = now() + timeout;
+    while (now() < end) {
+        if (!busy()) return true;
+        sleep_s(0.02);
+    }
+    return false;
+}
+
+void Controller::stop() {
+    std::lock_guard lk(mu_);
+    jobs_.clear();
+    if (running_) raise_interrupt();
+}
+
+DeviceRegistry& Controller::registry() { return session_ ? session_->devices : offline_; }
+
+void Controller::worker() {
+    std::unique_lock lk(mu_);
+    while (true) {
+        cv_.wait_for(lk, std::chrono::milliseconds(250), [&] { return quit_ || !jobs_.empty(); });
+        if (quit_) break;
+        if (jobs_.empty()) {
+            // A link that went away while nothing ran.
+            if (session_ && link_ && !link_->alive) {
+                snap_.last_error = std::format("the {} link to the hub was lost", link_->name);
+                lk.unlock();
+                error_line(snap_.last_error);
+                teardown();
+                lk.lock();
+            }
+            continue;
+        }
+        auto [name, job] = std::move(jobs_.front());
+        jobs_.pop_front();
+        running_ = true;
+        snap_.busy = true;
+        snap_.job = name;
+        lk.unlock();
+        clear_interrupt();
+        try {
+            job();
+        } catch (const Abort& e) {
+            error_line(e.what());
+        } catch (const Interrupted&) {
+            say("interrupted");
+        } catch (const std::exception& e) {
+            error_line(e.what());
+        }
+        clear_interrupt();
+        if (session_ && link_ && !link_->alive) {
+            error_line(std::format("the {} link to the hub was lost", link_->name));
+            teardown();
+        }
+        lk.lock();
+        running_ = false;
+        snap_.busy = !jobs_.empty();
+        snap_.job.clear();
+    }
+    lk.unlock();
+    teardown();
+}
+
+void Controller::attach(Session& s) {
+    s.on_message = [this](const Message& m) {
+        std::lock_guard lk(mu_);
+        double t = now();
+        if (auto r = std::get_if<Range>(&m)) {
+            snap_.heard[r->init] = t;
+            snap_.heard[r->resp] = t;
+        } else if (auto b = std::get_if<Board>(&m)) {
+            snap_.heard[b->addr] = t;
+        } else if (auto id = std::get_if<Identity>(&m)) {
+            snap_.heard[id->addr] = t;
+            snap_.hub_hwid = id->hwid;
+        } else if (auto sm = as_simple(m, 'M')) {
+            snap_.mode = sm->fields.empty() ? std::vector<std::string>{"?"} : sm->fields;
+        }
+    };
+    s.on_roster = [this](const std::vector<Board>& roster) {
+        std::lock_guard lk(mu_);
+        snap_.roster = roster;
+        snap_.roster_time = now();
+        for (auto& b : roster)
+            if (b.role == "hub") snap_.hub_hwid = b.hwid;
+    };
+    s.on_track = [this](const TrackEvent& ev) {
+        std::lock_guard lk(mu_);
+        switch (ev.kind) {
+            case TrackEvent::Kind::Start:
+                snap_.tracking = true;
+                snap_.dim = ev.dim;
+                if (ev.fixed != snap_.fixed) ++snap_.layout_gen;
+                snap_.fixed = ev.fixed;
+                snap_.fixed_raw = ev.fixed_raw;
+                snap_.tags.clear();
+                for (int t : ev.tags) snap_.tags[t].addr = t;
+                break;
+            case TrackEvent::Kind::Cycle: {
+                TagView& v = snap_.tags[ev.tag];
+                v.addr = ev.tag;
+                v.ranges = ev.ranges;
+                v.t = ev.t;
+                v.wall = now();
+                v.method = ev.method;
+                if (ev.pos) v.pos = ev.pos;
+                if (ev.pos_raw) v.pos_raw = ev.pos_raw;
+                if (auto p = ev.pos ? ev.pos : ev.pos_raw) {
+                    v.trail.push_back(*p);
+                    while (v.trail.size() > trail_length) v.trail.pop_front();
+                }
+                break;
+            }
+            case TrackEvent::Kind::Stop: snap_.tracking = false; break;
+        }
+    };
+}
+
+void Controller::update_layout_locked(Session& s) {
+    FixedPositions fp;
+    try {
+        fp = fixed_positions(s, {}, true);
+    } catch (const std::exception&) {
+        return;
+    }
+    if (fp.on != snap_.fixed) ++snap_.layout_gen;
+    snap_.fixed = fp.on;
+    snap_.fixed_raw = fp.off;
+    snap_.fixed_source = fp.source;
+    int n = static_cast<int>(fp.on.size());
+    int most = n >= 2 ? max_dim(n - 1) : 0;
+    snap_.dim = fp.dim ? std::min(*fp.dim, most) : most;
+}
+
+void Controller::refresh_layout() {
+    post("refresh", [this] {
+        std::lock_guard lk(mu_);
+        if (session_) update_layout_locked(*session_);
+    });
+}
+
+void Controller::clear_trails() {
+    std::lock_guard lk(mu_);
+    for (auto& [a, t] : snap_.tags) t.trail.clear();
+}
+
+void Controller::teardown() {
+    std::unique_ptr<Session> s;
+    std::shared_ptr<Link> l;
+    {
+        std::lock_guard lk(mu_);
+        s = std::move(session_);
+        l = std::move(link_);
+        bool was = snap_.connected;
+        snap_.connected = false;
+        snap_.connecting = false;
+        snap_.tracking = false;
+        snap_.mode = {"?"};
+        offline_.load(out_ / "devices.json");
+        if (!was && !s) return;
+    }
+    if (s) {
+        s->on_message = {};
+        s->on_roster = {};
+        s->on_track = {};
+        s->close();
+    }
+    if (l) l->close();
+    say("disconnected");
+}
+
+void Controller::connect(const LinkSpec& spec) {
+    {
+        std::lock_guard lk(mu_);
+        snap_.connecting = true;
+        snap_.last_error.clear();
+    }
+    std::string what = spec.kind == LinkSpec::Kind::Ble   ? "Bluetooth " + spec.target
+                       : spec.kind == LinkSpec::Kind::Usb ? "USB " + (spec.target.empty() ? std::string("(find the hub)") : spec.target)
+                                                          : "simulator " + spec.target;
+    log_.add(LogLine::Kind::Command, "connect " + what);
+    post("connect", [this, spec, what] {
+        if (session_) teardown();
+        Args a = parser.defaults("console");
+        a.out = out_.string();
+        a.seed = spec.seed;
+        a.fast = spec.fast;
+        if (spec.kind == LinkSpec::Kind::Ble) a.ble = spec.target.empty() ? std::string("ist-hub") : spec.target;
+        if (spec.kind == LinkSpec::Kind::Usb) a.port = spec.target;
+        if (spec.kind == LinkSpec::Kind::Sim) a.sim = spec.target.empty() ? std::string("2,1") : spec.target;
+        std::shared_ptr<Link> link;
+        try {
+            link = open_link(a);
+        } catch (const std::exception& e) {
+            std::lock_guard lk(mu_);
+            snap_.connecting = false;
+            snap_.last_error = e.what();
+            throw;
+        }
+        auto s = std::make_unique<Session>(link, out_, "gui", false);
+        attach(*s);
+        {
+            std::lock_guard lk(mu_);
+            link_ = link;
+            session_ = std::move(s);
+            snap_.connected = true;
+            snap_.connecting = false;
+            snap_.link_name = link->name;
+            if (auto b = std::dynamic_pointer_cast<BleLink>(link))
+                snap_.link_text = std::format("{} ({})", b->target, b->address);
+            else
+                snap_.link_text = what;
+            snap_.roster.clear();
+            snap_.tags.clear();
+            snap_.heard.clear();
+            snap_.run_dir = session_->run_dir;
+        }
+        say(std::format("connected over {}", link->name));
+        cmd_status(*session_, a);
+        std::lock_guard lk(mu_);
+        update_layout_locked(*session_);
+    });
+}
+
+void Controller::disconnect() {
+    stop();
+    post("disconnect", [this] {
+        Session* s = nullptr;
+        std::string mode;
+        {
+            std::lock_guard lk(mu_);
+            s = session_.get();
+            mode = snap_.mode.empty() ? "?" : snap_.mode[0];
+        }
+        if (s && link_ && link_->alive && mode != "idle") s->stop_hub(1.0);
+        teardown();
+    });
+}
+
+bool Controller::command(const std::string& line_) {
+    std::string line = trim(line_);
+    if (line.empty()) return false;
+    {
+        std::lock_guard lk(mu_);
+        if (!snap_.connected && !snap_.connecting) {
+            log_.add(LogLine::Kind::Err, "error: not connected: connect to the hub first");
+            return false;
+        }
+    }
+    log_.add(LogLine::Kind::Command, "ist> " + line);
+    post(line, [this, line] {
+        if (!session_) throw Abort("not connected");
+        auto words = split_ws(line);
+        std::string w0 = words.empty() ? "" : lower(words[0]);
+        if (w0 == "quit" || w0 == "exit" || w0 == "q") {
+            teardown();
+            return;
+        }
+        console_line(*session_, parser, line);
+        std::lock_guard lk(mu_);
+        snap_.run_dir = session_ ? session_->run_dir : fs::path();
+        // After a track the map keeps the positions the tracking used (they
+        // may come from --anchor); after anything else, re-read them.
+        if (session_ && w0 != "track") update_layout_locked(*session_);
+    });
+    return true;
+}
+
+std::optional<std::string> Controller::rename(const std::string& hwid, const std::string& label) {
+    std::lock_guard lk(mu_);
+    try {
+        DeviceRegistry& r = registry();
+        r.set_label(hwid, label);
+        r.save();
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> Controller::forget(const std::string& hwid) {
+    std::lock_guard lk(mu_);
+    DeviceRegistry& r = registry();
+    if (!r.forget(hwid)) return "no such device";
+    r.save();
+    return std::nullopt;
+}
+
+Snapshot Controller::snapshot() const {
+    std::lock_guard lk(mu_);
+    Snapshot s = snap_;
+    s.busy = running_ || !jobs_.empty();
+    s.devices = (session_ ? session_->devices : offline_).records();
+    return s;
+}
+
+}  // namespace ist::gui

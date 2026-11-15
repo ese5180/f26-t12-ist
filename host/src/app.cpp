@@ -6,6 +6,7 @@
 #include <iostream>
 #include <limits>
 #include <set>
+#include <ctime>
 #include <sstream>
 
 #include "sim.hpp"
@@ -71,6 +72,7 @@ Session::Session(std::shared_ptr<Link> l, fs::path o, const std::string& command
     fs::create_directories(out);
     begin(command);
     load_roster();
+    devices.load(out / "devices.json");
     set_verbose(v);
 }
 
@@ -127,6 +129,9 @@ void Session::save_roster() {
     std::string data = a.dump(2);
     write_text(out / "roster.json", data);
     write_text(run_dir / "roster.json", data);
+    devices.refresh(roster);
+    devices.save();
+    if (on_roster) on_roster(roster);
 }
 
 Board& Session::board(const std::string& key_) {
@@ -136,8 +141,14 @@ Board& Session::board(const std::string& key_) {
         for (auto& x : roster) same_role += x.role == b.role;
         if (key == b.name || key == hex4(b.addr) || (key == b.role && same_role == 1)) return b;
     }
+    if (auto r = devices.by_label(key))
+        for (auto& b : roster)
+            if (b.hwid == r->hwid) return b;
     std::vector<std::string> n;
-    for (auto& b : roster) n.push_back(b.name);
+    for (auto& b : roster) {
+        auto r = devices.find(b.hwid);
+        n.push_back(r && !r->label.empty() ? std::format("{} ({})", b.name, r->label) : b.name);
+    }
     throw Abort(std::format("unknown board '{}'; identified: {}", key, join(n, ", ")));
 }
 
@@ -200,6 +211,7 @@ std::vector<Message> Session::run(const std::string& cmd, const Done& done, doub
         auto msg = parse_line(*line, now());
         if (!msg) continue;
         last = now();
+        if (on_message) on_message(*msg);
         if (auto e = as_simple(*msg, 'E')) {
             std::string text = join(e->fields, " ");
             if (text.find("unknown command") != std::string::npos && !words.empty() && words[0] == "mode")
@@ -225,7 +237,8 @@ void Session::stop_hub(double wait) {
         auto line = link->read_line(0.1);
         if (!line) continue;
         quiet = now();
-        auto m = parse_line(*line);
+        auto m = parse_line(*line, now());
+        if (m && on_message) on_message(*m);
         // @T is followed by @M idle when a mode was running.
         if (m && (as_simple(*m, 'T') || as_simple(*m, 'M', "idle"))) end = std::min(end, now() + 0.3);
     }
@@ -255,6 +268,7 @@ std::vector<Board>& Session::identify(int rounds, bool quiet) {
     }
     roster = boards;
     assign_names(roster);
+    devices.seen(roster, now(), link->name);
     save_roster();
     if (!quiet) print_roster(*this);
     return roster;
@@ -298,9 +312,11 @@ void print_roster(Session& s) {
     for (auto b : sorted) {
         auto fac = b->factory_delay();
         std::string pos = b->has_pos ? std::format("{} {} {}", b->pos_mm[0], b->pos_mm[1], b->pos_mm[2]) : "-";
-        say(std::format("  {:<9} {:04x}  {:<7} {:<17} {:>6} {:>7} {:>10}  {}", b->name, b->addr, b->role,
+        auto rec = s.devices.find(b->hwid);
+        std::string label = rec && !rec->label.empty() ? std::format("  \"{}\"", rec->label) : "";
+        say(std::format("  {:<9} {:04x}  {:<7} {:<17} {:>6} {:>7} {:>10}  {}{}", b->name, b->addr, b->role,
                         b->hwid, b->delay, fac ? std::to_string(*fac) : "-",
-                        b->cal_id ? std::to_string(b->cal_id) : "-", pos));
+                        b->cal_id ? std::to_string(b->cal_id) : "-", pos, label));
     }
     int na = static_cast<int>(s.anchors().size()), nt = static_cast<int>(s.tags().size());
     int dim = max_dim(na);
@@ -1002,16 +1018,12 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
 
 namespace {
 
-struct Places {
-    std::map<int, Vec3> on, off;
-    std::optional<int> dim;
-    std::string source;
-};
+using Places = FixedPositions;
 
 // Positions of the fixed boards for tracking. Positions given by hand
 // (--anchor) win, then the saved field calibration, then what the boards
 // themselves have stored.
-Places anchor_positions(Session& s, const std::map<int, Vec3>& manual) {
+Places anchor_positions(Session& s, const std::map<int, Vec3>& manual, bool quiet = false) {
     Places r;
     std::vector<std::string> source;
     auto lay = load_layout(s);
@@ -1034,7 +1046,7 @@ Places anchor_positions(Session& s, const std::map<int, Vec3>& manual) {
                     int addr = to_int(a, 16);
                     if (nowd.count(addr) && nowd[addr] != v.as_int()) changed = true;
                 }
-            if (changed) warn("the antenna delays changed since the field calibration: run `field` again");
+            if (changed && !quiet) warn("the antenna delays changed since the field calibration: run `field` again");
         }
     }
     bool stored = false;
@@ -1122,6 +1134,10 @@ double dist_dim(const Vec3& a, const Vec3& b, int dim) {
 
 }  // namespace
 
+FixedPositions fixed_positions(Session& s, const std::vector<std::string>& manual, bool quiet) {
+    return anchor_positions(s, parse_named(s, manual, "--anchor"), quiet);
+}
+
 std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     identify_briefly(s);
     std::vector<Board*> tags;
@@ -1185,6 +1201,15 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     if (dim)
         for (auto& v : variants)
             for (auto t : tags) trackers[v].emplace(t->addr, Tracker(dim, args.tag_z, !args.no_ekf));
+    if (s.on_track) {
+        TrackEvent ev;
+        ev.kind = TrackEvent::Kind::Start;
+        ev.dim = dim;
+        ev.fixed = pl.on;
+        ev.fixed_raw = pl.off;
+        for (auto t : tags) ev.tags.push_back(t->addr);
+        s.on_track(ev);
+    }
     std::map<int, std::vector<Range>> pending;
     for (auto t : tags) pending[t->addr];
     std::map<int, double> last_print, last_push;
@@ -1219,7 +1244,14 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
         double t_now = cycle * period;
         double lp = last_print.count(tag) ? last_print[tag] : -1e9;
         bool show = t_now - lp >= args.every;
+        TrackEvent ev;
+        ev.kind = TrackEvent::Kind::Cycle;
+        ev.dim = dim;
+        ev.tag = tag;
+        ev.t = t_now;
+        for (auto& r : rs) ev.ranges.emplace_back(r.resp, r.m());
         if (!dim) {
+            if (s.on_track) s.on_track(ev);
             if (show && !rs.empty()) {
                 last_print[tag] = t_now;
                 std::vector<std::string> parts;
@@ -1248,6 +1280,11 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
             f << std::format("{:.3f},{},{},{},{:.3f},{:.3f},{:.3f},{},{:.3f},{:.3f},{}\r\n", row.t, row.cycle, row.tag,
                              row.cal, row.pos[0], row.pos[1], row.pos[2], row.ranges, row.rms, row.off, row.method);
         }
+        for (auto& [v, e] : est) {
+            (v == "on" ? ev.pos : ev.pos_raw) = e.pos;
+            if (ev.method.empty() || v == "on") ev.method = e.method;
+        }
+        if (s.on_track) s.on_track(ev);
         if (est.empty()) return;
         auto find_est = [&](const std::string& v) -> const Estimate* {
             for (auto& [k2, e] : est)
@@ -1284,6 +1321,12 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     auto finish = [&] {
         f.close();
         write_ranges(s, all_ranges, "track_ranges.csv");
+        if (s.on_track) {
+            TrackEvent ev;
+            ev.kind = TrackEvent::Kind::Stop;
+            ev.dim = dim;
+            s.on_track(ev);
+        }
     };
     try {
         s.run(cmd, done, 5.0, on_msg);
@@ -1328,10 +1371,11 @@ int stream(Session& s, const std::optional<std::string>& cmd, double seconds, do
                 if (!seconds && tn - last > (long_cmd ? 8.0 : quiet_after)) break;
                 continue;
             }
-            auto m = parse_line(*line);
+            auto m = parse_line(*line, now());
             if (!m) continue;
             last = now();
             ++n;
+            if (s.on_message) s.on_message(*m);
             if (!s.verbose) say("  " + trim(line->substr(line->find('@'))));
             auto sm = std::get_if<Simple>(&*m);
             if (!sm) continue;
@@ -1371,6 +1415,7 @@ static const char* CONSOLE_HELP = R"(Commands of this program (each takes the op
   field [...]          field calibration mode: positions of the hub and anchors
   ring [...]           range all pairs and print statistics
   idle                 put the hub back in idle
+  devices [...]        every board ever identified; --name BOARD=NAME names one
   verbose on|off       show every line to and from the hub
   help, quit
 
@@ -1401,6 +1446,106 @@ static std::optional<std::string> read_console(const std::string& prompt) {
     }
 }
 
+bool console_line(Session& s, const Parser& parser, const std::string& typed) {
+    std::string line = trim(typed);
+    if (line.empty()) return true;
+    std::vector<std::string> words;
+    try {
+        words = shell_split(line);
+    } catch (const std::invalid_argument& e) {
+        error_line(e.what());
+        return true;
+    }
+    if (words.empty()) return true;
+    std::string word = lower(words[0]);
+    if (word == "quit" || word == "exit" || word == "q") return false;
+    if (word == "help" || word == "?") {
+        say(CONSOLE_HELP);
+        return true;
+    }
+    if (word == "verbose") {
+        s.set_verbose(!(words.size() > 1 && words[1] == "off"));
+        say(std::format("verbose {}", s.verbose ? "on" : "off"));
+        return true;
+    }
+    try {
+        if (is_command(word) && word != "console") {
+            Args sub;
+            try {
+                sub = parser.parse(words);
+            } catch (const HelpRequested& h) {
+                out() << h.text << std::flush;
+                return true;
+            } catch (const UsageError& e) {
+                err() << e.usage << "\nistcal: error: " << e.what() << "\n" << std::flush;
+                return true;
+            }
+            if (sub.command == "devices") {
+                cmd_devices(s.devices, s.roster, sub);
+                return true;
+            }
+            s.begin(sub.command);
+            dispatch(s, sub, parser);
+        } else {
+            stream(s, word == "hub" ? trim(line.substr(3)) : line);
+        }
+    } catch (const Abort& e) {
+        error_line(e.what());
+    } catch (const Interrupted&) {
+        say("\ninterrupted: stopping the hub");
+        s.stop_hub();
+    }
+    return true;
+}
+
+void cmd_devices(DeviceRegistry& reg, const std::vector<Board>& roster, const Args& a) {
+    bool changed = false;
+    for (auto& item : a.name) {
+        auto eq = item.find('=');
+        if (eq == std::string::npos) throw Abort(std::format("--name '{}': expected board=name, e.g. anchor1=stage-left", item));
+        std::string hw = reg.resolve(item.substr(0, eq), roster);
+        reg.set_label(hw, item.substr(eq + 1));
+        auto r = reg.find(hw);
+        say(r->label.empty() ? std::format("{} {}: name removed", r->role, hw)
+                             : std::format("{} {}: named '{}'", r->role, hw, r->label));
+        changed = true;
+    }
+    for (auto& key : a.forget) {
+        std::string hw = reg.resolve(key, roster);
+        reg.forget(hw);
+        say(std::format("{}: forgotten", hw));
+        changed = true;
+    }
+    if (changed) reg.save();
+    auto recs = reg.records();
+    say(std::format("{} device(s) seen{}:", recs.size(), reg.path().empty() ? "" : " (" + reg.path().string() + ")"));
+    if (recs.empty()) {
+        say("  none yet: run scan");
+        return;
+    }
+    say(std::format("  {:<16} {:<7} {:<5} {:<17} {:<9} {:<8} {:<19} {:>5}  {}", "name", "role", "addr", "hardware id",
+                    "power", "in roster", "last seen", "scans", "firmware"));
+    for (auto& r : recs) {
+        bool live = std::any_of(roster.begin(), roster.end(), [&](auto& b) { return b.hwid == r.hwid; });
+        std::string when = "-";
+        if (r.last_seen > 0) {
+            std::time_t tt = static_cast<std::time_t>(r.last_seen);
+            std::tm tm{};
+#ifdef _WIN32
+            localtime_s(&tm, &tt);
+#else
+            localtime_r(&tt, &tm);
+#endif
+            char buf[32];
+            std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tm);
+            when = buf;
+        }
+        say(std::format("  {:<16} {:<7} {:04x}  {:<17} {:<9} {:<8} {:<19} {:>5}  {}", r.display(), r.role, r.addr,
+                        r.hwid, power_name(r.power()), live ? "yes" : "no", when, r.scans,
+                        r.version.empty() ? "-" : r.version));
+    }
+}
+
 void cmd_console(Session& s, const Args& args, const Parser& parser, InputFn input) {
     if (!input) input = read_console;
     say(std::format("connected over {}. Type `help` for the commands, `quit` to leave.", s.link->name));
@@ -1413,50 +1558,7 @@ void cmd_console(Session& s, const Args& args, const Parser& parser, InputFn inp
         auto got = input("ist> ");
         if (!got) break;
         clear_interrupt();
-        std::string line = trim(*got);
-        if (line.empty()) continue;
-        std::vector<std::string> words;
-        try {
-            words = shell_split(line);
-        } catch (const std::invalid_argument& e) {
-            error_line(e.what());
-            continue;
-        }
-        if (words.empty()) continue;
-        std::string word = lower(words[0]);
-        if (word == "quit" || word == "exit" || word == "q") break;
-        if (word == "help" || word == "?") {
-            say(CONSOLE_HELP);
-            continue;
-        }
-        if (word == "verbose") {
-            s.set_verbose(!(words.size() > 1 && words[1] == "off"));
-            say(std::format("verbose {}", s.verbose ? "on" : "off"));
-            continue;
-        }
-        try {
-            if (is_command(word) && word != "console") {
-                Args sub;
-                try {
-                    sub = parser.parse(words);
-                } catch (const HelpRequested& h) {
-                    out() << h.text << std::flush;
-                    continue;
-                } catch (const UsageError& e) {
-                    err() << e.usage << "\nistcal: error: " << e.what() << "\n" << std::flush;
-                    continue;
-                }
-                s.begin(sub.command);
-                dispatch(s, sub, parser);
-            } else {
-                stream(s, word == "hub" ? trim(line.substr(3)) : line);
-            }
-        } catch (const Abort& e) {
-            error_line(e.what());
-        } catch (const Interrupted&) {
-            say("\ninterrupted: stopping the hub");
-            s.stop_hub();
-        }
+        if (!console_line(s, parser, *got)) break;
     }
     if (!s.link->alive) error_line(std::format("the {} link to the hub was lost", s.link->name));
 }
@@ -1526,6 +1628,8 @@ void dispatch(Session& s, const Args& a, const Parser& parser) {
         cmd_log(s, a);
     } else if (c == "console") {
         cmd_console(s, a, parser);
+    } else if (c == "devices") {
+        cmd_devices(s.devices, s.roster, a);
     } else if (c == "all") {
         say("== bench calibration ==");
         Args b = parser.defaults("bench");
@@ -1560,6 +1664,26 @@ int run_main(const std::vector<std::string>& argv) {
     } catch (const UsageError& e) {
         err() << e.usage << "\nistcal: error: " << e.what() << "\n" << std::flush;
         return 2;
+    }
+    if (args.command == "devices") {  // the saved list: no hub needed
+        try {
+            DeviceRegistry reg;
+            reg.load(fs::path(args.out) / "devices.json");
+            std::vector<Board> roster;
+            fs::path rp = fs::path(args.out) / "roster.json";
+            if (fs::exists(rp)) {
+                try {
+                    Json j = Json::parse(read_text(rp));
+                    for (auto& d : j.elements()) roster.push_back(Board::from_json(d));
+                } catch (const std::exception&) {
+                }
+            }
+            cmd_devices(reg, roster, args);
+        } catch (const Abort& e) {
+            error_line(e.what());
+            return 1;
+        }
+        return 0;
     }
     std::shared_ptr<Link> link;
     try {
