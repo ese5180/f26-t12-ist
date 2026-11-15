@@ -1,0 +1,55 @@
+ 1 ST-on   3.1205 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.06 s after ST off  PASS
+ 2 ST-on   6.6481 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.08 s after ST off  PASS
+ 3 ST-on  10.1606 s  INT pulses 1  CH2->CH3 0.66 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.02 s after ST off  PASS
+ 4 ST-on  13.6908 s  INT pulses 1  CH2->CH3 0.64 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.04 s after ST off  PASS
+ 5 ST-on  17.2218 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.06 s after ST off  PASS
+ 6 ST-on  20.7409 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.10 s after ST off  PASS
+ 7 ST-on  24.2435 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.05 s after ST off  PASS
+ 8 ST-on  27.7610 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.08 s after ST off  PASS
+ 9 ST-on  31.2631 s  INT pulses 1  CH2->CH3 0.66 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.03 s after ST off  PASS
+10 ST-on  34.7782 s  INT pulses 1  CH2->CH3 0.63 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.07 s after ST off  PASS
+11 ST-on  38.3048 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.09 s after ST off  PASS
+12 ST-on  41.8147 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.03 s after ST off  PASS
+13 ST-on  45.3234 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.07 s after ST off  PASS
+14 ST-on  48.8335 s  INT pulses 1  CH2->CH3 0.63 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.02 s after ST off  PASS
+15 ST-on  52.3565 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.04 s after ST off  PASS
+16 ST-on  55.8816 s  INT pulses 1  CH2->CH3 0.63 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.07 s after ST off  PASS
+17 ST-on  59.3938 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.01 s after ST off  PASS
+18 ST-on  62.9147 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.04 s after ST off  PASS
+19 ST-on  66.4352 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.07 s after ST off  PASS
+20 ST-on  69.9589 s  INT pulses 1  CH2->CH3 0.67 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.00 s after ST off  PASS
+21 ST-on  73.4621 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.05 s after ST off  PASS
+22 ST-on  76.9740 s  INT pulses 1  CH2->CH3 0.66 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.09 s after ST off  PASS
+23 ST-on  80.4891 s  INT pulses 1  CH2->CH3 0.63 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.03 s after ST off  PASS
+24 ST-on  84.0122 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.05 s after ST off  PASS
+25 ST-on  87.5292 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.09 s after ST off  PASS
+26 ST-on   2.5856 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.01 s after ST off  PASS
+27 ST-on   6.1171 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.03 s after ST off  PASS
+28 ST-on   9.6416 s  INT pulses 1  CH2->CH3 0.65 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.06 s after ST off  PASS
+29 ST-on  13.1654 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.09 s after ST off  PASS
+30 ST-on  16.6815 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.02 s after ST off  PASS
+31 ST-on  20.2114 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.04 s after ST off  PASS
+32 ST-on  23.7199 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.09 s after ST off  PASS
+33 ST-on  27.2507 s  INT pulses 1  CH2->CH3 0.65 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.01 s after ST off  PASS
+34 ST-on  30.7776 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.03 s after ST off  PASS
+35 ST-on  34.2869 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.08 s after ST off  PASS
+36 ST-on  37.8037 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.01 s after ST off  PASS
+37 ST-on  41.3262 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.04 s after ST off  PASS
+38 ST-on  44.8449 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.07 s after ST off  PASS
+39 ST-on  48.3709 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.05 s after last INT, 1.95 s after ST off  PASS
+40 ST-on  51.8791 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.04 s after ST off  PASS
+41 ST-on  55.3955 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.08 s after ST off  PASS
+42 ST-on  58.9162 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.01 s after ST off  PASS
+43 ST-on  62.4322 s  INT pulses 1  CH2->CH3 0.63 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.04 s after ST off  PASS
+44 ST-on  65.9338 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.09 s after ST off  PASS
+45 ST-on  69.4394 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.04 s after ST off  PASS
+46 ST-on  72.9616 s  INT pulses 1  CH2->CH3 0.63 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.07 s after ST off  PASS
+47 ST-on  76.4620 s  INT pulses 1  CH2->CH3 0.65 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.02 s after ST off  PASS
+48 ST-on  79.9876 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.04 s after ST off  PASS
+49 ST-on  83.5106 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.07 s after ST off  PASS
+50 ST-on  87.0307 s  INT pulses 1  CH2->CH3 0.62 ms  INT1_SRC 0x6A  CH3 fall: 2.20 s after last INT, 2.00 s after ST off  PASS
+
+Check C: 50/50 cycles pass
+CH2->CH3 latency ms: min 0.62 max 0.67
+CH3 fall after self-test end s: min 1.951 max 2.097
+CH3 hold after last INT s: min 2.051 max 2.203

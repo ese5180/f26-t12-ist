@@ -1,0 +1,10 @@
+alignment: capture = console +2.584 s
+phase 1 boot, gating off, still             10.00 Hz (150 wake-ups in 15 s) want 10 Hz  PASS
+phase 2 motion on, still                     1.00 Hz (15 wake-ups in 15 s) want 1 Hz  PASS
+phase 4 after mode bench, tracking again    10.00 Hz (150 wake-ups in 15 s) want 10 Hz  PASS
+phase 5 after tag reboot                    10.00 Hz (150 wake-ups in 15 s) want 10 Hz  PASS
+phase 3 self-test (wiggle substitute): 10 Hz again 0.077 s after the CH2 pulse  PASS
+        while moving (2 s hold): 10.00 Hz
+        still again after the hold: 1.01 Hz
+
+Check E: PASS

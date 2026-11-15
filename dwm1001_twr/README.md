@@ -88,7 +88,9 @@ Tags build with `CONFIG_TWR_LOW_POWER=y` by default: the DW1000 deep-sleeps betw
 tracking polls (`CONFIG_TWR_LP_DW_SLEEP`) and Bluetooth advertises every second
 instead of every 30-60 ms (`CONFIG_FLEET_BT_SLOW_ADV`). Add
 `-DCONFIG_TWR_LOW_POWER=n` for the baseline build. The tag shell adds `uwb lp`
-(counters) and `uwb sleeptest [cycles] [sleep_ms]` (deep-sleep self-test). The PPK2
+(counters) and `uwb sleeptest [cycles] [sleep_ms]` (deep-sleep self-test). A reset of
+the nRF52 alone can catch the DW1000 in deep sleep, where its reset pin does nothing; at
+boot the firmware then wakes it through chip select (`DW1000 was asleep at boot`). The PPK2
 measurement procedure is in [`docs/closed-loop-hil-plan.md`](../docs/closed-loop-hil-plan.md).
 
 ### Motion detection (tags) and motion gating
@@ -96,9 +98,13 @@ measurement procedure is in [`docs/closed-loop-hil-plan.md`](../docs/closed-loop
 `CONFIG_TWR_MOTION` (default on for tags and the hub, off on anchors) uses the
 DWM1001's LIS2DH12 through Zephyr's LIS2DH driver (devicetree alias `accel0`): 10 Hz,
 low power, ±2 g, high-pass filter on the interrupt path, any-motion interrupt on INT1
-above `CONFIG_TWR_MOTION_THS_MG` (250 mg). The CPU never polls the sensor; between
-interrupts there is no I2C traffic. A tag is `moving` from the first interrupt until
-`CONFIG_TWR_MOTION_HOLD_MS` (2 s) after the last. It prints `@X ok` / `@X missing` at boot
+above `CONFIG_TWR_MOTION_THS_MG` (250 mg), not latched, on the rising edge. The CPU never
+polls the sensor; between interrupts there is no I2C traffic. A tag is `moving` from the
+first interrupt until `CONFIG_TWR_MOTION_HOLD_MS` (2 s) after INT1 was last high. The bus
+runs at 100 kHz: on the DEV board only the nRF52's internal pull-ups hold it up, and
+400 kHz produced glitches and NACKs. If an interrupt is ever not followed by the driver's
+callback (a failed read), the trigger is re-armed (`@X rearm <rc>`). Saleae results:
+[`GeneratedFiles/saleae/RESULTS.md`](../GeneratedFiles/saleae/RESULTS.md). It prints `@X ok` / `@X missing` at boot
 (a missing sensor does not stop ranging) and `@X 1` / `@X 0` when `moving` changes, sends
 the state to the hub in its POLL, RESP and HELLO frames, and reports `uwb_moving` and
 `motion_events` in the Memfault heartbeat.
@@ -112,7 +118,7 @@ answering the hub, flags its POLL "still", and comes back in the first reachable
 after an interrupt (within one period). The hub expects no POLL in the slots it agreed
 to leave out, so they produce no `@F` or `@K`.
 
-Tag shell: `motion` prints `@X state <moving> <gating> <interrupts>`, and `motion selftest
+Tag shell: `motion` prints `@X state <moving> <gating> <triggers> <int1_isrs>`, and `motion selftest
 [ms]` turns on the LIS2DH12 self-test for `ms` (default 200) so the interrupt chain runs
 without anyone moving the board (`@X selftest <ms>`, then `@X selftest end`).
 

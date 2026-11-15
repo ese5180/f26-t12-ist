@@ -7,7 +7,7 @@
  * CTRL_REG4 (+/-2 g) from Kconfig; this file adds the high-pass filter on
  * the interrupt path (CTRL_REG2), the threshold (INT1_THS) and duration
  * (INT1_DURATION) and arms the any-motion trigger on INT1 (INT1_CFG,
- * CTRL_REG3, latched by CTRL_REG5). After that the bus is silent until the
+ * CTRL_REG3; not latched, see the overlay). After that the bus is silent until the
  * sensor interrupts: the driver then reads INT1_SRC once, which clears the
  * latch, and calls on_motion() on the system work queue.
  */
@@ -35,6 +35,8 @@
 #error "CONFIG_TWR_MOTION needs an enabled 'accel0' devicetree alias (LIS2DH12); see boards/decawave_dwm1001_dev.overlay"
 #endif
 
+#define LIS2DH_REG_WHO_AM_I 0x0f
+#define LIS2DH_WHO_AM_I 0x33
 #define LIS2DH_REG_REFERENCE 0x26
 #define LIS2DH_CTRL2_HPIS1 0x01 /* high-pass filter on the INT1 (IA1) path, normal mode */
 #define ST_DEFAULT_MS 200
@@ -53,10 +55,16 @@ static const struct gpio_dt_spec marks[MARK_COUNT] = { MARK(0), MARK(1), MARK(2)
 #define HAVE_MARKS 0
 #endif
 
+static const struct sensor_trigger trig = {
+	.type = SENSOR_TRIG_DELTA,
+	.chan = SENSOR_CHAN_ACCEL_XYZ,
+};
 static bool present;
 static atomic_t moving;
 static atomic_t gated; /* RAM only: 0 at every boot (MOT-06) */
-static atomic_t interrupts;
+static atomic_t interrupts; /* trigger handler calls */
+static atomic_t isr_count;  /* INT1 GPIO interrupts */
+static int64_t last_active; /* last interrupt, or INT1 seen still high */
 static K_SEM_DEFINE(motion_sem, 0, 1);
 static struct gpio_callback int1_cb;
 
@@ -70,6 +78,28 @@ static inline void mark(int i, int v)
 #endif
 }
 
+static void on_motion(const struct device *dev, const struct sensor_trigger *t);
+
+/* Safety net: when the driver's INT1_SRC read fails (an I2C NACK), it
+ * returns without re-arming the pin interrupt, and motion detection would
+ * stop for good. Each INT1 interrupt must be followed by a trigger call
+ * within REARM_MS; if not, arm the trigger again (I2C only in that case).
+ */
+#define REARM_MS 100
+static atomic_t triggers_at_isr;
+
+static void rearm_check(struct k_work *w)
+{
+	ARG_UNUSED(w);
+	if (atomic_get(&interrupts) == atomic_get(&triggers_at_isr)) {
+		int rc = sensor_trigger_set(accel, &trig, on_motion);
+
+		printk("@X rearm %d\n", rc);
+	}
+}
+
+static K_WORK_DELAYABLE_DEFINE(rearm_work, rearm_check);
+
 /* GPIO interrupt on INT1: only the CH2 marker. INT1 itself is inside the
  * module, so this pulse is where the Saleae timing chain starts.
  */
@@ -78,22 +108,45 @@ static void int1_isr(const struct device *dev, struct gpio_callback *cb, uint32_
 	ARG_UNUSED(dev);
 	ARG_UNUSED(cb);
 	ARG_UNUSED(pins);
+	atomic_inc(&isr_count);
+	atomic_set(&triggers_at_isr, atomic_get(&interrupts));
+	(void)k_work_reschedule(&rearm_work, K_MSEC(REARM_MS));
 	mark(MARK_INT, 1);
 	k_busy_wait(5);
 	mark(MARK_INT, 0);
 }
 
+/* Hold timer. INT1 (not latched) stays high while an axis is above the
+ * threshold and gives no new edge, so after an interrupt the pin is checked
+ * (a GPIO read, no I2C) every HOLD_CHECK_MS while it is high, and `moving`
+ * clears CONFIG_TWR_MOTION_HOLD_MS after it was last seen high.
+ */
+#define HOLD_CHECK_MS 50
+static void hold_expired(struct k_work *w);
+static K_WORK_DELAYABLE_DEFINE(hold_work, hold_expired);
+
 static void hold_expired(struct k_work *w)
 {
 	ARG_UNUSED(w);
+	int64_t now = k_uptime_get();
+
+	if (gpio_pin_get_dt(&int1) > 0) {
+		last_active = now;
+		(void)k_work_reschedule(&hold_work, K_MSEC(HOLD_CHECK_MS));
+		return;
+	}
+	int64_t left = last_active + CONFIG_TWR_MOTION_HOLD_MS - now;
+
+	if (left > 0) {
+		(void)k_work_reschedule(&hold_work, K_MSEC(left));
+		return;
+	}
 	if (atomic_cas(&moving, 1, 0)) {
 		mark(MARK_MOVING, 0);
 		fleet_set_moving(false);
 		printk("@X 0\n");
 	}
 }
-
-static K_WORK_DELAYABLE_DEFINE(hold_work, hold_expired);
 
 /* Any-motion trigger (system work queue, right after the driver read
  * INT1_SRC).
@@ -104,7 +157,8 @@ static void on_motion(const struct device *dev, const struct sensor_trigger *tri
 	ARG_UNUSED(trig);
 	atomic_inc(&interrupts);
 	fleet_record_motion_event();
-	(void)k_work_reschedule(&hold_work, K_MSEC(CONFIG_TWR_MOTION_HOLD_MS));
+	last_active = k_uptime_get();
+	(void)k_work_reschedule(&hold_work, K_MSEC(HOLD_CHECK_MS));
 	if (atomic_cas(&moving, 0, 1)) {
 		mark(MARK_MOVING, 1);
 		fleet_set_moving(true);
@@ -122,10 +176,6 @@ static int set_attr(enum sensor_attribute attr, int32_t v1, int32_t v2)
 
 static int configure(void)
 {
-	static const struct sensor_trigger trig = {
-		.type = SENSOR_TRIG_DELTA,
-		.chan = SENSOR_CHAN_ACCEL_XYZ,
-	};
 	/* INT1_THS: 16 mg per step at +/-2 g. The driver converts m/s^2 with
 	 * reg = 64 * (ums2 - 1) / g, rounding down; ask for just above the
 	 * step so it lands on `ths`.
@@ -169,12 +219,30 @@ void motion_init(void)
 #endif
 	mark(MARK_DW, 1); /* the DW1000 is on from reset */
 	fleet_set_moving(false);
-	if (!device_is_ready(accel)) {
-		/* The driver checks WHO_AM_I (0x33) at boot. Ranging goes on. */
-		printk("@X missing\n");
+
+	/* MOT-01: WHO_AM_I. On the DWM1001-DEV the first transfer after boot
+	 * (internal pull-ups just switched on) is NACKed, so retry a few times
+	 * before the driver, initialised only now (zephyr,deferred-init),
+	 * reads it again. A missing sensor does not stop ranging.
+	 */
+	uint8_t id = 0;
+	int rc = -ENODEV;
+
+	for (int i = 0; i < 5 && device_is_ready(accel_bus.bus); i++) {
+		rc = i2c_reg_read_byte_dt(&accel_bus, LIS2DH_REG_WHO_AM_I, &id);
+		if (rc == 0) {
+			break;
+		}
+		k_msleep(5);
+	}
+	if (rc != 0 || id != LIS2DH_WHO_AM_I) {
+		printk("@X missing (%d %02x)\n", rc, id);
 		return;
 	}
-	int rc = configure();
+	rc = device_init(accel);
+	if (rc == 0) {
+		rc = configure();
+	}
 
 	if (rc) {
 		printk("@X missing (%d)\n", rc);
@@ -240,7 +308,7 @@ static void selftest_end(struct k_work *w)
 static K_WORK_DELAYABLE_DEFINE(selftest_work, selftest_end);
 #endif
 
-/* `motion`: @X state <moving> <gating> <interrupts>
+/* `motion`: @X state <moving> <gating> <triggers> <int1_isrs>
  * `motion selftest [ms]`: LIS2DH12 self-test (positive direction) for ms,
  * so the interrupt chain runs without anyone moving the board (MOT-10).
  */
@@ -251,8 +319,9 @@ static int cmd_motion(const struct shell *sh, size_t argc, char **argv)
 		return -ENODEV;
 	}
 	if (argc == 1) {
-		shell_print(sh, "@X state %d %d %u", motion_moving(), motion_gated(),
-			    (unsigned int)atomic_get(&interrupts));
+		shell_print(sh, "@X state %d %d %u %u", motion_moving(), motion_gated(),
+			    (unsigned int)atomic_get(&interrupts),
+			    (unsigned int)atomic_get(&isr_count));
 		return 0;
 	}
 #if defined(CONFIG_TWR_MOTION_SELFTEST)

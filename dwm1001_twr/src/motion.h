@@ -13,7 +13,7 @@
  *   @X 1 | @X 0                 moving changed
  *   @X <addr> gating <0|1>      gating changed, or the hub set it
  *   @X selftest <ms> | @X selftest end
- *   @X state <moving> <gating> <interrupts>   (shell `motion`)
+ *   @X state <moving> <gating> <triggers> <int1_isrs>   (shell `motion`)
  */
 #pragma once
 

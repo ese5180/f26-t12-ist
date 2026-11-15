@@ -41,12 +41,31 @@
 };
 
 /* LIS2DH12 (I2C 0x19). Only INT1 (P0.25) reaches the nRF52, so the
- * any-motion interrupt goes there. The interrupt is latched in the sensor
- * until the driver reads INT1_SRC; a level interrupt cannot miss an event
- * that latches again before the pin is re-armed. (With anym-on-int1 the
- * driver arms that pin with int2-gpio-config.)
+ * any-motion interrupt goes there, not latched, on the rising edge: the pin
+ * is high while an axis is above the threshold, so a motion gives one
+ * interrupt per crossing (at most 5 per second at 10 Hz). Latched with a
+ * level interrupt, the sensor re-asserts INT1 as soon as INT1_SRC is read
+ * while the condition holds: an I2C storm, measured on the Saleae at one
+ * read every 0.3 ms, that also left the interrupt disabled for good.
+ * (With anym-on-int1 the driver arms that pin with int2-gpio-config.)
  */
+/* The accelerometer bus has no external pull-ups on this board, only the
+ * nRF52's internal ones (about 13 kOhm): too weak for 400 kHz rise times.
+ * At 400 kHz the Saleae showed SCL spikes and the LIS2DH12 NACKed about one
+ * transfer in a few hundred; 100 kHz (standard mode, 1 us rise time) is
+ * within spec. The bus carries a few bytes per motion event, so speed does
+ * not matter.
+ */
+&i2c0 {
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+};
+
 &lis2dh12 {
+	/* motion.c initialises it once the I2C bus has settled: the first
+	 * transfer right after boot is NACKed on this board.
+	 */
+	zephyr,deferred-init;
 	anym-on-int1;
-	int2-gpio-config = <LIS2DH_DT_GPIO_INT_LEVEL_HIGH>;
+	anym-no-latch;
+	int2-gpio-config = <LIS2DH_DT_GPIO_INT_EDGE_RISING>;
 };

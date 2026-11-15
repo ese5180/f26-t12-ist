@@ -111,6 +111,25 @@ int uwb_radio_init(uint8_t role)
 	}
 	uint32_t id = (uint32_t)dwt_readdevid();
 
+	if (id != 0xdeca0130U) {
+		/* A reset of the nRF52 alone (watchdog, OTA, J-Link, a crash) can
+		 * catch the DW1000 in DEEPSLEEP (low-power tags), where its reset
+		 * pin has no effect: wake it through chip select (a long read at
+		 * the 2 MHz start-up rate holds it low for over 500 us), then
+		 * reset it again. Found by HIL check E (tag rebooted while
+		 * tracking came up with "UWB unavailable").
+		 */
+		static uint8_t wake[160];
+
+		(void)dwt_spicswakeup(wake, sizeof(wake));
+		rc = dw_port_init();
+		if (rc) {
+			printk("DW1000 port initialization failed: %d\n", rc);
+			return rc;
+		}
+		id = (uint32_t)dwt_readdevid();
+		printk("DW1000 was asleep at boot: woken, ID 0x%08x\n", (unsigned int)id);
+	}
 	if (id != 0xdeca0130U || dwt_initialise(DWT_LOADUCODE) != DWT_SUCCESS) {
 		printk("DW1000 initialization failed (ID 0x%08x)\n", (unsigned int)id);
 		return -EIO;

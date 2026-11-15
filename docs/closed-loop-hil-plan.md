@@ -7,7 +7,7 @@ roles, NCS v3.4.0).
 
 | Part | Feature | Verified with | Status |
 | --- | --- | --- | --- |
-| 1 | LIS2DH12 motion detection on the tag; motion gating **off at boot, enabled only by the hub** | Saleae: I2C decode + marker timing; accelerometer self-test; operator wiggle on notification | **firmware done and builds** (closed-loop step 1), Saleae checks not yet run |
+| 1 | LIS2DH12 motion detection on the tag; motion gating **off at boot, enabled only by the hub** | Saleae: I2C decode + marker timing; accelerometer self-test; operator wiggle on notification | **done**: Saleae checks A, B, C (50/50), E pass; D skipped (no operator). Results: [`GeneratedFiles/saleae/RESULTS.md`](../GeneratedFiles/saleae/RESULTS.md) |
 | 2 | Tag low-power mode: DW1000 deep sleep between polls, slow BLE advertising | PPK2 before/after; Saleae for the poll timing | **firmware done and builds** (commit `3b370ab`), not yet run on hardware |
 
 ---
@@ -37,7 +37,7 @@ module-current measurement point, and red the pins **not** to use.
 | Connect | Board point | Module pin | nRF52832 | Notes |
 | --- | --- | --- | --- | --- |
 | Saleae CH0 | **J7 pin 5** | 14 (I2C_SDA) | P0.29 | LIS2DH12 data, address 0x19 |
-| Saleae CH1 | **J7 pin 6** | 15 (I2C_SCL) | P0.28 | LIS2DH12 clock, 400 kHz |
+| Saleae CH1 | **J7 pin 6** | 15 (I2C_SCL) | P0.28 | LIS2DH12 clock, 100 kHz (400 kHz was marginal on the internal pull-ups) |
 | Saleae CH2 | **J7 pin 4** | 13 (GPIO_27) | P0.27 | firmware marker: pulse on every accelerometer interrupt |
 | Saleae CH3 | **J7 pin 7** | 16 (GPIO_23) | P0.23 | firmware marker: tag's `moving` state |
 | Saleae CH4 / PPK2 D0 | **J7 pin 8** | 17 (GPIO_13) | P0.13 | firmware marker: high while the DW1000 is awake |
@@ -118,12 +118,17 @@ Step 1 build results (NCS v3.4.0, slot 196,272 B, `CONFIG_TWR_MOTION` default on
 
 | Build | Command (extra CMake args) | Flash | Before |
 | --- | --- | --- | --- |
-| tag (low power + motion) | `-DCONFIG_TWR_ROLE_TAG=y` → `dwm1001_twr\b_tag` | 176,928 B | 167,536 B |
-| hub | `-DCONFIG_TWR_ROLE_HUB=y` → `dwm1001_twr\b_hub` | 175,668 B | 174,116 B |
-| anchor (no motion) | `-DCONFIG_TWR_ROLE_ANCHOR=y` → `dwm1001_twr\b_anchor` | 166,528 B | |
+| tag (low power + motion) | `-DCONFIG_TWR_ROLE_TAG=y` → `dwm1001_twr\b_tag` | 177,544 B | 167,536 B |
+| hub | `-DCONFIG_TWR_ROLE_HUB=y` → `dwm1001_twr\b_hub` | 175,732 B | 174,116 B |
+| anchor (no motion) | `-DCONFIG_TWR_ROLE_ANCHOR=y` → `dwm1001_twr\b_anchor` | 166,632 B | |
 
-Step 2 therefore flashes `dwm1001_twr\b_tag`. The hub changed too (the `motion` command),
-so check E needs the hub reflashed; ask first, it is the calibrated hub.
+(Sizes after the fixes from steps 2-3.) Steps 2-3 were run on 2026-11-15: tag 6b36 and,
+because step 1 added the `motion` command, hub 7715 were flashed without `--erase`
+(calibration kept). The checks found four firmware defects, all fixed and re-tested:
+LIS2DH12 missing at boot, an I2C interrupt storm that could disable detection, a
+marginal 400 kHz bus, and a low-power tag losing its DW1000 after a reboot during
+tracking. Details and every capture: `GeneratedFiles/saleae/RESULTS.md`; the analysis
+scripts are in `GeneratedFiles/hil/`.
 
 ### Saleae checks
 
@@ -132,7 +137,7 @@ All captures: CH0–CH4 as in the pinout table, 3.3 V threshold, digital 10 MS/s
 
 | Check | How it runs | Pass |
 | --- | --- | --- |
-| **A. Configuration** (MOT-01, MOT-02) | Capture triggered on the first CH1 falling edge, then reset the tag with `nrfutil device reset` / `west flash` reset; 2 s. Export the I2C table. | read of 0x0F returns 0x33; writes to CTRL_REG1 (0x20), CTRL_REG2 (0x21, HP filter on IA1), CTRL_REG3 (0x22), CTRL_REG4 (0x23), INT1_CFG (0x30), INT1_THS (0x32), INT1_DURATION (0x33) carry the expected values; SCL 400 kHz ±10 % |
+| **A. Configuration** (MOT-01, MOT-02) | Capture triggered on the first CH1 falling edge, then reset the tag with `nrfutil device reset` / `west flash` reset; 2 s. Export the I2C table. | read of 0x0F returns 0x33; writes to CTRL_REG1 (0x20), CTRL_REG2 (0x21, HP filter on IA1), CTRL_REG3 (0x22), CTRL_REG4 (0x23), INT1_CFG (0x30), INT1_THS (0x32), INT1_DURATION (0x33) carry the expected values; SCL 100 kHz ±10 % (was 400 kHz; see the results) |
 | **B. Still and quiet** (MOT-03) | 60 s timed capture; nobody touches the board (see notification below). | no I2C frames after start-up, no CH2 pulses, CH3 stays low |
 | **C. Self-test, unattended** (MOT-04, MOT-10) | Capture triggered on CH2 rising; Claude sends `motion selftest 200` on the tag console; repeat 50 times. | the CTRL_REG4 self-test write is followed by a CH2 pulse; CH3 rises within 20 ms of CH2; INT1_SRC read shows the axis flags; CH3 falls 2.0 s ±0.1 s after self-test ends; 50/50 |
 | **D. Real motion, operator on notification** (MOT-04) | See procedure below. | at least one CH2 pulse while you wiggle; CH3 rises within 20 ms of the first pulse and falls 2.0 s ±0.1 s after the last |

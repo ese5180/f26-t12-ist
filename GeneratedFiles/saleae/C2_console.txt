@@ -1,0 +1,126 @@
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+motion selftest 200
+@X selftest 200
+uart:~$ @X 1
+@X selftest end
+@X 0
+
