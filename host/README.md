@@ -1,161 +1,421 @@
-# host – calibration and tracking on the PC (istcal)
+# host – identify, calibrate and track from the PC (istcal)
 
-`istcal.py` talks to the hub board (dwm1001_twr, role hub) and does all the math the
-boards leave out: antenna-delay calibration, the layout of the fixed boards, and tag
-positions. Every run is logged, so calibration and tracking sessions can be analysed
-or solved again later.
+The ist project builds small tracked tags for the stage: fixed to a prop, a tag
+reports where the prop stands, so its placement can be checked during rehearsals
+or a live show without visible spike tape on the floor.
 
-It needs Python 3.8+ and **pyserial** for the USB link; nothing else (the math is plain
-Python). The Bluetooth link also needs **bleak**.
+`istcal.py` is the PC side of that system. It connects to the hub board, normally
+**wirelessly over Bluetooth**, tells it which mode to run, shows what the hub
+reports on the command line, and does all the math the boards leave out: antenna
+delays, the positions of the fixed boards, and the positions of the tags.
+
+| Board | Count | Job |
+| --- | --- | --- |
+| **hub** | 1 | Fixed board at the origin. Takes commands from the PC, runs the radio exchanges, forwards the raw ranges. |
+| **anchor** | 1 or more | Fixed board. Ranges when the hub asks. |
+| **tag** | 1 or more | The tracked board. |
+
+All three run the `dwm1001_twr` firmware ([`../dwm1001_twr`](../dwm1001_twr/README.md)).
+The hub needs version **1.3.0** or later (the `mode` command); anchors and tags from
+1.2.0 work unchanged.
+
+## Dimensions: one per anchor
+
+The hub and the anchors are the fixed boards. The smallest system is one hub, one
+anchor and one tag, which calibrates and tracks along a line. Each further anchor
+adds a dimension, up to three.
+
+| Fixed boards | Calibrates and tracks in | Frame |
+| --- | --- | --- |
+| hub + 1 anchor | **1D**: position along the hub–anchor line | hub at 0, anchor on +x |
+| hub + 2 anchors | **2D**: position in a plane | second anchor on the +y side |
+| hub + 3 anchors | **3D**: position in space | third anchor above the plane of the first three boards |
+| hub + 4 or more | 3D, with spare ranges | as above |
+
+`--dim` forces a lower number, for example `--dim 2` when four fixed boards hang at
+the same height and cannot tell up from down.
+
+In every case a tag is ranged by one more board than there are dimensions, so each
+fix has one spare range, which shows up as the fit error.
+
+## Setup
+
+Python 3.8 or later, plus **bleak** for Bluetooth and **pyserial** for USB. The math
+is plain Python.
 
 ```powershell
-pip install pyserial            # once; add bleak for --ble
+pip install bleak pyserial
+```
+
+```powershell
 python host\istcal.py --help
 ```
 
-Without a Python of your own, the nRF Connect toolchain's works (it has pyserial):
-`tools\ncs.cmd python host\istcal.py scan`.
+Without a Python of your own, the nRF Connect toolchain's works for USB and the
+simulator (it has pyserial but not bleak): `tools\ncs.cmd python host\istcal.py scan`.
 
-## Steps
+### Connecting
 
-With the role images installed (guide Part 4), boards powered, and the hub on USB:
-
-| Step | Command | What it does |
-| --- | --- | --- |
-| 1 | `python host\istcal.py scan` | Finds every board; names them `hub`, `anchor`/`anchor1..`, `tag`/`tag1..` (by address) |
-| 2 | `python host\istcal.py delay --dist hub-anchor=2.000 --dist hub-tag=1.500 --dist anchor-tag=1.800` | Ranges every pair, solves each board's antenna delay and stores it on the board |
-| 3 | `python host\istcal.py layout` | Ranges again, solves the hub and anchor positions and stores them on those boards |
-| 4 | `python host\istcal.py track --seconds 30` | Tracks the tags and writes their positions |
-
-`python host\istcal.py --sim 3 all` runs the same flow against a simulated hub (any
-number of boards from 3: `--sim 8`).
-
-The hub is found automatically on the J-Link serial ports; give `--port COM7` to pick
-one, or `--ble` to use Bluetooth (the phone must not be connected to the hub then).
-
-### delay
-
-All boards range all others (`--rounds 50`: each pair about 100 times). Each pair with a
-tape-measured distance gives one equation `measured − tape = b_i + b_j` in the boards'
-range offsets b; a weighted least-squares solve with the factory (OTP) delay as a prior
-gives every board's offset, and its new delay is `delay + b / 4.69 mm`. Links that are
-noisy (spread above 10 cm, multipath) or disagree with the rest (above 3σ) are dropped
-while enough equations remain.
-
-| Boards and distances | Result |
+| Option | Link |
 | --- | --- |
-| hub, anchor, tag, all three sides taped | Exact solve (3 equations, 3 unknowns) |
-| Fewer distances than boards | Boards without a taped link keep their factory delay; the tool says so |
-| 4 or more boards, all sides taped | Over-determined: residuals show a bad tape measure or a blocked path, which is dropped |
-| No `--dist` | Self-calibration: positions and delays solved together, with the factory prior. Needs about 7 boards in 2D to be determined; with fewer the tool warns and the result stays close to the factory values |
+| `--ble` | Bluetooth, to the board advertising as `ist-hub`. `--ble NAME` or `--ble AA:BB:CC:DD:EE:FF` picks another. |
+| *(none)* | USB: the hub is found on the J-Link serial ports. `--port COM7` picks one. |
+| `--sim 1,1` | No hardware: a simulated hub with 1 anchor and 1 tag (`2,1` is 2D, `3,1` is 3D). |
 
-More boards always help: add every anchor and tag you have to the same session. With
-tags moved to new spots between two runs (`--data run1\ranges.csv --data run2\ranges.csv`),
-the self-calibration gains equations, because fixed boards keep one position and the tags
-get a new one per session.
+Bluetooth notes:
 
-`--dry-run` solves without storing. Results go to `calibration.json`.
+- The hub serves one Bluetooth connection at a time and stops advertising while
+  connected. Disconnect nRF Connect Device Manager on the phone first.
+- No pairing is needed. The link is unauthenticated, like the OTA service it shares
+  the connection with: anyone in range can command the hub.
+- Only the hub needs to be in Bluetooth range of the PC. Anchors and tags only need
+  power; the hub talks to them over UWB.
+- If the PC disconnects, the hub stops the mode it was running.
 
-### layout
+## Quick start: the three-board test setup over Bluetooth
 
-Solves the hub and anchor positions from the ranges (classical MDS for a start, then
-Cauchy-weighted Levenberg–Marquardt) and stores them on the boards (`setpos ... 1`). Tags
-take part as extra static boards, which adds links (`--fixed-only` leaves them out).
-Convention: the hub is the origin, `anchor`/`anchor1` lies on +x, the next anchor on the
-+y side (`--side -1`: −y). With one anchor the fixed boards form a line, and tags are
-placed on the +y side. `--z name=1.8` gives a board's height; `--dist` pins the scale with
-a tape-measured distance. Results go to `layout.json`.
+Power the hub, one anchor and one tag. Then open the console, which keeps one
+connection and takes commands until `quit`:
+
+```powershell
+python host\istcal.py --ble console
+```
+
+```text
+connecting to ist-hub over Bluetooth ...
+connected to F3:5A:11:22:33:44 (MTU 247)
+3 boards identified:
+  name      addr  role    hardware id        delay factory  bench cal  field position (mm)
+  hub       3265  hub     c386bbc4cd613e30   16436   16460          -  -
+  anchor    17c7  anchor  612e7696a6cecc1b   16436   16460          -  -
+  tag       1be7  tag     e4b06ce60741c7a8   16436   16470          -  -
+  1 anchor(s), 1 tag(s): calibration and tracking in 1D (a line)
+
+hub mode: idle   (hub firmware reports 1 dimension(s), 1 anchor(s), 1 tag(s))
+bench calibration (antenna delays): 0 of 3 boards; not calibrated: hub, anchor, tag
+field calibration (anchor positions): none
+ist> track
+```
+
+Typical session, in the order that makes sense for new boards:
+
+| Type | What happens |
+| --- | --- |
+| `scan` | The hub identifies the boards in range. |
+| `track` | Tracking mode. Before any calibration it shows the ranges only. Ctrl+C stops. |
+| `track --anchor anchor=2.0` | Tracking with a tape-measured anchor position instead of a field calibration. |
+| `bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0` | Bench calibration mode: antenna delays, boards laid along a tape measure. |
+| `field` | Field calibration mode: where the hub and anchors are. |
+| `track --cal both` | Tracking, each position with and without the calibration corrections. |
+| `mode track` | Anything that is not a command of this program goes to the hub as typed; its raw lines are shown. |
+| `verbose on` | Show every line sent to and received from the hub. |
+| `quit` | Leave (the hub stops its mode when the connection closes). |
+
+Every command also works on its own, one connection per command:
+
+```powershell
+python host\istcal.py --ble scan
+```
+
+```powershell
+python host\istcal.py --ble track --seconds 30
+```
+
+Rehearse all of it without boards:
+
+```powershell
+python host\istcal.py --sim 1,1 all --pos hub=0 --pos anchor=4 --pos tag=1.2
+```
+
+## Identification comes first
+
+The hub only works with boards it has identified. `scan` makes it broadcast a
+discovery frame; every listening anchor and tag answers with its role, hardware ID,
+antenna delay and stored position, and the hub keeps that roster until the next
+scan or a reboot. A board that is not in it is refused: `@E 1a2b not identified:
+scan first`.
+
+`track`, `bench`, `field`, `ring` and `status` scan before they do anything else,
+so the roster always matches what is powered and in range, and the PC always
+knows each board's current antenna delay. Boards are named `hub`, `anchor` /
+`anchor1..` and `tag` / `tag1..` in address order; the names are what `--pos`,
+`--anchor`, `--z` and `--order` take.
+
+## The three modes
+
+The hub is in one mode at a time. None of them depends on a board being
+calibrated.
+
+| Mode | Command here | Hub command | What the hub does | What the PC does with it |
+| --- | --- | --- | --- | --- |
+| **tracking** | `track` | `mode track [cycles]` | Every identified tag ranges to the hub and every anchor, once per period (100 ms) | Tag positions |
+| **bench calibration** | `bench` | `mode bench [rounds]` | Every identified board ranges every other | Each board's antenna delay |
+| **field calibration** | `field` | `mode field [rounds]` | Hub and anchors range each other, then each tag ranges to them | Positions of the hub and anchors |
+| idle | `idle` | `mode idle` | Nothing | |
+
+A new mode replaces the running one. Without a count a mode runs until `mode idle`
+or `stop`. `mode` alone answers `@M <mode> <dimensions> <anchors> <tags>`.
 
 ### track
 
-Starts `track` on the hub with every tag (or `--tags tag1 tag2`) against the hub and every
-anchor with a known position. Each tag cycle's ranges give a position: two fixed boards give
-a fix on the `--side` of the hub–anchor line, three or more a least-squares fix; a Kalman
-filter (constant velocity, each range gated against its prediction, so a blocked path is
-rejected) smooths them unless `--no-ekf`. `--push` sends each position back to its tag,
-which reports it to nRF Cloud. Ctrl+C stops early.
+```powershell
+python host\istcal.py --ble track
+```
 
-### log and ring
+Runs until Ctrl+C (`--seconds 30` for a fixed time) and prints each tag's position
+once a second (`--every 0` prints every cycle; all of them go to `track.csv`).
 
-`ring [--rounds N] [--boards ...]` ranges and prints per-pair statistics (mean, spread,
-receive minus first-path power) without solving. `log --cmd "pair 1a2b 3c4d 100"
---seconds 10` sends any hub command and logs the answers.
+```text
+tracking mode: tag against hub, anchor, until Ctrl+C
+  positions in 1D (a line), with and without the calibration corrections; fixed-board positions from field calibration
+      0.0 s  tag    x   3.632 m  | uncorrected x   3.798 m (differs 16.6 cm)  (2 ranges, fix)
+      1.0 s  tag    x   3.155 m  | uncorrected x   3.293 m (differs 13.9 cm)  (2 ranges, ekf 1/1)
+```
+
+What it shows depends on what is known about the fixed boards:
+
+| State | Result |
+| --- | --- |
+| No field calibration, no `--anchor` | Ranges only: `tag  hub 1.234 m  anchor 2.345 m`. The radio side of tracking is fully exercised. |
+| `--anchor NAME=X[,Y[,Z]]` (metres, repeat per board) | Positions from tape-measured positions. The hub is the origin unless given. |
+| Field calibration done | Positions from the solved layout. |
+
+**With or without calibration corrections** (`--cal`):
+
+| `--cal` | Ranges | Fixed-board positions |
+| --- | --- | --- |
+| `on` (default) | As measured with the boards' stored antenna delays | Field calibration |
+| `off` | With the delay corrections taken out again | Field calibration solved from uncorrected ranges |
+| `both` | Both, side by side, with the difference | Both |
+
+`off` is what a system that was never bench-calibrated would report, so `both`
+shows directly what the calibration is worth. The correction is exact arithmetic
+on the PC, so no board is touched:
+
+```text
+uncorrected = range + 4.69 mm × ((delay_i − 16436) + (delay_j − 16436))
+```
+
+Without a bench calibration there is nothing to take out, and the tool says so.
+
+How a position is computed:
+
+- **1D:** x is the foot of the perpendicular from the tag onto the hub–anchor
+  line. It comes from the difference of the squared ranges, so a tag beside the
+  line still gets the right x.
+- **2D:** least squares on the ranges, with the tag at height `--tag-z` (and the
+  boards at their `--z` heights from the field calibration).
+- **3D:** least squares for x, y and z. If the fixed boards lie in one plane, both
+  mirror images fit; the one nearer the last fix, or else nearer `--tag-z`, is used.
+- A constant-velocity Kalman filter smooths the fixes and, in 2D and 3D, tests each
+  range against its prediction, so a blocked path (which reads long) is rejected.
+  `--no-ekf` gives independent fixes.
+
+Other options: `--tags tag1 tag2` tracks only those; `--push` sends each tag its
+position, which it reports to nRF Cloud; `--dim` forces fewer dimensions.
+
+### bench
+
+Antenna delay is a constant per board that makes every range to it read a few
+centimetres long or short. It belongs to the board, so it is calibrated once, on a
+bench, and stored on the board.
+
+Lay the boards out with clear line of sight, at least 1 m above the floor, same
+way up, 2 to 5 m apart, and give the tool their true geometry. The simplest way
+is along a tape measure:
+
+```powershell
+python host\istcal.py --ble bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0
+```
+
+`--pos NAME=X[,Y[,Z]]` is a board's position on the bench in metres; every pair of
+boards with a `--pos` gets its distance. `--dist hub-anchor=2.000` gives one
+distance directly. Each known distance is one equation `measured − true = b_i + b_j`
+in the boards' range offsets b; a weighted least-squares solve, with the factory
+delay as a prior, gives every board's offset, and its new delay is
+`delay + b / 4.69 mm`. Noisy links (spread above 10 cm) and links that disagree
+with the rest (above 3σ) are dropped while enough equations remain.
+
+| Boards and distances | Result |
+| --- | --- |
+| hub, anchor, tag, all three distances known | Exact solve (3 equations, 3 unknowns) |
+| Fewer distances than boards | Boards without a known distance keep their factory delay; the tool says so |
+| 4 or more boards, all distances known | Over-determined: residuals show a wrong tape reading or a blocked path |
+| No `--pos` or `--dist` | Self-calibration: positions and delays solved together. Needs about 7 boards in 2D; with fewer the tool warns and stays near the factory values |
+
+On a line, a board in the middle stands between the outer two. Shift it a few
+centimetres sideways and give that offset (`--pos tag=1.0,0.05`), or use a triangle.
+
+`--dry-run` solves without storing. `--clear` removes the stored delays, back to
+uncalibrated. Run `field` again after a new bench calibration.
+
+### field
+
+Where the hub and anchors are is a property of the installation, so this runs
+each time the fixed boards are set up or moved.
+
+```powershell
+python host\istcal.py --ble field
+```
+
+The fixed boards range each other, and the ranges alone give the layout up to
+sliding, turning and mirroring. The order of the boards pins those down:
+
+| Board | Position |
+| --- | --- |
+| hub | The origin |
+| first anchor | On the +x axis |
+| second anchor (2D, 3D) | On the +y side (`--side -1`: −y) |
+| third anchor (3D) | Above the plane of the first three (`--up -1`: below) |
+
+"First" is by address (`anchor1`, `anchor2`, ...); `--order anchor2 anchor1` picks
+others. Stand so the result is not mirrored: seen from above, hub → first anchor →
+second anchor run counter-clockwise.
+
+| Dimension | Ranges among the fixed boards | Unknowns | Spare |
+| --- | --- | --- | --- |
+| 1D | 1 | 1 | 0 |
+| 2D | 3 | 3 | 0 |
+| 3D | 6 | 6 | 0 |
+
+With the minimum number of anchors there is no spare range, so the fit cannot show
+a bad one. Each of these adds a check:
+
+- **A tag in range.** In 2D and 3D every tag standing still adds one spare
+  equation, and the tool prints where it stood: put it on a known mark and compare.
+  In 1D a tag is only used with `--tags-on-line`, because a tag beside the line
+  would stretch the result.
+- **A tape-measured distance:** `--dist hub-anchor1=4.000` is held in the fit.
+- **Measured heights:** `--z hub=2.5 --z anchor1=2.5 ...`. In 2D the boards and
+  tags (`--tag-z`) need not be at one height. In 3D, heights for every fixed board
+  give a level, floor-aligned frame and one spare equation; without them the frame
+  is the plane of the hub and first two anchors.
+
+The result is stored on the fixed boards and in `layout.json`, together with the
+layout solved from uncorrected ranges (for `track --cal off`). The tool warns when
+the fixed boards are nearly on one line (2D) or in one plane (3D): then the last
+coordinate is poorly determined, and `--dim` one lower is the better choice.
+
+`--fixed-only` leaves the tags out. `--dry-run` solves without storing. `--clear`
+removes the stored positions.
+
+## Watching the hub
+
+- `-v` (or `verbose on` in the console) prints every line to and from the hub.
+- In the console, or with `log --cmd "mode track"`, a hub command is sent as typed
+  and its lines are shown until it ends or Ctrl+C.
+- Every run keeps all of it in `raw.log`.
+
+| Line | Meaning |
+| --- | --- |
+| `@I addr hwid otp delay reply_uus cal_id role proto` | The hub's identity |
+| `@N addr hwid otp delay cal_id role has_pos x y z version proto` | A board identified by `scan` |
+| `@S round count`, `@D scan <boards>` | Scan progress and end |
+| `@M mode dim anchors tags` | The hub's mode, at its start and end and on `mode` |
+| `@R seq init resp mm fp1 fp2 fp3 cir pacc` | One range in mm, with the responder's signal diagnostics |
+| `@F seq init resp reason` | A failed range: 1 no poll, 2 no response, 3 no final, 4 no report, 5 bad timestamps |
+| `@A period_ms anchors`, `@K cycle tag ok n`, `@T cycles` | Tracking: start, end of one tag's cycle, end |
+| `@D ring ok total`, `@D field ok total` | End of bench or field ranging |
+| `@C addr result delay`, `@P addr result` | A delay or position was stored |
+| `@E text`, `@W dropped n lines` | Error; the link was slower than the results |
+
+Other hub commands (`pair`, `ring`, `track` with explicit lists, `setcal`, `setpos`,
+`timing`, `raw`) are listed in [`../dwm1001_twr/README.md`](../dwm1001_twr/README.md).
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `scan` | Identify the boards; prints the roster and the dimension |
+| `status` | The hub's mode and what is calibrated |
+| `track` | Tracking mode |
+| `bench` (old name `delay`) | Bench calibration mode |
+| `field` (old name `layout`) | Field calibration mode |
+| `ring [--boards ...]` | Range all pairs and print statistics (mean, spread, receive minus first-path power) without solving |
+| `idle` | Stop the running mode |
+| `log --cmd "..."` | Send one hub command and show its lines |
+| `console` | Interactive session on one connection |
+| `all` | `bench`, `field` and `track` in one go |
+
+`bench` and `field` also take `--rounds N` (default 50; each pair is ranged twice
+per round) and `--data ranges.csv` to solve again from an earlier run. Repeat
+`--data` for sessions between which the tags were moved: fixed boards keep one
+position, tags get a new one per session.
 
 ## Output
 
-Every run writes `cal_out\<date>-<time>-<command>\`:
+Every command writes `cal_out\<date>-<time>-<command>\`:
 
 | File | Content |
 | --- | --- |
 | `raw.log` | Every line sent and received, with a timestamp |
-| `ranges.csv` | Every range: time, sequence, initiator, responder, mm, first-path and receive power, their difference (and the raw intervals in raw mode) |
-| `calibration.json`, `layout.json`, `roster.json` | Results of `delay`, `layout`, `scan` |
-| `track.csv`, `track_ranges.csv` | Tag positions per cycle, and the ranges behind them |
+| `roster.json` | The identified boards |
+| `ranges.csv` | Every range of `bench`, `field` or `ring`: time, sequence, initiator, responder, mm, first-path and receive power |
+| `calibration.json` | `bench`: each board's offset, uncertainty and new delay |
+| `layout.json` | `field`: dimension, fit error, each fixed board's position with and without corrections, the delays it was solved with |
+| `track.csv` | Per tag cycle: time, tag, `cal` (on/off), x, y, z, ranges used, fit error, method. In 1D also `off_line_m`, the tag's apparent distance from the line; near the line a few centimetres of range noise show up as decimetres there, so only a large value means something |
+| `track_ranges.csv` | The ranges behind `track.csv` |
 
-The latest `roster.json`, `calibration.json` and `layout.json` are also kept in `cal_out\`
-itself, where the next step reads them. `cal_out\` is not committed.
+The latest `roster.json`, `calibration.json` and `layout.json` are also kept in
+`cal_out\` itself, where the next command reads them. `cal_out\` is not committed.
 
-## Where the math runs: boards or PC
+## Where the math runs
 
-The firmware produces raw ranges and signal diagnostics; this program does every solve.
-Evaluated for this hardware (nRF52832: 64 KB RAM, 512 KB flash, one 200 KB image slot
-already about 95 % full; the hub is USB-powered, tags are on batteries):
+The firmware produces raw ranges and signal diagnostics; this program does every
+solve. Reasons, for this hardware (nRF52832: 64 KB RAM, 512 KB flash):
 
-**Memory: clearly better on the PC.**
+- **Flash.** The hub image fills its slot to within about 300 bytes. A least-squares
+  solver, an eigen-solver and the matrices would not fit.
+- **Iteration.** Calibration procedures change while we learn; a Python change needs
+  no OTA update of every board.
+- **Power.** A solve is under a second of CPU, once. The DW1000 draws 134 mA whenever
+  it receives, so what saves battery is the radio schedule, and that is in the
+  firmware: one poll collects all the responses, and a tag sleeps between its polls.
 
-- The boards do integer math only (one 64-bit division per range). The previous firmware
-  computed ranges in `double`, which the Cortex-M4F does in software; that code is gone.
-- On-board calibration would need the per-pair statistics, a least-squares or
-  Levenberg–Marquardt solver, an eigen-solver for the starting layout and the matrices:
-  for 8 boards in 2D, 21 unknowns (about 2 KB of matrices), for 16 boards about 45 (8 KB),
-  plus several KB of code. ALADIn reports 37.75 KB of RAM for 14 nodes when building
-  its matrices on the fly. The hub image had about 4.5 KB of flash to spare, so this
-  would not fit.
-- On the PC there is no limit, and calibration procedures can change without an OTA
-  update of every board.
+The cost is that tracking needs the PC connected to the hub. If the system ever has
+to run without one, the position filter is small enough to move onto the hub;
+calibration should stay here.
 
-**Power: about the same either way. What saves power is the radio schedule.**
+## Status
 
-- A full calibration solve is about 10⁶–10⁷ floating-point operations: under a second
-  of CPU at a few mA, once. The DW1000 draws 134 mA whenever it receives, so computation
-  is not where the energy goes.
-- Tags compute nothing in either design. Positions are solved on the hub or the PC, and
-  both are USB-powered.
-- Sending raw ranges costs the hub more link traffic than sending positions: about 45
-  bytes per range against about 16 per position. For 4 tags × 4 anchors at 10 Hz that is
-  about 7 KB/s, within the USB serial port (about 11 KB/s) and Bluetooth. The hub is
-  USB-powered, so the extra traffic costs no battery.
-- The real saving is in the protocol, and it is in the firmware now. One poll gets all
-  the anchors' responses: 2n + 2 frames per fix instead of 3n. Tags sleep between polls
-  on the hub's schedule. With four anchors at 10 Hz a tag's radio receives about 6 % of
-  the time, roughly 20 mA average instead of 134 mA. That is about 85 mAh for the 4-hour
-  target instead of 540 mAh, from datasheet currents and not yet measured. DW1000 deep
-  sleep between polls would save most of the rest.
-
-**Trade-off:** tracking needs the PC (or another host) connected to the hub. If the
-system ever has to run without one, the position filter is small enough to move onto
-the hub later (about 4 states per tag); calibration should stay on the PC.
+- The host program is tested against the simulated hub: `python -m pytest host/tests`
+  (74 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
+  2D and 3D, and the whole flow with 1, 2, 3 and 4 anchors).
+- The Bluetooth link is tested against a stand-in for bleak, **not yet against a real
+  hub**.
+- The hub firmware with the roster and `mode` command builds for the DWM1001-DEV and
+  fits its slot; it has **not yet been run on hardware**.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
 | `istcal.py` | Entry point |
-| `ist/app.py` | The commands and the output files |
+| `ist/app.py` | The commands, the console and the output files |
 | `ist/protocol.py` | Parsing of the hub's `@` lines; radio constants and signal-power formulas |
-| `ist/solve.py` | Delay least squares, MDS, layout/self-calibration (Levenberg–Marquardt), position fixes, Kalman filter |
-| `ist/link.py` | USB serial, Bluetooth (Nordic UART service) and simulator links |
-| `ist/sim.py` | Simulated hub and boards: true positions and delays, noise, multipath outliers |
-| `tests/` | `python -m pytest host/tests`: parser, a port of the firmware's integer range math, solvers, and the full flow against the simulator with 3 and 7 boards |
+| `ist/solve.py` | Delay least squares; layout (MDS, Levenberg–Marquardt), position fixes and Kalman filter in 1D, 2D and 3D |
+| `ist/link.py` | Bluetooth (Nordic UART service), USB serial and simulator links |
+| `ist/sim.py` | Simulated hub and boards: true positions and delays, noise, multipath outliers, the roster and modes |
+| `tests/` | See *Status* |
 
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| `no hub found on any serial port` | Close other serial terminals (one program per port), check the hub is powered and runs the hub image, or give `--port` |
-| `no answer from the hub for ... s` | The hub is busy or not running the hub image. Check `uwb id` in a terminal |
-| `hub: busy` | A command is still running on the hub (for example tracking started elsewhere): `stop` |
+| `could not connect to 'ist-hub' over Bluetooth: not found` | Hub off or out of range, PC Bluetooth off, or a phone is connected to the hub (it then stops advertising) |
+| `bleak is missing` | `pip install bleak` |
+| `the Bluetooth link to the hub was lost` | Move closer and run the command again; the hub stopped its mode by itself |
+| `the hub firmware has no mode command` | Update the hub to dwm1001_twr 1.3.0 or later |
+| `no hub found on any serial port` | Use `--ble`, or close other serial terminals and give `--port` |
+| `hub: ... not identified: scan first` | The board did not answer the last scan: check its power, then `scan` |
+| `hub: mode ...: too few identified boards` | Tracking needs an anchor and a tag, field calibration an anchor |
+| `scan` misses a board | It is off, out of range, or still tracking. `scan --rounds 5` |
+| The hub is busy | A mode is still running; the commands stop it themselves, or run `idle` |
+| `no positions for the fixed boards, so only ranges are shown` | Run `field`, or give `--anchor` |
+| Positions off by a constant, `--cal both` shows no difference | The boards are not bench-calibrated: run `bench` |
+| `the antenna delays changed since the field calibration` | Run `field` again |
+| `fits 0.9 m off the line (or the ranges read long)` in 1D | The tag is beside the line (harmless), or the boards are uncalibrated |
+| `the fixed boards are nearly in one plane` | Raise or lower one anchor, or use `--dim 2` with `--z` heights |
+| Layout mirrored | `field --side -1` (2D), `--up -1` (3D), or `--order` |
 | Pairs flagged `multipath?` | Clear the line of sight, raise the boards 1 m off the floor, or move them |
-| `links for ... unknowns` warning in `delay` | Not enough data for self-calibration: give tape-measured distances (`--dist`) |
-| Layout mirrored | Run `layout` again with `--side -1` |
-| `could not connect ... over Bluetooth` | Disconnect the phone (the hub serves one connection), or use USB |
+| `@W dropped` lines while tracking | The link is slower than the results: track fewer tags, or lengthen the period (`timing 1500 1000 1000 200` in the console) |

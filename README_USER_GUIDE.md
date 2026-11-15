@@ -506,7 +506,7 @@ On the first boot after the update the area holds whatever was left in scratch. 
 
 Three ways to write it:
 
-- **UWB, from the PC** (normal path): `host/istcal.py` sends each result to the hub over USB or Bluetooth, and the hub passes it to the board over UWB (`setcal`, `setpos`). The `delay` step writes the antenna delay, the `layout` step the position. See `host/README.md`.
+- **UWB, from the PC** (normal path): `host/istcal.py` sends each result to the hub over USB or Bluetooth, and the hub passes it to the board over UWB (`setcal`, `setpos`). The `bench` step writes the antenna delay, the `field` step the position. See `host/README.md`.
 - **Shell** on the board's USB serial port: `cal show`, `cal set <delay> [id]`, `cal clear` (erases the delay and the position).
 - **BLE**, with any SMP client that supports the MCUmgr settings group (group 3): write `cal/ant_dly` (2 bytes, little-endian) and `cal/id` (4 bytes), then send *save*. A write alone changes only RAM until the next reboot. nRF Connect Device Manager has no settings screen, so this needs a scripted client. No host script for it exists in this repository yet.
 
@@ -682,7 +682,7 @@ Each role also has its own Memfault software type (`ist-hub`, `-anchor`, `-tag`)
 
 The smallest set is **three boards: one hub, one anchor, one tag**. Every command works with it, and more anchors and tags only add data: the calibration and layout solves on the PC use every board that answers. See *Testing with three boards*.
 
-Every board takes its 16-bit UWB address from its factory hardware ID, so boards of the same role need no configuration. `scan` lists them.
+Every board takes its 16-bit UWB address from its factory hardware ID, so boards of the same role need no configuration. `scan` identifies them, and the hub only works with boards it has identified. One anchor gives one dimension, each further anchor one more, up to three.
 
 The code names no board. It finds the DW1000 through the devicetree alias `uwb0`, set in `dwm1001_twr/boards/decawave_dwm1001_dev.overlay`, which Zephyr applies automatically for that board. A board target without such an overlay stops at CMake with `dwm1001_twr: no 'uwb0' devicetree alias`.
 
@@ -713,10 +713,13 @@ Other frames: DISCOVER / HELLO (who is there: role, hardware ID, factory and cur
 
 The PC program sends these for you. By hand: `uwb <command>` on the hub's USB serial port, or the bare command line over the Nordic UART service, which is useful for debugging. Addresses are the 4-digit hex addresses of `@I` and `@N`.
 
+Every address given to `pair`, `ring`, `track`, `setcal` or `setpos` must be the hub's own or one the last `scan` identified; otherwise the answer is `@E <addr> not identified: scan first`. No command depends on a board being calibrated. A command with wrong arguments answers `@E <command>: bad arguments`.
+
 | Command | Effect | Answer |
 | --- | --- | --- |
 | `id` | This board's identity | `@I ...` |
-| `scan [rounds]` | Discover every listening board | `@N addr hwid otp delay cal_id role has_pos x y z version proto` per board, `@S round count` per round, `@D scan <boards>` |
+| `mode [idle\|track\|bench\|field] [rounds]` | Put the system in a mode, over the identified boards. `track`: every tag against the hub and every anchor. `bench`: every board ranges every other (antenna delays). `field`: hub and anchors range each other, then every tag ranges to them (anchor positions). Rounds 0 or none runs until `stop` or the next mode. Without arguments: the current mode | `@M <mode> <dim> <anchors> <tags>` at the start and end (dim = anchors, at most 3), with the lines of `track` or `ring` in between; `field` ends with `@D field <ok> <total>` |
+| `scan [rounds]` | Identify every listening board. The hub keeps the answers as its roster (rebuilt by each scan) and works only with boards in it | `@N addr hwid otp delay cal_id role has_pos x y z version proto` per board, `@S round count` per round, `@D scan <boards>` |
 | `pair <a> <b> <n>` | n exchanges, a initiates to b | `@R` or `@F` per exchange, then `@D pair <ok> <n>` |
 | `ring <rounds> <a,b,c,...>` | All-to-all: each listed board initiates once per round, all others respond (each pair is ranged twice per round) | `@R` / `@F`, then `@D ring <ok> <total>` |
 | `track <rounds> <tags> <anchors>` | Hub-scheduled tracking. Lists are comma-separated; rounds 0 runs until `stop` | `@A <period_ms> <anchors>`, `@R` / `@F`, `@K <cycle> <tag> <ok> <n>` per tag cycle, `@T <cycles>` |
@@ -734,7 +737,7 @@ Result lines:
                                     4 no report, 5 inconsistent timestamps
 ```
 
-`mm` is the DS-TWR range with the delays in use; `fp1..pacc` are the responder's raw receive diagnostics, which the PC turns into first-path and total receive power (a gap above about 10 dB flags a blocked path). Other lines: `@E` error (`@E busy` while another command runs; `stop`, `id` and `setpos` are still accepted), `@W dropped <n> lines` (the link was slower than the results).
+`mm` is the DS-TWR range with the delays in use; `fp1..pacc` are the responder's raw receive diagnostics, which the PC turns into first-path and total receive power (a gap above about 10 dB flags a blocked path). Other lines: `@E` error (`@E busy` while another command runs; `stop`, `mode`, `id` and `setpos` are still accepted, and a new `mode` ends the running one), `@W dropped <n> lines` (the link was slower than the results).
 
 Over Bluetooth the same lines travel on the Nordic UART service: the PC writes commands to the RX characteristic and receives the `@` lines as notifications. Answers go back on whichever link the command came from. A command started over Bluetooth stops by itself if the PC disconnects.
 
@@ -743,14 +746,15 @@ On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and chan
 ### Testing with three boards
 
 1. Install the role images (Part 4) and power all three boards. Only the hub needs to be connected to the PC (USB, or Bluetooth in range); the others only need power.
-2. Put them in a triangle with clear line of sight, at least 1 m above the floor, about 2 to 5 m apart. Measure the three sides with a tape.
+2. Lay them along a tape measure with clear line of sight, at least 1 m above the floor, for example hub at 0 m, tag at 1 m (5 cm beside the line), anchor at 2 m. With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `python host\istcal.py --ble console` runs the steps on one connection. The hub needs dwm1001\_twr 1.3.0 or later.
 3. Run the steps (details in `host/README.md`):
 
 ```powershell
-python host\istcal.py scan
-python host\istcal.py delay --dist hub-anchor=2.000 --dist hub-tag=1.500 --dist anchor-tag=1.800
-python host\istcal.py layout
-python host\istcal.py track --seconds 30
+python host\istcal.py --ble scan
+python host\istcal.py --ble track --seconds 20
+python host\istcal.py --ble bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0,0.05
+python host\istcal.py --ble field
+python host\istcal.py --ble track --cal both
 ```
 
 Your own Python needs `pip install pyserial` first (add `bleak` for `--ble`). Without one, the nRF Connect toolchain's Python works as is: replace `python` with `tools\ncs.cmd python`. The hub is found on the J-Link serial ports; `--port COM7` picks one, `--ble` uses Bluetooth.
@@ -759,9 +763,9 @@ What three boards can and cannot show:
 
 - **Antenna delay:** three boards are the minimum. The three taped ranges give exactly three offsets, so the answer is exact for those ranges, but a wrong tape distance or a blocked path cannot be detected. With four or more boards the spare equations expose a bad pair. Without `--dist`, the PC solves positions and delays together; that needs about 7 boards (or tags moved between runs), and with fewer it warns and keeps the factory delays.
 - **Layout:** hub and one anchor give a line. The anchor is placed on the +x axis at the measured distance.
-- **Tracking:** two anchors locate the tag only up to a mirror image across the line between them. The PC assumes the +y side (`--side -1` for the other). A real 2D fix needs a third anchor.
+- **Tracking:** with one anchor the result is one-dimensional: the tag's position along the hub-anchor line, exact even when the tag is beside the line. A second anchor gives 2D, a third 3D. `--cal both` shows each position with and without the calibration corrections; before any calibration `track` shows the ranges.
 
-The whole flow can be rehearsed with no boards at all: `python host\istcal.py --sim 3 all`.
+The whole flow can be rehearsed with no boards at all: `python host\istcal.py --sim 1,1 all`.
 
 ### Implementation notes
 

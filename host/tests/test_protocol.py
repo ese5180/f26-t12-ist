@@ -94,3 +94,8 @@ def test_firmware_integer_range_matches_float():
 
 def test_firmware_constant():
     assert abs(MM_PER_DTU_E5 / 1e5 - M_PER_DTU * 1000) < 1e-4
+
+
+def test_parse_mode_line():
+    m = parse_line("@M track 2 2 1")
+    assert isinstance(m, Simple) and m.kind == "M" and m.fields == ["track", "2", "2", "1"]

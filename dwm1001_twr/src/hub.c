@@ -5,7 +5,16 @@
  * Commands (USB: `uwb <command>`; Bluetooth: the bare command line):
  *
  *   id                                   @I identity line
- *   scan [rounds]                        @N per board, @S per round, @D scan <boards>
+ *   scan [rounds]                        identify the boards in range: @N per board,
+ *                                        @S per round, @D scan <boards>
+ *   mode [idle|track|bench|field] [rounds]
+ *                                        system mode over the identified boards (rounds 0 or
+ *                                        none: until stop or the next mode). @M at its start
+ *                                        and end; without arguments just @M.
+ *                                          track  every tag against the hub and every anchor
+ *                                          bench  every board ranges every other (antenna delays)
+ *                                          field  hub and anchors range each other, then every
+ *                                                 tag ranges to them (anchor positions)
  *   pair <a> <b> <n>                     n exchanges, a initiates: @R/@F each, @D pair <ok> <n>
  *   ring <rounds> <a,b,c,...>            every listed board initiates once per round,
  *                                        all others respond: @R/@F, @D ring <ok> <total>
@@ -16,6 +25,14 @@
  *   timing [resp slot final [period_ms]] @G <resp> <slot> <final> <period_ms> <raw>
  *   raw <0|1>                            add the four DS-TWR intervals to @R lines
  *   stop                                 abort the running command
+ *
+ * Only identified boards can be used: every address given to pair, ring,
+ * track, setcal or setpos must be the hub's own or in the roster the last
+ * scan built, and the modes use that roster. Nothing depends on a board
+ * being calibrated.
+ *
+ *   @M <mode> <dim> <anchors> <tags>     dim = min(anchors, 3): the number of
+ *                                        dimensions the PC can solve
  *
  * Addresses are the 4-digit hex UWB addresses of @I and @N. Result lines:
  *
@@ -110,7 +127,11 @@ static void out_thread(void *a, void *b, void *c)
 			const char *s = out_buf[t % OUT_SLOTS];
 
 			if (out_link[t % OUT_SLOTS] == HUB_LINK_BLE && hub_ble_ready()) {
-				hub_ble_send(s, strlen(s));
+				/* More Bluetooth lines right behind this one share
+				 * its notification.
+				 */
+				hub_ble_send(s, strlen(s), t + 1 != out_head &&
+					     out_link[(t + 1) % OUT_SLOTS] == HUB_LINK_BLE);
 			} else {
 				printk("%s\n", s);
 			}
@@ -131,6 +152,12 @@ struct hub_cmd {
 
 K_MSGQ_DEFINE(hub_cmdq, sizeof(struct hub_cmd), 4, 4);
 static volatile bool stop_req;
+
+/* A `mode` command that arrived while another command was running: that
+ * command is stopped and this one runs next (radio thread only).
+ */
+static struct hub_cmd pending;
+static bool have_pending;
 
 void hub_submit(uint8_t link, const char *line, size_t len)
 {
@@ -198,6 +225,12 @@ static int split(char *s, char **tok, int max)
 	return n;
 }
 
+/* Wrong arguments: the syntax is at the top of this file and in the README. */
+static void usage(const char *cmd)
+{
+	out("@E %s: bad arguments", cmd);
+}
+
 static bool parse_long(const char *s, long *v)
 {
 	char *end;
@@ -246,10 +279,54 @@ static int parse_list(char *s, uint16_t *list, int max)
 	return n;
 }
 
+/* ---- Roster: the boards identified by the last scan (radio thread only) ---- */
+
+struct node {
+	uint16_t addr;
+	uint8_t role;
+};
+
+static struct node roster[MAX_BOARDS];
+static uint8_t roster_n;
+
+static struct node *roster_find(uint16_t addr)
+{
+	for (int i = 0; i < roster_n; i++) {
+		if (roster[i].addr == addr) {
+			return &roster[i];
+		}
+	}
+	return NULL;
+}
+
+/* True if every listed board is the hub or identified; else reports the
+ * first one that is not.
+ */
+static bool identified(const uint16_t *list, int n)
+{
+	for (int i = 0; i < n; i++) {
+		if (list[i] != uwb_self.addr && roster_find(list[i]) == NULL) {
+			out("@E %04x not identified: scan first", list[i]);
+			return false;
+		}
+	}
+	return true;
+}
+
 /* ---- Exchanges ---- */
 
 static bool tracking;
 static bool cmd_side(void);
+
+/* Calibration ranging is not time-critical: let a slow link (Bluetooth)
+ * drain the output queue instead of dropping lines.
+ */
+static void out_wait(void)
+{
+	while (out_head - out_tail > OUT_SLOTS / 2 && !stop_req) {
+		k_msleep(2);
+	}
+}
 
 /* Send a CMD telling x->init to run the exchange in x (receiver on after). */
 static bool send_cmd(const struct uwb_exch *x, uint8_t sub)
@@ -442,15 +519,17 @@ static void emit_hello(uint16_t addr, const uint8_t *p)
 	    p[35], p[32]);
 }
 
+/* Identify the boards in range. The roster is rebuilt from the boards that
+ * answer, so one that was switched off or moved away is forgotten.
+ */
 static void cmd_scan(uint32_t rounds)
 {
-	static uint16_t seen[MAX_BOARDS];
 	uint8_t f[UWB_MAX_FRAME];
 	struct uwb_rx rx;
-	int nseen = 0;
 	const uint8_t nslots = 16;
 	const uint16_t slot_uus = 1000;
 
+	roster_n = 0;
 	(void)node_hello_payload(f);
 	emit_hello(uwb_self.addr, f);
 	for (uint32_t r = 0; r < rounds && !cmd_side(); r++) {
@@ -477,24 +556,20 @@ static void cmd_scan(uint32_t rounds)
 				break;
 			}
 			arm = true;
-			if (rx.type != UWB_HELLO || rx.seq != seq || rx.pl_len < 36) {
+			if (rx.type != UWB_HELLO || rx.seq != seq || rx.pl_len < UWB_HELLO_LEN) {
 				continue;
 			}
 			count++;
-			bool known = false;
-
-			for (int i = 0; i < nseen; i++) {
-				known |= seen[i] == rx.src;
-			}
-			if (!known && nseen < MAX_BOARDS) {
-				seen[nseen++] = rx.src;
+			if (roster_find(rx.src) == NULL && roster_n < MAX_BOARDS) {
+				roster[roster_n].addr = rx.src;
+				roster[roster_n++].role = rx.pl[0];
 				emit_hello(rx.src, rx.pl);
 			}
 		}
 		uwb_idle();
 		out("@S %u %d", r, count);
 	}
-	out("@D scan %d", nseen + 1);
+	out("@D scan %d", roster_n + 1);
 }
 
 static void cmd_pair(uint16_t a, uint16_t b, uint32_t n)
@@ -508,35 +583,60 @@ static void cmd_pair(uint16_t a, uint16_t b, uint32_t n)
 	out("@D pair %u %u", ok, i);
 }
 
-static void cmd_ring(uint32_t rounds, const uint16_t *list, int nl)
+/* One all-pairs round: every listed board initiates once, all others respond. */
+static void ring_round(const uint16_t *list, int nl, uint32_t *ok, uint32_t *total)
 {
 	uint16_t resp[UWB_MAX_RESP];
-	uint32_t ok = 0;
-	uint32_t total = 0;
 
-	for (uint32_t r = 0; r < rounds && !stop_req; r++) {
-		for (int i = 0; i < nl && !cmd_side(); i++) {
-			int m = 0;
+	for (int i = 0; i < nl && !cmd_side(); i++) {
+		int m = 0;
 
-			/* Everyone else responds, at most UWB_MAX_RESP per POLL. */
-			for (int j = 0; j < nl; j++) {
-				if (j == i) {
-					continue;
-				}
+		/* Everyone else responds, at most UWB_MAX_RESP per POLL. */
+		for (int j = 0; j < nl; j++) {
+			if (j != i) {
 				resp[m++] = list[j];
-				if (m == UWB_MAX_RESP) {
-					ok += (uint32_t)exchange(list[i], resp, (uint8_t)m);
-					total += (uint32_t)m;
-					m = 0;
-				}
 			}
-			if (m > 0) {
-				ok += (uint32_t)exchange(list[i], resp, (uint8_t)m);
-				total += (uint32_t)m;
+			if (m == UWB_MAX_RESP || (j == nl - 1 && m > 0)) {
+				out_wait();
+				*ok += (uint32_t)exchange(list[i], resp, (uint8_t)m);
+				*total += (uint32_t)m;
+				m = 0;
 			}
 		}
 	}
+}
+
+/* rounds 0: until stopped. */
+static void cmd_ring(uint32_t rounds, const uint16_t *list, int nl)
+{
+	uint32_t ok = 0;
+	uint32_t total = 0;
+
+	for (uint32_t r = 0; (rounds == 0 || r < rounds) && !stop_req; r++) {
+		ring_round(list, nl, &ok, &total);
+	}
 	out("@D ring %u %u", ok, total);
+}
+
+/* Field calibration: the fixed boards range each other, then every tag
+ * (standing still, wherever it is) ranges to them. rounds 0: until stopped.
+ */
+static void cmd_field(uint32_t rounds, const uint16_t *fixed, int nf, const uint16_t *tags,
+		      int nt)
+{
+	uint32_t ok = 0;
+	uint32_t total = 0;
+	uint8_t n = (uint8_t)MIN(nf, UWB_MAX_RESP);
+
+	for (uint32_t r = 0; (rounds == 0 || r < rounds) && !stop_req; r++) {
+		ring_round(fixed, nf, &ok, &total);
+		for (int i = 0; i < nt && !cmd_side(); i++) {
+			out_wait();
+			ok += (uint32_t)exchange(tags[i], fixed, n);
+			total += n;
+		}
+	}
+	out("@D field %u %u", ok, total);
 }
 
 static void cmd_setcal(uint16_t addr, long delay, long id)
@@ -788,12 +888,15 @@ static void cmd_setpos(char **t, int n)
 	if (n < 5 || !parse_addr(t[1], &addr) || !parse_long(t[2], &v[0]) ||
 	    !parse_long(t[3], &v[1]) || !parse_long(t[4], &v[2]) ||
 	    (n > 5 && !parse_long(t[5], &fl))) {
-		out("@E usage: setpos <addr> <x> <y> <z> [flags]");
+		usage(t[0]);
 		return;
 	}
 	int32_t xyz[3] = { (int32_t)v[0], (int32_t)v[1], (int32_t)v[2] };
 	bool acked = (fl & (UWB_POS_STORE | UWB_POS_CLEAR)) != 0;
 
+	if (!identified(&addr, 1)) {
+		return;
+	}
 	if (tracking) {
 		struct trk *tr = trk_find(addr);
 
@@ -851,6 +954,91 @@ static void cmd_setpos(char **t, int n)
 	out("@P %04x %d", addr, rc);
 }
 
+/* ---- System modes ---- */
+
+enum hub_mode {
+	MODE_IDLE,
+	MODE_TRACK,
+	MODE_BENCH,
+	MODE_FIELD,
+	MODE_COUNT,
+};
+
+static const char *const mode_names[MODE_COUNT] = { "idle", "track", "bench", "field" };
+static uint8_t mode;
+
+/* Split the roster by role: fixed = the hub, then the anchors; tags after
+ * them in the same array. Returns the number of fixed boards.
+ */
+static int roster_lists(uint16_t *list, int *ntags)
+{
+	int nf = 0;
+	int nt = 0;
+
+	list[nf++] = uwb_self.addr;
+	for (int i = 0; i < roster_n; i++) {
+		if (roster[i].role == UWB_ROLE_ANCHOR) {
+			list[nf++] = roster[i].addr;
+		}
+	}
+	for (int i = 0; i < roster_n; i++) {
+		if (roster[i].role == UWB_ROLE_TAG) {
+			list[nf + nt++] = roster[i].addr;
+		}
+	}
+	*ntags = nt;
+	return nf;
+}
+
+static void emit_mode(void)
+{
+	uint16_t list[MAX_BOARDS + 1];
+	int nt;
+	int na = roster_lists(list, &nt) - 1;
+
+	out("@M %s %d %d %d", mode_names[mode], MIN(na, 3), na, nt);
+}
+
+static void cmd_mode(char **t, int n)
+{
+	static uint16_t list[MAX_BOARDS + 1];
+	long rounds = 0;
+	int m = 0;
+	int nt;
+	int nf = roster_lists(list, &nt);
+
+	if (n == 1) {
+		emit_mode();
+		return;
+	}
+	while (m < MODE_COUNT && strcmp(t[1], mode_names[m]) != 0) {
+		m++;
+	}
+	if (m == MODE_COUNT || (n > 2 && (!parse_long(t[2], &rounds) || rounds < 0))) {
+		usage(t[0]);
+		return;
+	}
+	/* track: an anchor and a tag; field: an anchor; bench: any other board. */
+	if ((m == MODE_TRACK && (nf < 2 || nt < 1)) || (m == MODE_FIELD && nf < 2) ||
+	    (m == MODE_BENCH && nf + nt < 2)) {
+		out("@E mode %s: too few identified boards (scan)", t[1]);
+		return;
+	}
+	mode = (uint8_t)m;
+	emit_mode();
+	if (m == MODE_TRACK) {
+		cmd_track((uint32_t)rounds, list + nf, MIN(nt, TRK_MAX), list + 1, nf - 1);
+	} else if (m == MODE_BENCH) {
+		cmd_ring((uint32_t)rounds, list, nf + nt);
+	} else if (m == MODE_FIELD) {
+		cmd_field((uint32_t)rounds, list, nf, list + nf, nt);
+	} else {
+		return;
+	}
+	mode = MODE_IDLE;
+	emit_mode();
+}
+
 static void cmd_timing(char **t, int n)
 {
 	long v[4];
@@ -858,13 +1046,13 @@ static void cmd_timing(char **t, int n)
 	if (n >= 4) {
 		for (int i = 0; i < 3 + (n > 4); i++) {
 			if (!parse_long(t[1 + i], &v[i])) {
-				out("@E usage: timing [resp slot final [period_ms]]");
+				usage(t[0]);
 				return;
 			}
 		}
 		if (v[0] < 300 || v[1] < 300 || v[2] < 300 || v[0] > 20000 || v[1] > 20000 ||
 		    v[2] > 20000 || (n > 4 && (v[3] < 10 || v[3] > 10000))) {
-			out("@E timing: resp/slot/final 300-20000 UUS, period 10-10000 ms");
+			usage(t[0]);
 			return;
 		}
 		tm.resp_uus = (uint16_t)v[0];
@@ -874,7 +1062,7 @@ static void cmd_timing(char **t, int n)
 			track_period_ms = (uint32_t)v[3];
 		}
 	} else if (n != 1) {
-		out("@E usage: timing [resp slot final [period_ms]]");
+		usage(t[0]);
 		return;
 	}
 	out("@G %u %u %u %u %d", tm.resp_uus, tm.slot_uus, tm.final_uus, track_period_ms,
@@ -900,44 +1088,54 @@ static void exec(char *line)
 		cmd_id();
 	} else if (strcmp(t[0], "scan") == 0) {
 		cmd_scan(n > 1 && parse_long(t[1], &a) && a > 0 ? (uint32_t)a : 3U);
+	} else if (strcmp(t[0], "mode") == 0) {
+		cmd_mode(t, n);
 	} else if (strcmp(t[0], "pair") == 0) {
 		if (n < 4 || !parse_addr(t[1], &x) || !parse_addr(t[2], &y) || x == y ||
 		    !parse_long(t[3], &a) || a < 1) {
-			out("@E usage: pair <a> <b> <n>");
+			usage(t[0]);
 			return;
 		}
-		cmd_pair(x, y, (uint32_t)a);
+		if (identified(&x, 1) && identified(&y, 1)) {
+			cmd_pair(x, y, (uint32_t)a);
+		}
 	} else if (strcmp(t[0], "ring") == 0) {
 		int nl = n == 3 ? parse_list(t[2], l1, MAX_BOARDS) : -1;
 
 		if (nl < 2 || !parse_long(t[1], &a) || a < 1) {
-			out("@E usage: ring <rounds> <a,b[,c...]>");
+			usage(t[0]);
 			return;
 		}
-		cmd_ring((uint32_t)a, l1, nl);
+		if (identified(l1, nl)) {
+			cmd_ring((uint32_t)a, l1, nl);
+		}
 	} else if (strcmp(t[0], "track") == 0) {
 		int nt = n == 4 ? parse_list(t[2], l1, TRK_MAX) : -1;
 		int na = n == 4 ? parse_list(t[3], l2, MAX_BOARDS) : -1;
 
 		if (nt < 1 || na < 0 || !parse_long(t[1], &a) || a < 0) {
-			out("@E usage: track <rounds> <tag[,tag...]> <anchor[,anchor...]>");
+			usage(t[0]);
 			return;
 		}
-		cmd_track((uint32_t)a, l1, nt, l2, na);
+		if (identified(l1, nt) && identified(l2, na)) {
+			cmd_track((uint32_t)a, l1, nt, l2, na);
+		}
 	} else if (strcmp(t[0], "setcal") == 0) {
 		if (n < 3 || !parse_addr(t[1], &x) || !parse_long(t[2], &a) ||
 		    (n > 3 && !parse_long(t[3], &b))) {
-			out("@E usage: setcal <addr> <delay|0> [cal_id]");
+			usage(t[0]);
 			return;
 		}
-		cmd_setcal(x, a, b);
+		if (identified(&x, 1)) {
+			cmd_setcal(x, a, b);
+		}
 	} else if (strcmp(t[0], "setpos") == 0) {
 		cmd_setpos(t, n);
 	} else if (strcmp(t[0], "timing") == 0) {
 		cmd_timing(t, n);
 	} else if (strcmp(t[0], "raw") == 0) {
 		if (n != 2 || !parse_long(t[1], &a)) {
-			out("@E usage: raw <0|1>");
+			usage(t[0]);
 			return;
 		}
 		raw_mode = a != 0;
@@ -958,6 +1156,7 @@ static bool cmd_side(void)
 
 	while (k_msgq_get(&hub_cmdq, &c, K_NO_WAIT) == 0) {
 		char *t[MAX_TOK];
+		struct hub_cmd whole = c; /* split() cuts c.line into words */
 		int n = split(c.line, t, MAX_TOK);
 		uint8_t saved = reply_link;
 
@@ -967,6 +1166,19 @@ static bool cmd_side(void)
 		reply_link = c.link;
 		if (strcmp(t[0], "stop") == 0) {
 			stop_req = true;
+		} else if (strcmp(t[0], "mode") == 0) {
+			if (n == 1) {
+				emit_mode();
+			} else {
+				/* A new mode ends the running command; any mode
+				 * but idle then starts from hub_run().
+				 */
+				stop_req = true;
+				if (strcmp(t[1], mode_names[MODE_IDLE]) != 0) {
+					pending = whole;
+					have_pending = true;
+				}
+			}
 		} else if (strcmp(t[0], "id") == 0) {
 			cmd_id();
 		} else if (strcmp(t[0], "setpos") == 0 && tracking) {
@@ -988,7 +1200,15 @@ void hub_run(void)
 	node_apply_calibration();
 	cmd_id();
 	for (;;) {
-		if (k_msgq_get(&hub_cmdq, &c, K_MSEC(100)) == 0) {
+		bool got = have_pending;
+
+		if (got) {
+			c = pending;
+			have_pending = false;
+		} else {
+			got = k_msgq_get(&hub_cmdq, &c, K_MSEC(100)) == 0;
+		}
+		if (got) {
 			reply_link = c.link;
 			stop_req = false;
 			exec(c.line);
@@ -1023,10 +1243,8 @@ static int cmd_uwb(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-SHELL_CMD_ARG_REGISTER(uwb, NULL,
-		       "Hub commands: id, scan [rounds], pair <a> <b> <n>, ring <rounds> <list>, "
-		       "track <rounds> <tags> <anchors>, setcal <addr> <delay|0> [id], "
-		       "setpos <addr> <x> <y> <z> [flags], timing [resp slot final [period_ms]], "
-		       "raw <0|1>, stop",
-		       cmd_uwb, 2, MAX_TOK - 1);
+/* No help text: CONFIG_SHELL_HELP is off to save flash, and the string
+ * would still be linked in. The commands are listed at the top of this file.
+ */
+SHELL_CMD_ARG_REGISTER(uwb, NULL, "", cmd_uwb, 2, MAX_TOK - 1);
 #endif

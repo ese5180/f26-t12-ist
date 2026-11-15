@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Hub: runs every exchange for the PC and forwards the raw results.
+ * Hub: identifies the boards, runs every exchange for the PC in the mode the
+ * PC selects (tracking, bench calibration, field calibration) and forwards
+ * the raw results.
  *
  * Commands arrive as text lines from the USB shell (`uwb <command>`) or the
  * Bluetooth Nordic UART service (hub_ble.c) and are queued for the radio
@@ -31,9 +33,12 @@ void hub_run(void);
 #if defined(CONFIG_TWR_HUB_BLE)
 void hub_ble_init(void);
 bool hub_ble_ready(void);
-void hub_ble_send(const char *s, size_t len);
+void hub_ble_send(const char *s, size_t len, bool more);
 #else
 static inline void hub_ble_init(void) {}
 static inline bool hub_ble_ready(void) { return false; }
-static inline void hub_ble_send(const char *s, size_t len) { (void)s; (void)len; }
+static inline void hub_ble_send(const char *s, size_t len, bool more)
+{
+	(void)s; (void)len; (void)more;
+}
 #endif

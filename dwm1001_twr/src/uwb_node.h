@@ -103,7 +103,13 @@ void node_apply_calibration(void);
 /* Format the @I identity line (no newline). */
 int node_identity(char *buf, size_t len);
 
-/* Build the HELLO payload; returns its length. */
+/* Length of the HELLO payload: role, hardware ID (8), factory delay word (4),
+ * delay in use (2), calibration ID (4), has-position flag, position (3 x 4),
+ * protocol version, firmware version (3).
+ */
+#define UWB_HELLO_LEN 36
+
+/* Build the HELLO payload; returns its length (UWB_HELLO_LEN). */
 uint16_t node_hello_payload(uint8_t *p);
 
 /* tracking_active bookkeeping: true while good exchanges keep coming. */

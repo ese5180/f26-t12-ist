@@ -3,8 +3,9 @@
  * Hub's Bluetooth link to the PC: the Nordic UART service (NUS).
  *
  * The PC writes command lines to the RX characteristic and receives the `@`
- * answer lines as TX notifications, split to the connection's ATT MTU and
- * ended by '\n'. NUS shares the connection with the OTA (SMP) and
+ * answer lines as TX notifications: each line ends with '\n', several lines
+ * may share one notification, and a long line is split to the connection's
+ * ATT MTU. NUS shares the connection with the OTA (SMP) and
  * diagnostics (MDS) services, so the hub serves one central at a time.
  */
 #include <string.h>
@@ -22,6 +23,10 @@ static volatile bool nus_connected;
 static volatile uint16_t nus_chunk = 20; /* ATT MTU - 3 */
 static char rx_line[NUS_LINE_LEN];
 static size_t rx_len;
+
+/* Lines waiting to go out together in one notification. */
+static char tx_buf[244];
+static size_t tx_fill;
 
 /* RX characteristic written: one or more command lines. A write without a
  * line end is taken as one complete line.
@@ -66,6 +71,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 	if (err == 0) {
 		nus_connected = true;
 		nus_chunk = 20;
+		tx_fill = 0; /* nothing left over from an earlier connection */
 	}
 }
 
@@ -104,20 +110,34 @@ bool hub_ble_ready(void)
 	return nus_connected && nus_enabled;
 }
 
-/* Output thread: send one line plus '\n' to the connected central. */
-void hub_ble_send(const char *s, size_t len)
+static void tx_flush(void)
 {
-	char buf[128];
+	for (size_t off = 0; off < tx_fill && hub_ble_ready();) {
+		uint16_t n = (uint16_t)MIN(tx_fill - off, (size_t)nus_chunk);
 
-	len = MIN(len, sizeof(buf) - 1);
-	memcpy(buf, s, len);
-	buf[len++] = '\n';
-	for (size_t off = 0; off < len && hub_ble_ready();) {
-		uint16_t n = (uint16_t)MIN(len - off, (size_t)nus_chunk);
-
-		if (bt_nus_send(NULL, (const uint8_t *)&buf[off], n) != 0) {
+		if (bt_nus_send(NULL, (const uint8_t *)&tx_buf[off], n) != 0) {
 			break;
 		}
 		off += n;
+	}
+	tx_fill = 0;
+}
+
+/* Output thread: send one line plus '\n' to the connected central. With
+ * `more` lines queued behind it, lines are packed into one notification up
+ * to the connection's MTU: during tracking that is several times fewer
+ * packets than one per line.
+ */
+void hub_ble_send(const char *s, size_t len, bool more)
+{
+	len = MIN(len, sizeof(tx_buf) - 1);
+	if (tx_fill + len + 1 > MIN((size_t)nus_chunk, sizeof(tx_buf))) {
+		tx_flush();
+	}
+	memcpy(&tx_buf[tx_fill], s, len);
+	tx_fill += len;
+	tx_buf[tx_fill++] = '\n';
+	if (!more) {
+		tx_flush();
 	}
 }

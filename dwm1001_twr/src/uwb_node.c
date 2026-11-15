@@ -21,7 +21,7 @@
 #define TAG_POS_HOLD_MS 5000
 #define PLAN_LEN(n) (7 + 2 * (n))
 #define REPORT_LEN 22
-#define HELLO_LEN 36
+#define HELLO_LEN UWB_HELLO_LEN
 
 static int64_t last_ok_ms = -TRACKING_HOLD_MS;
 static int64_t tag_pos_until; /* 0: none; INT64_MAX: keep */

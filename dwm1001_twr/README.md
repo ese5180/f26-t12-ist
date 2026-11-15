@@ -13,8 +13,10 @@ through nRF Cloud on boards that already run overAir from **Part 2**. This file 
 reference for the firmware and matches the guide's *Reference: dwm1001\_twr roles,
 commands and testing*.
 
-**Status:** written for NCS v3.4.0 and checked with the toolchain's compiler against
-stub headers only; **not yet built or tested on hardware**. The host program and its
+**Status:** version 1.3.0 adds the hub's roster and `mode` command. The hub image builds
+with NCS v3.4.0 and fits its slot with about 300 bytes to spare (so new hub code has to
+make room first); the new commands have **not yet been run on hardware**. Anchors and
+tags are functionally unchanged from 1.2.0 and work with a 1.3.0 hub. The host program and its
 simulator pass their tests (`host/tests`).
 
 ## Roles
@@ -34,11 +36,13 @@ with it, and more anchors and tags only add data: the calibration and layout sol
 the PC use every board that answers.
 
 Every board takes its 16-bit UWB address from its factory hardware ID, so boards of the
-same role need no configuration. `scan` lists them.
+same role need no configuration. `scan` identifies them, and the hub only works with
+boards it has identified. One anchor gives one dimension, each further anchor one more,
+up to three.
 
 ## Building (guide Part 3)
 
-The version is in [`VERSION`](VERSION) (1.2.0). It must be higher than what the boards
+The version is in [`VERSION`](VERSION) (1.3.0). It must be higher than what the boards
 run: overAir 1.1.0 the first time, the previous role build after that, because nRF Cloud
 does not offer downgrades. Leave `EXTRAVERSION` empty. After changing `VERSION`, use
 **Pristine Build**.
@@ -66,8 +70,8 @@ tools\build_twr.cmd
 ```
 
 Without the first line, `tools\build_twr.cmd` builds all three roles itself and then
-collects them. Result: `dwm1001_twr\dist\ist-<role>-v1.2.0.signed.bin` (the nRF Cloud
-payload) and `ist-<role>-v1.2.0.elf` (the symbol file).
+collects them. Result: `dwm1001_twr\dist\ist-<role>-v1.3.0.signed.bin` (the nRF Cloud
+payload) and `ist-<role>-v1.3.0.elf` (the symbol file).
 
 Command-line equivalent of one VS Code configuration:
 
@@ -96,14 +100,14 @@ serial console (115200 8N1) the boot banner shows the role and version, followed
 identity line once the DW1000 is up:
 
 ```text
-*** ist hub v1.2.0 ***
+*** ist hub v1.3.0 ***
 @I 3265 c386bbc4cd613e30 404c404c 16436 1500 0 hub 2
 ```
 
 The `@I` fields are: UWB address, hardware ID (the nRF Cloud device serial), factory
 antenna-delay word from the DW1000 OTP, antenna delay in use, reply delay (UWB µs, the
 first response slot), calibration ID (0 = not calibrated), role, protocol version (2).
-`uwb id` prints the line again; `fleet_info` prints `software: ist-hub 1.2.0`.
+`uwb id` prints the line again; `fleet_info` prints `software: ist-hub 1.3.0`.
 
 ## How a measurement works
 
@@ -152,10 +156,13 @@ The PC program sends these. By hand: `uwb <command>` on the hub's USB serial por
 the bare command line over the Nordic UART service. Answers go back on the link the
 command came from. Addresses are the 4-digit hex addresses of `@I` and `@N`.
 
+Every address given to `pair`, `ring`, `track`, `setcal` or `setpos` must be the hub's own or one the last `scan` identified; otherwise the answer is `@E <addr> not identified: scan first`. No command depends on a board being calibrated. A command with wrong arguments answers `@E <command>: bad arguments`.
+
 | Command | Effect | Answer |
 | --- | --- | --- |
 | `id` | This board's identity | `@I ...` |
-| `scan [rounds]` | Discover every listening board | `@N addr hwid otp delay cal_id role has_pos x y z version proto` per board, `@S round count` per round, `@D scan <boards>` |
+| `mode [idle\|track\|bench\|field] [rounds]` | Put the system in a mode, over the identified boards. `track`: every tag against the hub and every anchor. `bench`: every board ranges every other (antenna delays). `field`: hub and anchors range each other, then every tag ranges to them (anchor positions). Rounds 0 or none runs until `stop` or the next mode. Without arguments: the current mode | `@M <mode> <dim> <anchors> <tags>` at the start and end (dim = anchors, at most 3), with the lines of `track` or `ring` in between; `field` ends with `@D field <ok> <total>` |
+| `scan [rounds]` | Identify every listening board. The hub keeps the answers as its roster (rebuilt by each scan) and works only with boards in it | `@N addr hwid otp delay cal_id role has_pos x y z version proto` per board, `@S round count` per round, `@D scan <boards>` |
 | `pair <a> <b> <n>` | n exchanges, a initiates to b | `@R` or `@F` per exchange, then `@D pair <ok> <n>` |
 | `ring <rounds> <a,b,c,...>` | All-to-all: each listed board initiates once per round, all others respond (each pair is ranged twice per round) | `@R` / `@F`, then `@D ring <ok> <total>` |
 | `track <rounds> <tags> <anchors>` | Hub-scheduled tracking; rounds 0 runs until `stop` | `@A <period_ms> <anchors>`, `@R` / `@F`, `@K <cycle> <tag> <ok> <n>` per tag cycle, `@T <cycles>` |
@@ -186,18 +193,18 @@ stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags a
 
 1. Install the role images (guide Part 4) and power all three boards. Only the hub needs
    to be connected to the PC (USB, or Bluetooth in range); the others only need power.
-2. Put them in a triangle with clear line of sight, at least 1 m above the floor, about
-   2 to 5 m apart. Measure the three sides with a tape.
+2. Lay them along a tape measure with clear line of sight, at least 1 m above the floor, for example hub at 0 m, tag at 1 m (5 cm beside the line), anchor at 2 m. With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `python host\istcal.py --ble console` runs the steps on one connection. The hub needs dwm1001\_twr 1.3.0 or later.
 3. Run the steps (details in [`host/README.md`](../host/README.md)):
 
 ```powershell
-python host\istcal.py scan
-python host\istcal.py delay --dist hub-anchor=2.000 --dist hub-tag=1.500 --dist anchor-tag=1.800
-python host\istcal.py layout
-python host\istcal.py track --seconds 30
+python host\istcal.py --ble scan
+python host\istcal.py --ble track --seconds 20
+python host\istcal.py --ble bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0,0.05
+python host\istcal.py --ble field
+python host\istcal.py --ble track --cal both
 ```
 
-The whole flow can be rehearsed with no boards: `python host\istcal.py --sim 3 all`.
+The whole flow can be rehearsed with no boards: `python host\istcal.py --sim 1,1 all`.
 
 ## Implementation notes
 
