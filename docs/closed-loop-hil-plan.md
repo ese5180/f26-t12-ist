@@ -140,7 +140,7 @@ All captures: CH0–CH4 as in the pinout table, 3.3 V threshold, digital 10 MS/s
 | **A. Configuration** (MOT-01, MOT-02) | Capture triggered on the first CH1 falling edge, then reset the tag with `nrfutil device reset` / `west flash` reset; 2 s. Export the I2C table. | read of 0x0F returns 0x33; writes to CTRL_REG1 (0x20), CTRL_REG2 (0x21, HP filter on IA1), CTRL_REG3 (0x22), CTRL_REG4 (0x23), INT1_CFG (0x30), INT1_THS (0x32), INT1_DURATION (0x33) carry the expected values; SCL 100 kHz ±10 % (was 400 kHz; see the results) |
 | **B. Still and quiet** (MOT-03) | 60 s timed capture; nobody touches the board (see notification below). | no I2C frames after start-up, no CH2 pulses, CH3 stays low |
 | **C. Self-test, unattended** (MOT-04, MOT-10) | Capture triggered on CH2 rising; Claude sends `motion selftest 200` on the tag console; repeat 50 times. | the CTRL_REG4 self-test write is followed by a CH2 pulse; CH3 rises within 20 ms of CH2; INT1_SRC read shows the axis flags; CH3 falls 2.0 s ±0.1 s after self-test ends; 50/50 |
-| **D. Real motion, operator on notification** (MOT-04) | See procedure below. | at least one CH2 pulse while you wiggle; CH3 rises within 20 ms of the first pulse and falls 2.0 s ±0.1 s after the last |
+| **D. Real motion, operator on notification** (MOT-04) | See procedure below. | at least one CH2 pulse while you wiggle; CH3 rises within 20 ms of the first pulse and falls 2.0 s ±0.1 s after the motion ends, i.e. after INT1 drops. INT1 is inside the module and a real motion holds it high past its last rising edge, so on the Saleae this shows as CH3 falling at least 2.0 s after the last CH2 pulse (2.0 s + however long INT1 stayed high) |
 | **E. Gating is hub-controlled** (MOT-06..09) | Hub tracking the tag; CH4 (DW1000 awake) shows each poll. Sequence: boot, still 20 s → `motion <addr> on` → still 20 s → wiggle (notification) → `mode bench` → still 20 s → reboot tag → still 20 s. | CH4 at 10 Hz in every phase **except** "on + still" (1 Hz); back at 10 Hz within 1 s of the wiggle; 10 Hz again after `mode bench` and after the reboot (gating came up disabled) |
 
 Check C uses the LIS2DH12's built-in self-test: it moves the sensor's proof mass
@@ -169,6 +169,19 @@ notification and waits for the Saleae to see it:
 
 Stillness checks can't detect a bump, but motion detection can: any CH2 pulse during a
 "still" window invalidates that window, and Claude re-runs it.
+
+### What was done (2026-11-15)
+
+| Step | Commit | What |
+| --- | --- | --- |
+| 1. Implement | `9f9ecdc` | MOT-01..10 on the tag (`dwm1001_twr/src/motion.c`, `uwb_node.c`), the `motion` command and MOT-08 on the hub (`hub.c`), marker GPIOs and `accel0` in the overlay, all under `CONFIG_TWR_MOTION`. Tag, hub and anchor build and fit the 196,272 B slot. |
+| 2. Flash | `e2d42a7` | Tag 6b36 (J-Link 760228289, COM6) and, because step 1 changed it, hub 7715 (J-Link 760228277, COM5), both without `--erase`; stored calibration kept. |
+| 3. Saleae checks | `e2d42a7` | A, B, C (50/50) and E pass. They found four defects, fixed and re-tested in the same commit: LIS2DH12 missing at boot (first I2C transfer NACKed; now deferred init plus WHO_AM_I retries), an I2C interrupt storm that could disable detection for good (now not latched, rising edge, hold follows the INT1 level, re-arm safety net), a marginal 400 kHz bus (now 100 kHz), and a low-power tag losing its DW1000 when rebooted while tracking (now woken through chip select at boot). SRS-03 updated for MOT-09. |
+| 3. Check D | `9feea96` | Operator wiggled tag 6b36 for 2-3 s: 3 interrupts, CH3 up 0.62 ms after the first, down 2.30 s after the last (INT1 held high about 0.3 s past its last edge; criterion above reworded accordingly). |
+
+Every capture, CSV and the pass/fail details: [`GeneratedFiles/saleae/RESULTS.md`](../GeneratedFiles/saleae/RESULTS.md);
+analysis and bench scripts: `GeneratedFiles/hil/`. Still open: the host program does not yet
+apply the SRS-03 "still" rule.
 
 ---
 

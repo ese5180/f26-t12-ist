@@ -106,7 +106,7 @@ systematic errors are:
 | HRS-04 | Horizontal error ≤ 1 ft (30.5 cm) for 95 % of samples | Sets the error budget below. |
 | HRS-05 | Tag runs 4 h on one charge | Tag radio must sleep between exchanges. Rules out always-listening schemes unless the battery grows. |
 | HRS-06 | Works in a blackout | Calibration cannot depend on cameras or visible markers. |
-| SRS-01 | ≥ 10 position updates per second per tag, with ID, timestamp, stage coordinates | 100 ms cycle per tag. Output must be in a stage frame, so the anchor layout must be aligned to the stage. |
+| SRS-01 | ≥ 10 position updates per second per tag, with ID, timestamp, stage coordinates; with motion gating on, a still tag may drop to 1 per second (MOT-09) | 100 ms cycle per tag. Output must be in a stage frame, so the anchor layout must be aligned to the stage. |
 | SRS-02 | Labelled tags on a calibrated stage map | Needs a tag registry (ID → label) and the alignment step. |
 | SRS-03 | Position is stale after 500 ms; with motion gating on, a tag reported still stays valid for the still period + 500 ms (1.5 s), until it reports motion (MOT-09) | Up to about four missed cycles are tolerable. The tracker must carry measurement age and each tag's still flag. |
 | System diagram | Up to 15 tags at 10 Hz, 4+ anchors, a listener feeding the MCU over UART | Sets the stretch target and the data path. |

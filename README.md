@@ -66,7 +66,7 @@ We have communicated with:
 
 | ID     | Requirement                                                                                                                                                                                                                                         |
 | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SRS-01 | The local application shall publish at least 10 distinct position updates per second per tag, including device ID, measurement timestamp, and stage coordinates.                                                                                    |
+| SRS-01 | The local application shall publish at least 10 distinct position updates per second per tag, including device ID, measurement timestamp, and stage coordinates. Exception (MOT-09): while the hub's motion gating is on, a still tag may report once per second, returning to 10 per second within one second of moving. |
 | SRS-02 | The operator interface shall display each tag's assigned label and current position on a calibrated stage map.                                                                                                                                      |
 | SRS-03 | The application shall mark a tag's position as stale within 100 ms after its measurement age exceeds 500 ms and exclude stale positions from any automated-control output. Exception (MOT-09): while the hub's motion gating is on and the tag's last report flags it as still, the limit is the still polling period plus 500 ms (1.5 s by default); a motion report from the tag ends the exception at once. |
 | SRS-04 | The system shall report each embedded device's ID, firmware version, and uptime to the selected device-management platform at least once every 60 seconds while internet access is available, without requiring internet access for local tracking. |
@@ -102,3 +102,53 @@ The Test and Confirm mechanism allows the device to temporarily boot the new fir
 (3.4.1) Commit the updated code to your GitHub repository and provide the URL
 
 [https://github.com/ese5180/f26-t12-invisible-spike-tape.git](https://github.com/ese5180/f26-t12-invisible-spike-tape.git)
+
+## 3.7 Closing the Loop: HIL Testing + AI
+
+### Why this feature
+
+Every DWM1001 already carries an ST LIS2DH12 accelerometer, so we added **motion detection** to the tag with no extra parts. It helps the product in two ways:
+
+- **Calibration quality:** bench and field calibration assume every board is still. A tag that reports "moving" lets the PC throw out samples taken while someone bumped it.
+- **Power:** a still tag (a prop on its mark, a performer waiting) can range less often. When the hub turns **motion gating** on, a still tag polls once a second instead of ten times, and returns to full rate as soon as it moves.
+
+Gating must never get in the way of calibration, so it is **off at every boot** and only an explicit hub command turns it on.
+
+### How we set up the development and test loop
+
+One Claude Code session (run through Hapimatic) wrote the firmware, built and flashed it, ran the tests and fixed what the tests found, then repeated:
+
+1. **Build** all three roles (`tools\ncs.cmd west build ...`) and check each image fits its 196 KB slot.
+2. **Flash** the tag over J-Link (`west flash --dev-id <J-Link serial>`, no `--erase`, so stored calibration survives).
+3. **Drive the boards** over their USB consoles (`GeneratedFiles/hil/serial.ps1`, and `check_e.ps1`, which sends hub and tag commands on a timed schedule and logs both).
+4. **Measure** with a Saleae Logic 8 that Claude controls through the Logic 2 MCP server: the accelerometer's I2C bus on J7 pins 5/6 and three firmware marker pins (interrupt, `moving`, DW1000 awake) on J7 pins 4/7/8.
+5. **Analyse** the exported CSVs with small scripts (`GeneratedFiles/hil/i2c_txn.py`, `edges.py`, `check_c.py`, `check_e.py`) that print PASS/FAIL per requirement. On a failure, Claude reads the capture, fixes the firmware and goes back to step 1.
+
+Most checks run unattended: the accelerometer's built-in **self-test** moves its proof mass electrostatically, so the whole interrupt chain can be exercised 50 times without anyone touching the board. For the one check that needs real motion, Claude arms the Saleae and asks a person to wiggle the board. The loop found and fixed four real defects (sensor missing at boot, an I2C interrupt storm that could disable detection, a marginal 400 kHz bus, and a low-power tag losing its radio after a reboot). The plan is [`docs/closed-loop-hil-plan.md`](docs/closed-loop-hil-plan.md); every capture and result is in [`GeneratedFiles/saleae/RESULTS.md`](GeneratedFiles/saleae/RESULTS.md).
+
+### How the feature works
+
+Everything is under `CONFIG_TWR_MOTION` (`dwm1001_twr/Kconfig`, on for tags and the hub).
+
+**Board layer:** [`dwm1001_twr/boards/decawave_dwm1001_dev.overlay`](dwm1001_twr/boards/decawave_dwm1001_dev.overlay) points the `accel0` alias at the LIS2DH12, routes its any-motion interrupt to INT1 (not latched, rising edge), runs the I2C bus at 100 kHz and declares the three Saleae marker pins (`twr-mark-gpios`: P0.27, P0.23, P0.13).
+
+**Tag, sensor side:** [`dwm1001_twr/src/motion.c`](dwm1001_twr/src/motion.c)
+
+- `main()` (`src/main.c`) calls `motion_init()`, which reads WHO_AM_I with `i2c_reg_read_byte_dt()` (retrying, since the first transfer after boot is NACKed), starts Zephyr's LIS2DH driver with `device_init()`, and in `configure()` sets the high-pass filter, the 250 mg threshold and duration with `sensor_attr_set()`, then arms the interrupt with `sensor_trigger_set(SENSOR_TRIG_DELTA, on_motion)`. It prints `@X ok` or `@X missing`; a missing sensor does not stop ranging.
+- From then on the CPU never polls the sensor. When the LIS2DH12 raises INT1, `int1_isr()` pulses the CH2 marker, and the driver reads INT1_SRC and calls `on_motion()`. That sets `moving` (CH3 marker, `@X 1`, `fleet_set_moving()` for the Memfault heartbeat) and gives a semaphore that wakes a sleeping tag early.
+- `hold_expired()` clears `moving` (`@X 0`) 2 s after INT1 was last seen high. `rearm_check()` re-arms the trigger if the driver ever fails a read, so detection cannot silently stop.
+- `motion_flags()` packs sensor / moving / gated into one byte; `motion_set_gating()` is the only way gating changes, and is only called for hub commands or to turn it off. `motion selftest [ms]` (shell) drives the self-test.
+
+**Tag, radio side:** [`dwm1001_twr/src/uwb_node.c`](dwm1001_twr/src/uwb_node.c)
+
+- Every POLL, RESP and HELLO the tag sends carries `motion_flags()`, so the hub always knows whether the tag is moving.
+- `tag_track()` runs hub-scheduled tracking. The hub's response carries a GATE field (`parse_resp_extra()`), which is how gating is switched while tracking. If gating is on and the tag is still, the tag marks its POLL "still" and `tag_wait()` / `still_wait()` skip the next nine 100 ms slots, waiting on `motion_wait()` so an interrupt brings it back in the next reachable slot. When the session ends, gating turns off.
+- `handle_motion()` handles the hub's MOTION frame when the tag is not tracking and acknowledges it with `send_ack()`.
+
+**Hub:** [`dwm1001_twr/src/hub.c`](dwm1001_twr/src/hub.c)
+
+- `cmd_motion()` implements `motion <addr|all> on|off`: a MOTION frame per tag with `motion_send()` / `send_and_ack()`, or, while tracking, the state that `trk_poll()` puts into each response. `note_motion()` prints `@X <addr> moving|gating <0|1>` whenever a tag's reported state changes, so the PC can drop samples taken while a board moved.
+- `motion_all_off()` broadcasts "gating off" whenever `cmd_scan()` or `cmd_mode()` starts a scan, bench, field or idle mode.
+- `trk_miss()` stays silent for the slots a still tag agreed to skip (`skip_left`), so a gated tag produces no false misses.
+
+**Shared:** [`dwm1001_twr/src/uwb_radio.h`](dwm1001_twr/src/uwb_radio.h) defines the frame type `UWB_MOTION` and the `UWB_MF_*` / `UWB_RESP_GATE` flags; `uwb_sleep()` / `uwb_wake()` in `uwb_radio.c` drive the DW1000-awake marker, and `uwb_radio_init()` wakes a DW1000 left asleep by a reboot. `fleet/src/fleet_management.c` reports `uwb_moving` and `motion_events` in the Memfault heartbeat.
