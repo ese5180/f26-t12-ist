@@ -130,5 +130,53 @@ void node_note_result(bool ok);
  */
 void node_request_sleeptest(uint32_t cycles, uint32_t sleep_ms);
 
+/* ---- Anchor low power: the hub's receive-window schedule (UWB_SCHED) ----
+ *
+ * While tracking, the hub broadcasts a schedule to the anchors. Times are in
+ * UUS on the hub's clock, relative to a "period start" that lies ref_uus
+ * before the frame's TX timestamp (ref_uus < 0: the start is still ahead).
+ * Tag slot i of period k is at start + k * period + off[i]; the hub's next
+ * re-sync (a SCHED broadcast) is at start + sync_every * period + sync_off.
+ * An anchor listens from win_pre before a tag slot to win_post after it
+ * (plus its own drift guard), answers every SCHED in ACK slot j (its index
+ * in anchor[]) at RX + resp + j * slot, and goes back to receiving all the
+ * time on op 0, or once lease_ms passes without a re-sync.
+ *
+ * Payload: op u8, epoch u8, period u32, win_pre u16, win_post u16,
+ * sync_every u16, sync_off u32, lease_ms u32, resp u16, slot u16, ref i32,
+ * n u8, off[n] u32, na u8, anchor[na] u16.
+ *
+ * ACK payload: UWB_SCHED, rc i8, drift_us i16 (re-sync arrival: actual
+ * minus expected, CPU clock), windows u32, polls u32, wake_fail u16,
+ * lease_exp u16.
+ */
+#define UWB_SCHED_MAX_SLOTS 8
+#define UWB_SCHED_MAX_ANCHORS (UWB_MAX_RESP - 1)
+#define UWB_SCHED_ACK_LEN 16
+
+enum { UWB_SCHED_END = 0, UWB_SCHED_RUN = 1 };
+
+struct uwb_sched {
+	uint8_t op;
+	uint8_t epoch;
+	uint32_t period_uus;
+	uint16_t win_pre_uus;
+	uint16_t win_post_uus;
+	uint16_t sync_every;
+	uint32_t sync_off_uus;
+	uint32_t lease_ms;
+	uint16_t resp_uus;
+	uint16_t slot_uus;
+	int32_t ref_uus;
+	uint8_t n;
+	uint32_t off_uus[UWB_SCHED_MAX_SLOTS];
+	uint8_t na;
+	uint16_t anchor[UWB_SCHED_MAX_ANCHORS];
+};
+
+/* Encode / decode a SCHED payload; sched_parse() is false if malformed. */
+uint8_t *sched_put(uint8_t *p, const struct uwb_sched *s);
+bool sched_parse(const uint8_t *p, uint16_t len, struct uwb_sched *s);
+
 /* Anchor and tag main loop; never returns. */
 void node_run(void);

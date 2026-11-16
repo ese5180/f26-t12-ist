@@ -27,6 +27,9 @@
  *   motion <addr|all> <on|off>           motion gating of a tag (or every identified tag), also
  *                                        while tracking: @X <addr> gating <0|1> once the tag
  *                                        confirms, @X <addr> missing (no accelerometer)
+ *   lp [on|off] [sync_ms]                anchor low power during tracking (default on, re-sync
+ *                                        every 5000 ms): @Y lp <0|1> <sync_ms>. While tracking
+ *                                        only the query works.
  *   heartbeat                            capture a Memfault heartbeat now (also while a
  *                                        mode runs): @H <1|0> (0: a build without the
  *                                        fleet layer). MDS sends it to the Bluetooth
@@ -50,6 +53,21 @@
  *   @X <addr> moving <0|1>            a tag's motion state changed (from its POLL, RESP or
  *                                     HELLO), so the PC can reject samples taken while it moved
  *   @X <addr> gating <0|1>            a tag's motion gating changed or was acknowledged
+ *
+ *   @Y <addr> sync <0|1>              an anchor follows the hub's receive-window schedule (1)
+ *                                     or receives all the time again (0)
+ *   @Y <addr> stat <windows> <polls> <drift_us> <wake_fail> <lease_exp>
+ *                                     a synced anchor's counters, at every re-sync
+ *
+ * Anchor low power (CONFIG_TWR_LP_ANCHOR_SYNC on the anchors): when tracking
+ * starts, the hub broadcasts a UWB_SCHED with every tag's slot and each
+ * anchor's ACK slot. Anchors that answer then wake only for those slots and
+ * for a re-sync the hub broadcasts every sync_ms, in a slot after the last
+ * tag's exchange (the period is stretched if there is no room). The end of
+ * the session broadcasts "end" at the next slot times; an anchor that misses
+ * it goes back to receiving all the time once 3 x sync_ms pass without a
+ * re-sync. Anchors without the option never answer and keep receiving all
+ * the time, which works as before.
  *
  * Motion gating (CONFIG_TWR_MOTION) is off on every tag at boot and is only
  * turned on by `motion`. scan, `mode bench`, `mode field` and `mode idle`
@@ -823,6 +841,219 @@ static struct trk *trk_find(uint16_t addr)
 	return NULL;
 }
 
+/* ---- Anchor low power (UWB_SCHED) ---- */
+
+#define LP_SYNC_LEAD_UUS 1000 /* the hub sets up the re-sync this early */
+#define LP_SYNC_MIN_MS 500
+#define LP_SYNC_MAX_MS 600000
+#define LP_MISS_MAX 3         /* re-syncs without an ACK before "sync 0" */
+
+static bool lp_on = true;
+static uint32_t lp_sync_ms = 5000;
+static bool lp_active;          /* this tracking session schedules the anchors */
+static uint8_t lp_epoch;
+static struct uwb_sched lp_s;
+static uint64_t lp_start64;     /* hub period start of the current sync interval */
+static bool lp_synced[UWB_SCHED_MAX_ANCHORS];
+static uint8_t lp_miss[UWB_SCHED_MAX_ANCHORS];
+
+/* The hub's DW1000 clock without the 17 s wrap; called at least every few
+ * seconds while tracking.
+ */
+static uint64_t hub_now64(void)
+{
+	static uint64_t hi;
+	static uint64_t last;
+	uint64_t n = uwb_now();
+
+	if (n < last) {
+		hi += DTU_MASK + 1;
+	}
+	last = n;
+	return hi + n;
+}
+
+static uint32_t lp_sync_uus(uint8_t na)
+{
+	return (uint32_t)tm.resp_uus + (uint32_t)(na + 1) * tm.slot_uus + 1500U;
+}
+
+/* Broadcast the schedule (op) at hub time at; with want_ack, collect the
+ * anchors' ACKs and report their counters. Returns the mask of anchors
+ * that answered.
+ */
+static uint32_t lp_send(uint8_t op, uint64_t at, bool want_ack)
+{
+	uint8_t f[UWB_MAX_FRAME];
+	struct uwb_rx rx;
+	uint16_t len = uwb_frame_header(f, UWB_SCHED, ++seq, UWB_BCAST);
+	uint32_t mask = 0;
+	uint64_t ts;
+
+	lp_s.op = op;
+	lp_s.ref_uus = (int32_t)(uwb_diff(uwb_tx_stamp(at), lp_start64 & DTU_MASK) /
+				 (int64_t)UUS_TO_DTU);
+	len = (uint16_t)(sched_put(f + len, &lp_s) - f);
+	if (uwb_tx(f, len, at, want_ack) != 0 || uwb_tx_done(&ts, uwb_us_until(at) + 1500) != 0) {
+		uwb_idle();
+		return 0;
+	}
+	uint64_t end = uwb_add_uus(ts, lp_sync_uus(lp_s.na) - 1000U);
+	bool arm = false;
+
+	while (want_ack) {
+		uint32_t us = uwb_us_until(end);
+
+		if (us == 0 || uwb_rx(&rx, us, arm) != 0) {
+			break;
+		}
+		arm = true;
+		if (rx.type != UWB_ACK || rx.seq != f[2] || rx.pl_len < UWB_SCHED_ACK_LEN ||
+		    rx.pl[0] != UWB_SCHED) {
+			continue;
+		}
+		for (int j = 0; j < lp_s.na; j++) {
+			if (lp_s.anchor[j] == rx.src && !(mask & BIT(j))) {
+				const uint8_t *p = rx.pl;
+
+				mask |= BIT(j);
+				out("@Y %04x stat %u %u %d %u %u", rx.src, (unsigned int)get32(p + 4),
+				    (unsigned int)get32(p + 8), (int16_t)get16(p + 2), get16(p + 12),
+				    get16(p + 14));
+			}
+		}
+	}
+	uwb_idle();
+	return mask;
+}
+
+/* Update the anchors' sync state from the ACK mask of one schedule round. */
+static void lp_note(uint32_t mask, bool first)
+{
+	for (int j = 0; j < lp_s.na; j++) {
+		if (mask & BIT(j)) {
+			lp_miss[j] = 0;
+			if (!lp_synced[j]) {
+				lp_synced[j] = true;
+				out("@Y %04x sync 1", lp_s.anchor[j]);
+			}
+		} else if (first) {
+			out("@Y %04x sync 0", lp_s.anchor[j]);
+		} else if (lp_synced[j] && ++lp_miss[j] >= LP_MISS_MAX) {
+			lp_synced[j] = false;
+			out("@Y %04x sync 0", lp_s.anchor[j]);
+		}
+	}
+}
+
+/* Tracking starts: schedule for tags at base + i * phase every period. The
+ * re-sync goes right after the last tag's exchange (ex_uus each).
+ */
+static void lp_start(uint64_t base64, uint8_t nt, uint32_t phase, uint32_t ex_uus)
+{
+	memset(&lp_s, 0, sizeof(lp_s));
+	memset(lp_synced, 0, sizeof(lp_synced));
+	memset(lp_miss, 0, sizeof(lp_miss));
+	lp_s.epoch = ++lp_epoch;
+	lp_s.period_uus = trk_period;
+	lp_s.win_pre_uus = KICK_LEAD_UUS;
+	lp_s.win_post_uus = MISS_WIN_UUS;
+	lp_s.sync_every = (uint16_t)CLAMP((uint64_t)lp_sync_ms * UUS_PER_MS / trk_period, 1, 65535);
+	lp_s.sync_off_uus = (uint32_t)(nt - 1) * phase + ex_uus - KICK_LEAD_UUS;
+	lp_s.lease_ms = LP_MISS_MAX * lp_sync_ms;
+	lp_s.resp_uus = tm.resp_uus;
+	lp_s.slot_uus = tm.slot_uus;
+	lp_s.n = nt;
+	for (int i = 0; i < nt; i++) {
+		lp_s.off_uus[i] = (uint32_t)i * phase;
+	}
+	for (int k = 1; k < trk_nl && lp_s.na < UWB_SCHED_MAX_ANCHORS; k++) {
+		lp_s.anchor[lp_s.na++] = trk_list[k];
+	}
+	lp_start64 = base64;
+
+	/* Up to three rounds; anchors that answered are asleep until base. */
+	uint32_t mask = 0;
+	uint32_t all = BIT(lp_s.na) - 1U;
+
+	for (int r = 0; r < 3 && mask != all; r++) {
+		mask |= lp_send(UWB_SCHED_RUN, uwb_add_uus(uwb_now(), 1000), true);
+	}
+	lp_note(mask, true);
+}
+
+/* Re-sync at the slot of the next sync interval. */
+static void lp_resync(void)
+{
+	lp_start64 += (uint64_t)lp_s.sync_every * trk_period * UUS_TO_DTU;
+	lp_note(lp_send(UWB_SCHED_RUN, (lp_start64 + (uint64_t)lp_s.sync_off_uus * UUS_TO_DTU) &
+					       DTU_MASK,
+			true),
+		false);
+}
+
+/* CPU-free wait budget until the next re-sync must be set up (DTU, signed). */
+static int64_t lp_until(void)
+{
+	uint64_t at = lp_start64 + ((uint64_t)lp_s.sync_every * trk_period + lp_s.sync_off_uus -
+				    LP_SYNC_LEAD_UUS) * UUS_TO_DTU;
+
+	return (int64_t)(at - hub_now64());
+}
+
+/* Session over: "end" at the next three tag slot times, when every synced
+ * anchor is awake. ref is a period start on the grid (tag 0's due time).
+ */
+static void lp_stop(uint64_t ref)
+{
+	bool any = false;
+
+	for (int j = 0; j < lp_s.na; j++) {
+		any |= lp_synced[j];
+	}
+	if (any) {
+		uint64_t lim = uwb_add_uus(uwb_now(), 2000);
+		int sent = 0;
+
+		for (uint32_t k = 0; sent < 3 && k < 1000; k++) {
+			for (int i = 0; i < lp_s.n && sent < 3; i++) {
+				uint64_t t = uwb_add_uus(ref, k * trk_period + lp_s.off_uus[i]);
+
+				if (uwb_diff(t, lim) > 0) {
+					(void)lp_send(UWB_SCHED_END, t, false);
+					sent++;
+					lim = uwb_add_uus(t, 2000);
+				}
+			}
+		}
+	}
+	for (int j = 0; j < lp_s.na; j++) {
+		if (lp_synced[j]) {
+			lp_synced[j] = false;
+			out("@Y %04x sync 0", lp_s.anchor[j]);
+		}
+	}
+	lp_active = false;
+}
+
+static void cmd_lp(char **t, int n)
+{
+	long ms = (long)lp_sync_ms;
+
+	if (n > 1) {
+		bool on = strcmp(t[1], "on") == 0;
+
+		if ((!on && strcmp(t[1], "off") != 0) ||
+		    (n > 2 && (!parse_long(t[2], &ms) || ms < LP_SYNC_MIN_MS || ms > LP_SYNC_MAX_MS))) {
+			out("@E usage: lp [on|off] [sync_ms %d-%d]", LP_SYNC_MIN_MS, LP_SYNC_MAX_MS);
+			return;
+		}
+		lp_on = on;
+		lp_sync_ms = (uint32_t)ms;
+	}
+	out("@Y lp %d %u", lp_on ? 1 : 0, (unsigned int)lp_sync_ms);
+}
+
 static void trk_end_cycle(struct trk *t, int ok)
 {
 	out("@K %u %04x %d %u", t->cycle, t->addr, ok, trk_nl);
@@ -963,9 +1194,16 @@ static void cmd_track(uint32_t rounds, const uint16_t *tags, int nt, const uint1
 	uint32_t ex_uus = 2U * tm.resp_uus + 2U * trk_nl * tm.slot_uus + tm.final_uus +
 			  KICK_LEAD_UUS + 2000U;
 
-	trk_period = MAX(track_period_ms * UUS_PER_MS, (uint32_t)nt * ex_uus);
+	lp_active = lp_on && trk_nl > 1;
+	/* Anchor low power: room after the last tag's exchange for the re-sync. */
+	uint32_t need = lp_active ? lp_sync_uus(trk_nl - 1) + 1000U : 0U;
+
+	trk_period = MAX(track_period_ms * UUS_PER_MS, (uint32_t)nt * (ex_uus + need));
 	uint32_t phase = trk_period / (uint32_t)nt;
-	uint64_t base = uwb_add_uus(uwb_now(), 5000);
+	/* Three schedule rounds before the first tag slot. */
+	uint32_t lead = 5000U + (lp_active ? 3U * (lp_sync_uus(trk_nl - 1) + 2000U) : 0U);
+	uint64_t base64 = hub_now64() + (uint64_t)lead * UUS_TO_DTU;
+	uint64_t base = base64 & DTU_MASK;
 
 #if defined(CONFIG_TWR_MOTION)
 	uint32_t still = (uint32_t)CONFIG_TWR_MOTION_STILL_PERIOD_MS * UUS_PER_MS;
@@ -986,6 +1224,9 @@ static void cmd_track(uint32_t rounds, const uint16_t *tags, int nt, const uint1
 	trk_stopping = false;
 	tracking = true;
 	out("@A %u %u", trk_period / UUS_PER_MS, trk_nl);
+	if (lp_active) {
+		lp_start(base64, (uint8_t)nt, phase, ex_uus);
+	}
 
 	for (;;) {
 		if (cmd_side()) {
@@ -1017,8 +1258,16 @@ static void cmd_track(uint32_t rounds, const uint16_t *tags, int nt, const uint1
 			break;
 		}
 		uint32_t us = uwb_us_until(ev);
+		int64_t sync_dtu = lp_active ? lp_until() : INT64_MAX;
 
-		if (us > 0) {
+		if (lp_active && sync_dtu < (int64_t)us * 63898) {
+			/* The re-sync comes first. */
+			if (sync_dtu > 0) {
+				trk_listen(MIN((uint32_t)(sync_dtu / 63898) + 1U, 20000U));
+			} else {
+				lp_resync();
+			}
+		} else if (us > 0) {
 			trk_listen(MIN(us, 20000U));
 		} else if (t->active) {
 			trk_miss(t);
@@ -1028,6 +1277,9 @@ static void cmd_track(uint32_t rounds, const uint16_t *tags, int nt, const uint1
 		report_drops();
 	}
 	uwb_idle();
+	if (lp_active) {
+		lp_stop(trk[0].due);
+	}
 	tracking = false;
 	uint32_t cycles = 0;
 
@@ -1375,6 +1627,8 @@ static void exec(char *line)
 		cmd_timing(t, 1);
 	} else if (strcmp(t[0], "heartbeat") == 0) {
 		cmd_heartbeat();
+	} else if (strcmp(t[0], "lp") == 0) {
+		cmd_lp(t, n);
 #if defined(CONFIG_TWR_MOTION)
 	} else if (strcmp(t[0], "motion") == 0) {
 		cmd_motion(t, n);
@@ -1424,6 +1678,8 @@ static bool cmd_side(void)
 			cmd_id();
 		} else if (strcmp(t[0], "heartbeat") == 0) {
 			cmd_heartbeat();
+		} else if (strcmp(t[0], "lp") == 0 && n == 1) {
+			cmd_lp(t, n);
 		} else if (strcmp(t[0], "setpos") == 0 && tracking) {
 			cmd_setpos(t, n);
 #if defined(CONFIG_TWR_MOTION)

@@ -401,6 +401,72 @@ bool exch_range(const struct uwb_exch *x, int k, uint32_t iv[4], int32_t *mm)
 	return uwb_dstwr_mm(iv[0], iv[1], iv[2], iv[3], mm);
 }
 
+/* ---- Anchor low power schedule (UWB_SCHED), shared with the hub ---- */
+
+uint8_t *sched_put(uint8_t *p, const struct uwb_sched *s)
+{
+	*p++ = s->op;
+	*p++ = s->epoch;
+	p = put32(p, s->period_uus);
+	p = put16(p, s->win_pre_uus);
+	p = put16(p, s->win_post_uus);
+	p = put16(p, s->sync_every);
+	p = put32(p, s->sync_off_uus);
+	p = put32(p, s->lease_ms);
+	p = put16(p, s->resp_uus);
+	p = put16(p, s->slot_uus);
+	p = put32(p, (uint32_t)s->ref_uus);
+	*p++ = s->n;
+	for (int i = 0; i < s->n; i++) {
+		p = put32(p, s->off_uus[i]);
+	}
+	*p++ = s->na;
+	for (int i = 0; i < s->na; i++) {
+		p = put16(p, s->anchor[i]);
+	}
+	return p;
+}
+
+bool sched_parse(const uint8_t *p, uint16_t len, struct uwb_sched *s)
+{
+	const uint8_t *end = p + len;
+
+	if (len < 29) {
+		return false;
+	}
+	s->op = p[0];
+	s->epoch = p[1];
+	s->period_uus = get32(p + 2);
+	s->win_pre_uus = get16(p + 6);
+	s->win_post_uus = get16(p + 8);
+	s->sync_every = get16(p + 10);
+	s->sync_off_uus = get32(p + 12);
+	s->lease_ms = get32(p + 16);
+	s->resp_uus = get16(p + 20);
+	s->slot_uus = get16(p + 22);
+	s->ref_uus = (int32_t)get32(p + 24);
+	s->n = p[28];
+	p += 29;
+	if (s->n > UWB_SCHED_MAX_SLOTS || end - p < 4 * s->n + 1) {
+		return false;
+	}
+	for (int i = 0; i < s->n; i++, p += 4) {
+		s->off_uus[i] = get32(p);
+	}
+	s->na = *p++;
+	if (s->na > UWB_SCHED_MAX_ANCHORS || end - p < 2 * s->na) {
+		return false;
+	}
+	for (int i = 0; i < s->na; i++, p += 2) {
+		s->anchor[i] = get16(p);
+	}
+	if (s->op == UWB_SCHED_RUN &&
+	    (s->n == 0 || s->period_uus == 0 || s->sync_every == 0 || s->lease_ms == 0)) {
+		return false;
+	}
+	return true;
+}
+
 /* ---- Calibration, identity, metrics ---- */
 
 void node_apply_calibration(void)
@@ -811,7 +877,8 @@ static void handle_cmd(const struct uwb_rx *rx)
 	node_note_result(rc == 0 && x.rxmask != 0);
 }
 
-static void handle_poll(const struct uwb_rx *rx)
+/* Answer a POLL that names this board; false if it does not. */
+static bool handle_poll(const struct uwb_rx *rx)
 {
 	struct uwb_exch x;
 
@@ -819,7 +886,7 @@ static void handle_poll(const struct uwb_rx *rx)
 	int slot = exch_from_poll(&x, rx);
 
 	if (slot < 0) {
-		return; /* not named in this exchange */
+		return false; /* not named in this exchange */
 	}
 	uint32_t iv[4];
 	int32_t mm;
@@ -833,6 +900,7 @@ static void handle_poll(const struct uwb_rx *rx)
 		fleet_record_uwb_failure();
 	}
 	node_note_result(ok);
+	return true;
 }
 
 #if defined(CONFIG_TWR_MOTION)
@@ -851,6 +919,323 @@ static void handle_motion(const struct uwb_rx *rx)
 		uint8_t mf = motion_flags();
 
 		send_ack(rx, UWB_MOTION, mf ? 0 : -ENODEV, mf);
+	}
+}
+#endif
+
+#if defined(CONFIG_TWR_LP_ANCHOR_SYNC)
+/* ---- Anchor low power: receive only in the hub's windows ----
+ *
+ * The DW1000's clock stops in deep sleep, so, as for the tag, the schedule
+ * lives on the CPU's 32 kHz clock. Each SCHED maps the hub's period start
+ * onto it. Between re-syncs the mapping is kept by a rate estimate (from
+ * the drift between consecutive re-syncs) and nudged by every POLL that
+ * arrives close to its slot. The guard around each window grows with the
+ * time since the last fix: 100 ppm before a rate estimate, 10 ppm after.
+ */
+#define ASY_POLL_FIX_US 400   /* POLLs this close to their slot correct the mapping */
+#define ASY_SYNC_WIN_US 300   /* extra half-width of the re-sync window */
+#define ASY_GUARD_MAX_US 20000
+#define ASY_RATE_MAX_PPB 200000
+
+struct asy {
+	struct uwb_sched s;
+	uint16_t hub;
+	int me;            /* ACK slot */
+	int64_t start;     /* CPU us of the hub's period start */
+	int64_t ref_at;    /* CPU us the last SCHED arrived */
+	int64_t last_fix;  /* last SCHED or corrected POLL */
+	int64_t lease_end;
+	int64_t corr;      /* POLL corrections since the last SCHED */
+	int32_t rate_ppb;  /* CPU clock minus hub clock */
+	bool have_rate;
+	uint32_t k;        /* next tag slot: period k, slot i */
+	uint8_t i;
+	uint32_t sync_m;   /* next re-sync: sync_m sync intervals after start */
+};
+
+static uint64_t uus_to_us64(uint64_t uus)
+{
+	return uus * 655360ULL / 638976ULL;
+}
+
+/* CPU time of the DW1000 timestamp ts (same wake-up). */
+static int64_t rx_cpu_us(uint64_t ts)
+{
+	int64_t c = cpu_us();
+	int64_t d = uwb_diff(uwb_now(), ts);
+
+	return c - d * 10 / 638976;
+}
+
+/* CPU time of hub_us after the period start. */
+static int64_t asy_at(const struct asy *a, uint64_t hub_us)
+{
+	return a->start + (int64_t)hub_us + (int64_t)hub_us * a->rate_ppb / 1000000000LL;
+}
+
+static uint64_t asy_slot(const struct asy *a)
+{
+	return uus_to_us64((uint64_t)a->k * a->s.period_uus + a->s.off_uus[a->i]);
+}
+
+static uint64_t asy_sync(const struct asy *a, uint32_t m)
+{
+	return uus_to_us64((uint64_t)m * a->s.sync_every * a->s.period_uus + a->s.sync_off_uus);
+}
+
+static int64_t asy_guard(const struct asy *a, int64_t now)
+{
+	int64_t g = 200 + (now - a->last_fix) * (a->have_rate ? 10 : 100) / 1000000;
+
+	return MIN(g, ASY_GUARD_MAX_US);
+}
+
+static void asy_next_slot(struct asy *a)
+{
+	if (++a->i >= a->s.n) {
+		a->i = 0;
+		a->k++;
+	}
+}
+
+/* SCHED (op RUN) addressed to this anchor? Returns its ACK slot or -1. */
+static int sched_slot(const struct uwb_sched *s)
+{
+	for (int j = 0; j < s->na; j++) {
+		if (s->anchor[j] == uwb_self.addr) {
+			return j;
+		}
+	}
+	return -1;
+}
+
+/* Take a SCHED received at CPU time rx_cpu. A re-sync of the same session
+ * (an expected re-sync time within reach) updates the rate estimate and
+ * returns the drift; anything else starts the mapping afresh.
+ */
+static int32_t asy_adopt(struct asy *a, const struct uwb_sched *s, int me, int64_t rx_cpu,
+			 bool resync)
+{
+	int32_t drift = 0;
+
+	if (resync && s->epoch == a->s.epoch && s->ref_uus >= 0) {
+		/* Which re-sync is this? (one or more may have been missed) */
+		int64_t iv = (int64_t)uus_to_us64((uint64_t)a->s.sync_every * a->s.period_uus);
+		int64_t base = asy_at(a, (uint64_t)s->ref_uus);
+		int64_t m = iv > 0 ? (rx_cpu - base + iv / 2) / iv : 0;
+
+		if (m >= 1) {
+			int64_t expect = asy_at(a, uus_to_us64((uint64_t)m * a->s.sync_every *
+							       a->s.period_uus) +
+							  uus_to_us64((uint64_t)s->ref_uus));
+			int64_t d = rx_cpu - expect;
+			int64_t span = rx_cpu - a->ref_at;
+
+			drift = (int32_t)CLAMP(d, -32768, 32767);
+			if (span > 100000 && d > -ASY_GUARD_MAX_US && d < ASY_GUARD_MAX_US) {
+				int64_t r = a->rate_ppb + (d + a->corr) * 1000000000LL / span;
+
+				a->rate_ppb = (int32_t)CLAMP(r, -ASY_RATE_MAX_PPB, ASY_RATE_MAX_PPB);
+				a->have_rate = true;
+			}
+			uwb_lp.drift_us_last = drift;
+			uwb_lp.drift_us_max = MAX(uwb_lp.drift_us_max, (uint32_t)(drift < 0 ? -drift : drift));
+		}
+	}
+	int64_t ref_us = s->ref_uus >= 0 ? (int64_t)uus_to_us64((uint64_t)s->ref_uus)
+					 : -(int64_t)uus_to_us64((uint64_t)-(int64_t)s->ref_uus);
+
+	a->s = *s;
+	a->me = me;
+	a->start = rx_cpu - ref_us;
+	a->ref_at = rx_cpu;
+	a->last_fix = rx_cpu;
+	a->lease_end = rx_cpu + (int64_t)s->lease_ms * 1000;
+	a->corr = 0;
+	a->k = 0;
+	a->i = 0;
+	a->sync_m = 1;
+	uwb_lp.syncs++;
+	return drift;
+}
+
+static void asy_ack(const struct uwb_rx *rx, const struct asy *a, int32_t drift)
+{
+	uint8_t f[UWB_HDR_LEN + UWB_SCHED_ACK_LEN];
+	uint16_t len = uwb_frame_header(f, UWB_ACK, rx->seq, rx->src);
+	uint8_t *p = f + len;
+	uint64_t at = uwb_add_uus(rx->ts, a->s.resp_uus + (uint32_t)a->me * a->s.slot_uus);
+
+	*p++ = UWB_SCHED;
+	*p++ = 0;
+	p = put16(p, (uint16_t)(int16_t)drift);
+	p = put32(p, uwb_lp.windows);
+	p = put32(p, uwb_lp.polls);
+	p = put16(p, (uint16_t)MIN(uwb_lp.wake_fail, 0xffffU));
+	p = put16(p, (uint16_t)MIN(uwb_lp.lease_exp, 0xffffU));
+	if (uwb_tx(f, (uint16_t)(p - f), at, false) == 0) {
+		(void)uwb_tx_done(NULL, uwb_us_until(at) + 1500);
+	}
+}
+
+/* Wait until CPU time t with the DW1000 asleep if the gap allows, idle
+ * otherwise. False if the DW1000 did not come back.
+ */
+static bool asy_wait(int64_t t)
+{
+	int64_t gap = t - cpu_us();
+
+	if (gap > LP_MIN_SLEEP_US) {
+		uwb_sleep();
+		k_usleep((int32_t)(gap - UWB_WAKE_US));
+		return uwb_wake() == 0;
+	}
+	if (gap > 0) {
+		k_usleep((int32_t)gap);
+	}
+	return true;
+}
+
+/* Synced to the hub: from the SCHED in rx until the hub ends the session,
+ * its re-syncs stop (lease), or the DW1000 is lost. Then the anchor
+ * receives all the time again (node_run).
+ */
+static void anchor_synced(const struct uwb_rx *first, const struct uwb_sched *s0, int me)
+{
+	struct asy a;
+	struct uwb_rx rx;
+	struct uwb_sched s;
+
+	memset(&a, 0, sizeof(a));
+	a.hub = first->src;
+	(void)asy_adopt(&a, s0, me, rx_cpu_us(first->ts), false);
+	asy_ack(first, &a, 0);
+	uwb_idle();
+	printk("@L sync 1 %04x %u\n", a.hub, (unsigned int)a.s.epoch);
+
+	const char *why = "end";
+
+	for (;;) {
+		housekeeping();
+		int64_t now = cpu_us();
+
+		if (now > a.lease_end) {
+			uwb_lp.lease_exp++;
+			why = "lease";
+			break;
+		}
+		int64_t g = asy_guard(&a, now);
+		int64_t pre = (int64_t)uwb_uus_to_us(a.s.win_pre_uus) + g;
+		int64_t post = (int64_t)uwb_uus_to_us(a.s.win_post_uus) + g;
+		int64_t slot = asy_at(&a, asy_slot(&a));
+
+		while (slot + post < now) { /* windows already over */
+			asy_next_slot(&a);
+			slot = asy_at(&a, asy_slot(&a));
+		}
+		int64_t sy = asy_at(&a, asy_sync(&a, a.sync_m));
+
+		while (sy + g + ASY_SYNC_WIN_US < now) {
+			a.sync_m++; /* missed a re-sync */
+			sy = asy_at(&a, asy_sync(&a, a.sync_m));
+		}
+		/* The earlier window, merged with the other one if they overlap. */
+		int64_t t_ws = slot - pre;
+		int64_t t_we = slot + post;
+		int64_t s_ws = sy - g - ASY_SYNC_WIN_US;
+		int64_t s_we = sy + g + ASY_SYNC_WIN_US;
+		bool want_tag = t_ws <= s_ws || t_ws < s_we;
+		bool want_sync = s_ws < t_ws || s_ws < t_we;
+		int64_t ws = MIN(want_tag ? t_ws : INT64_MAX, want_sync ? s_ws : INT64_MAX);
+		int64_t we = MAX(want_tag ? t_we : 0, want_sync ? s_we : 0);
+		bool was_tag = want_tag;
+		bool was_sync = want_sync;
+		bool adopted = false;
+		bool polled = false;
+		bool end = false;
+
+		if (!asy_wait(ws)) {
+			why = "dw1000";
+			break;
+		}
+		uwb_lp.windows++;
+		for (bool arm = true; want_tag || want_sync; arm = true) {
+			int64_t left = we - cpu_us();
+
+			if (left <= 0 || uwb_rx(&rx, (uint32_t)left, arm) != 0) {
+				break;
+			}
+			if (rx.type == UWB_POLL) {
+				int64_t prx = rx_cpu_us(rx.ts);
+
+				if (handle_poll(&rx)) {
+					int64_t err = prx - slot;
+
+					uwb_lp.polls++;
+					polled = true;
+					want_tag = false;
+					if (was_tag && err > -ASY_POLL_FIX_US && err < ASY_POLL_FIX_US) {
+						a.start += err / 2;
+						a.corr += err / 2;
+						a.last_fix = prx;
+					}
+				}
+			} else if (rx.type == UWB_SCHED && rx.src == a.hub &&
+				   (rx.dst == UWB_BCAST || rx.dst == uwb_self.addr) &&
+				   sched_parse(rx.pl, rx.pl_len, &s)) {
+				if (s.op != UWB_SCHED_RUN) {
+					end = true;
+					break;
+				}
+				int j = sched_slot(&s);
+
+				if (j < 0) {
+					end = true; /* no longer one of this hub's anchors */
+					break;
+				}
+				int32_t d = asy_adopt(&a, &s, j, rx_cpu_us(rx.ts), true);
+
+				asy_ack(&rx, &a, d);
+				adopted = true;
+				want_sync = false;
+				want_tag = false; /* slots start over from the new mapping */
+			}
+		}
+		uwb_idle();
+		if (end) {
+			break;
+		}
+		if (!adopted) {
+			if (was_tag) {
+				asy_next_slot(&a);
+			}
+			if (was_sync) {
+				a.sync_m++;
+			}
+		}
+		if (!polled) {
+			node_note_result(false);
+		}
+	}
+	uwb_idle();
+	printk("@L sync 0 %s %u %u\n", why, (unsigned int)uwb_lp.windows,
+	       (unsigned int)uwb_lp.polls);
+}
+
+/* SCHED received while listening all the time. */
+static void handle_sched(const struct uwb_rx *rx)
+{
+	struct uwb_sched s;
+
+	if ((rx->dst != UWB_BCAST && rx->dst != uwb_self.addr) ||
+	    !sched_parse(rx->pl, rx->pl_len, &s) || s.op != UWB_SCHED_RUN) {
+		return;
+	}
+	int me = sched_slot(&s);
+
+	if (me >= 0) {
+		anchor_synced(rx, &s, me);
 	}
 }
 #endif
@@ -874,7 +1259,7 @@ void node_run(void)
 		}
 		switch (rx.type) {
 		case UWB_POLL:
-			handle_poll(&rx);
+			(void)handle_poll(&rx);
 			break;
 		case UWB_CMD:
 			if (rx.dst == uwb_self.addr) {
@@ -884,6 +1269,11 @@ void node_run(void)
 		case UWB_DISCOVER:
 			send_hello(&rx);
 			break;
+#if defined(CONFIG_TWR_LP_ANCHOR_SYNC)
+		case UWB_SCHED:
+			handle_sched(&rx);
+			break;
+#endif
 		case UWB_SETCAL:
 			if (rx.dst == uwb_self.addr) {
 				handle_setcal(&rx);

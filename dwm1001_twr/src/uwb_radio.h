@@ -32,7 +32,7 @@
 #define UWB_MAX_RESP 8
 
 /* Frame format version, printed in @I and sent in HELLO. */
-#define UWB_PROTO_VERSION 2
+#define UWB_PROTO_VERSION 3
 
 /* 1 UWB microsecond (UUS) = 65536 DW1000 time units = 1.0256 us. */
 #define UUS_TO_DTU 65536ULL
@@ -49,7 +49,8 @@ enum uwb_type {
 	UWB_SETCAL = 0x30,   /* hub -> node: store an antenna delay */
 	UWB_SETPOS = 0x31,   /* hub -> node: position */
 	UWB_MOTION = 0x32,   /* hub -> tag or all: u8 motion gating 0/1 (ACK only if unicast) */
-	UWB_ACK = 0x3f,      /* node -> hub: result of SETCAL / SETPOS / MOTION */
+	UWB_SCHED = 0x33,    /* hub -> anchor or all: receive-window schedule (anchor low power) */
+	UWB_ACK = 0x3f,      /* node -> hub: result of SETCAL / SETPOS / MOTION / SCHED */
 };
 
 enum uwb_role {
@@ -202,6 +203,13 @@ struct uwb_lp_stats {
 	uint32_t wake_us_last;
 	uint32_t wake_us_max;
 	uint64_t asleep_ms; /* total time the DW1000 spent in deep sleep */
+	/* Anchor low power (CONFIG_TWR_LP_ANCHOR_SYNC). */
+	uint32_t windows;   /* receive windows opened while synced */
+	uint32_t polls;     /* POLLs answered while synced */
+	uint32_t syncs;     /* schedules received (start and refresh) */
+	uint32_t lease_exp; /* sessions left because the hub's refreshes stopped */
+	int32_t drift_us_last; /* refresh arrival: expected minus actual (CPU clock) */
+	uint32_t drift_us_max; /* largest |drift| */
 };
 extern struct uwb_lp_stats uwb_lp;
 

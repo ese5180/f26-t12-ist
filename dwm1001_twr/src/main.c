@@ -89,7 +89,7 @@ static int cmd_uwb_id(const struct shell *sh, size_t argc, char **argv)
 
 #if defined(CONFIG_TWR_LP_DW_SLEEP)
 /* `uwb lp`: low-power counters. @L lp <sleeps> <wake_fail> <wake_us_last>
- * <wake_us_max> <asleep_ms> <uptime_ms>
+ * <wake_us_max> <asleep_ms> <uptime_ms>, and on anchors @L async (below)
  */
 static int cmd_uwb_lp(const struct shell *sh, size_t argc, char **argv)
 {
@@ -99,6 +99,13 @@ static int cmd_uwb_lp(const struct shell *sh, size_t argc, char **argv)
 		    (unsigned int)uwb_lp.wake_fail, (unsigned int)uwb_lp.wake_us_last,
 		    (unsigned int)uwb_lp.wake_us_max, (unsigned long long)uwb_lp.asleep_ms,
 		    (long long)k_uptime_get());
+#if defined(CONFIG_TWR_LP_ANCHOR_SYNC)
+	/* @L async <windows> <polls> <syncs> <lease_exp> <drift_us_last> <drift_us_max> */
+	shell_print(sh, "@L async %u %u %u %u %d %u", (unsigned int)uwb_lp.windows,
+		    (unsigned int)uwb_lp.polls, (unsigned int)uwb_lp.syncs,
+		    (unsigned int)uwb_lp.lease_exp, (int)uwb_lp.drift_us_last,
+		    (unsigned int)uwb_lp.drift_us_max);
+#endif
 	return 0;
 }
 
