@@ -636,3 +636,45 @@ TEST(heartbeat_without_diagnostics_or_fleet) {
     Session s(std::make_shared<SimLink>(hub), tmp, "heartbeat");
     CHECK_THROWS(cmd_heartbeat(s, args("heartbeat")), Abort, "without the fleet layer");
 }
+
+TEST(motion_gating_is_applied_each_time_the_tag_shows_up) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    r.s->identify(3, true);
+    int tag = r.s->tags()[0]->addr;
+    CHECK(r.s->hub_gating.count(tag) && !r.s->hub_gating.at(tag));  // the scan reported it
+    cmd_devices(r.s->devices, r.s->roster, PARSER.parse({"devices", "--gating", "tag=on"}));
+    // Count the hub's "gating 1" reports; after the first, the tag "reboots"
+    // (comes back with gating off), so the host has to send it again.
+    int on_reports = 0;
+    r.s->on_message = [&](const Message& m) {
+        auto x = as_simple(m, 'X');
+        if (!x || x->fields.size() < 3 || x->fields[1] != "gating" || x->fields[2] != "1") return;
+        if (++on_reports == 1) r.hub->board(tag).gated = false;
+    };
+    cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 4; }));
+    CHECK(on_reports >= 2);
+    CHECK(contains(cap.out(), "motion gating on (polls once a second while still)"));
+    CHECK(!r.hub->board(tag).gated);  // the session ended: the tag turned it off
+    // Wanted off again: the next track leaves the tag ungated.
+    cmd_devices(r.s->devices, r.s->roster, PARSER.parse({"devices", "--gating", "tag=off"}));
+    on_reports = 0;
+    cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 2; }));
+    CHECK(on_reports == 0);
+}
+
+TEST(motion_gating_skips_a_tag_without_motion_detection) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    for (auto& b : r.hub->boards) b.sensor = false;  // no accelerometer, or older firmware
+    r.s->identify(3, true);
+    int tag = r.s->tags()[0]->addr;
+    CHECK(!r.s->hub_gating.count(tag));
+    cmd_devices(r.s->devices, r.s->roster, PARSER.parse({"devices", "--gating", "tag=on"}));
+    cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 2; }));
+    std::string err = cap.err();
+    CHECK(contains(err, "reports no motion detection for it"));
+    CHECK(!r.hub->board(tag).gated);
+}

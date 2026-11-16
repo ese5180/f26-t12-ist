@@ -38,7 +38,7 @@ struct Args {
     bool fixed_only = false;
     bool tags_on_line = false;
     std::optional<std::string> cmd;
-    std::vector<std::string> name, forget;  // devices
+    std::vector<std::string> name, forget, gating;  // devices
     // ota
     std::string device, file, mode = "test-confirm";
     bool cloud = false, confirm = false, check_only = false;

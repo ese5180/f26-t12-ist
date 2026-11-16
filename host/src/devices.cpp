@@ -78,6 +78,7 @@ void DeviceRegistry::load(const fs::path& p) {
             if (d.contains("last_seen")) r.last_seen = d.at("last_seen").as_double();
             if (d.contains("scans")) r.scans = static_cast<int>(d.at("scans").as_int());
             if (d.contains("link")) r.link = d.at("link").as_string();
+            if (d.contains("gating")) r.gating = d.at("gating").as_bool();
             if (!find_(r.hwid)) records_.push_back(r);
         }
         sort();
@@ -110,6 +111,7 @@ void DeviceRegistry::save() const {
         d["last_seen"] = r.last_seen;
         d["scans"] = r.scans;
         d["link"] = r.link;
+        d["gating"] = r.gating;
         a.push_back(d);
     }
     Json j = Json::object();
@@ -182,6 +184,15 @@ void DeviceRegistry::set_label(const std::string& hwid, const std::string& label
             if (r.hwid != hwid && lower(r.label) == lower(label))
                 throw Abort(std::format("the name '{}' is already used by the {} {}", label, r.role, r.hwid));
     it->label = label;
+}
+
+void DeviceRegistry::set_gating(const std::string& hwid, bool on) {
+    std::lock_guard lk(mu_);
+    auto it = std::find_if(records_.begin(), records_.end(), [&](auto& r) { return r.hwid == hwid; });
+    if (it == records_.end()) throw Abort(std::format("no device with hardware ID {}", hwid));
+    if (it->role != "tag")
+        throw Abort(std::format("{} {} is a {}: motion gating is for tags", it->display(), hwid, it->role));
+    it->gating = on;
 }
 
 bool DeviceRegistry::forget(const std::string& hwid) {

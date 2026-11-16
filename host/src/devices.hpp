@@ -41,6 +41,10 @@ struct DeviceRecord {
     double last_seen = 0;
     int scans = 0;     // scans it answered
     std::string link;  // the link it was last seen over (Bluetooth, USB, simulator)
+    // Tags: motion gating wanted (dwm1001_twr MOT-09). The firmware turns it
+    // off at every boot and at the end of every tracking session, so `track`
+    // applies it each time the tag shows up, through the hub's `motion`.
+    bool gating = false;
 
     // The label, else the roster name.
     std::string display() const { return label.empty() ? name : label; }
@@ -65,6 +69,8 @@ public:
     // unusable or another device has it.
     void set_label(const std::string& hwid, const std::string& label);
     bool forget(const std::string& hwid);
+    // Motion gating wanted for a tag; throws Abort for other roles.
+    void set_gating(const std::string& hwid, bool on);
 
     std::optional<DeviceRecord> find(const std::string& hwid) const;
     std::optional<DeviceRecord> by_label(const std::string& label) const;  // case does not matter

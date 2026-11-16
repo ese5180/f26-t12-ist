@@ -215,6 +215,7 @@ std::vector<Message> Session::run(const std::string& cmd, const Done& done, doub
         auto msg = parse_line(*line, now());
         if (!msg) continue;
         last = now();
+        note_motion(*msg);
         if (on_message) on_message(*msg);
         if (auto e = as_simple(*msg, 'E')) {
             std::string text = join(e->fields, " ");
@@ -242,14 +243,25 @@ void Session::stop_hub(double wait) {
         if (!line) continue;
         quiet = now();
         auto m = parse_line(*line, now());
+        if (m) note_motion(*m);
         if (m && on_message) on_message(*m);
         // @T is followed by @M idle when a mode was running.
         if (m && (as_simple(*m, 'T') || as_simple(*m, 'M', "idle"))) end = std::min(end, now() + 0.3);
     }
 }
 
+void Session::note_motion(const Message& m) {
+    auto x = as_simple(m, 'X');
+    if (!x || x->fields.size() < 3) return;
+    int addr = to_int(x->fields[0], 16);
+    if (x->fields[1] == "moving") hub_moving[addr] = x->fields[2] == "1";
+    if (x->fields[1] == "gating") hub_gating[addr] = x->fields[2] == "1";
+}
+
 std::vector<Board>& Session::identify(int rounds, bool quiet) {
     auto done = is_done('D', "scan");
+    hub_moving.clear();
+    hub_gating.clear();
     std::string cmd = std::format("scan {}", rounds);
     std::vector<Message> msgs;
     try {
@@ -1225,7 +1237,52 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     double period = period_ms / 1000.0;
     int cycles = 0;
 
+    // Motion gating (devices --gating, the GUI): what each tag should have.
+    // Re-read from the registry every cycle, so a change made while tracking
+    // runs is applied too. The hub reports each tag's state (@X ... gating);
+    // whenever the tag shows up with a different one (a new session, or a
+    // reboot: the firmware comes up with gating off) it gets the hub's
+    // `motion` command, at most once per second of tracking time (the hub's
+    // cycle count, so the simulator behaves the same). A tag the hub reports nothing
+    // for has no motion detection (or older firmware) and is left alone.
+    std::map<int, double> gating_sent;
+    std::set<int> gating_warned;
+    auto wanted_gating = [&](int addr) {
+        for (auto& b : s.roster)
+            if (b.addr == addr)
+                if (auto rec = s.devices.find(b.hwid)) return rec->gating;
+        return false;
+    };
+    auto apply_gating = [&](int tag, double t_track) {
+        bool want = wanted_gating(tag);
+        auto it = s.hub_gating.find(tag);
+        if (it == s.hub_gating.end()) {
+            if (want && gating_warned.insert(tag).second)
+                warn(std::format("{}: motion gating wanted, but the hub reports no motion detection for it "
+                                 "(no accelerometer, or firmware without it): not applied",
+                                 s.name(tag)));
+            return;
+        }
+        if (it->second == want) return;
+        auto sent = gating_sent.find(tag);
+        if (sent != gating_sent.end() && t_track - sent->second < 1.0) return;
+        gating_sent[tag] = t_track;
+        try {
+            s.link->send(std::format("motion {:04x} {}", tag, want ? "on" : "off"));
+        } catch (const LinkError&) {
+        }
+    };
+    for (auto t : tags)
+        if (wanted_gating(t->addr)) say(std::format("  {}: motion gating on (devices --gating)", s.name(t->addr)));
+
     auto on_msg = [&](const Message& m) {
+        if (auto x = as_simple(m, 'X'); x && x->fields.size() >= 3 && x->fields[1] == "gating") {
+            int tag = to_int(x->fields[0], 16);
+            if (pending.count(tag))
+                say(std::format("  {}: motion gating {}", s.name(tag),
+                                x->fields[2] == "1" ? "on (polls once a second while still)" : "off"));
+            return;
+        }
         if (auto r = std::get_if<Range>(&m)) {
             if (pending.count(r->init)) {
                 pending[r->init].push_back(*r);
@@ -1242,6 +1299,7 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
         int cycle = to_int(k->fields[0]);
         int tag = to_int(k->fields[1], 16);
         if (!pending.count(tag)) return;
+        apply_gating(tag, cycle * period);
         std::vector<Range> rs = std::move(pending[tag]);
         pending[tag].clear();
         ++cycles;
@@ -1661,7 +1719,8 @@ static const char* CONSOLE_HELP = R"(Commands of this program (each takes the op
   idle                 put the hub back in idle
   heartbeat [...]      capture a Memfault heartbeat now and send it to nRF Cloud
   ota [...]            firmware update over Bluetooth (--device, --file or --cloud)
-  devices [...]        every board ever identified; --name BOARD=NAME names one
+  devices [...]        every board ever identified; --name BOARD=NAME names one,
+                       --gating TAG=on|off sets motion gating (applied by track)
   verbose on|off       show every line to and from the hub
   help, quit
 
@@ -1770,6 +1829,28 @@ void cmd_devices(DeviceRegistry& reg, const std::vector<Board>& roster, const Ar
         say(std::format("{}: forgotten", hw));
         changed = true;
     }
+    for (auto& item : a.gating) {
+        auto eq = item.find('=');
+        std::string val = eq == std::string::npos ? "" : lower(trim(item.substr(eq + 1)));
+        if (eq == std::string::npos || (val != "on" && val != "off"))
+            throw Abort(std::format("--gating '{}': expected TAG=on or TAG=off (or all=on, all=off)", item));
+        bool on = val == "on";
+        std::string key = trim(item.substr(0, eq));
+        std::vector<std::string> hws;
+        if (lower(key) == "all") {
+            for (auto& r : reg.records())
+                if (r.role == "tag") hws.push_back(r.hwid);
+            if (hws.empty()) throw Abort("--gating all: no tag identified yet: run scan");
+        } else {
+            hws.push_back(reg.resolve(key, roster));
+        }
+        for (auto& hw : hws) {
+            reg.set_gating(hw, on);
+            say(std::format("tag {} ({}): motion gating {}; `track` applies it the next time the tag shows up",
+                            reg.find(hw)->display(), hw, on ? "on" : "off"));
+        }
+        changed = true;
+    }
     if (changed) reg.save();
     auto recs = reg.records();
     say(std::format("{} device(s) seen{}:", recs.size(), reg.path().empty() ? "" : " (" + reg.path().string() + ")"));
@@ -1777,8 +1858,8 @@ void cmd_devices(DeviceRegistry& reg, const std::vector<Board>& roster, const Ar
         say("  none yet: run scan");
         return;
     }
-    say(std::format("  {:<16} {:<7} {:<5} {:<17} {:<9} {:<8} {:<19} {:>5}  {}", "name", "role", "addr", "hardware id",
-                    "power", "in roster", "last seen", "scans", "firmware"));
+    say(std::format("  {:<16} {:<7} {:<5} {:<17} {:<9} {:<8} {:<19} {:>5}  {:<9} {}", "name", "role", "addr",
+                    "hardware id", "power", "in roster", "last seen", "scans", "firmware", "gating"));
     for (auto& r : recs) {
         bool live = std::any_of(roster.begin(), roster.end(), [&](auto& b) { return b.hwid == r.hwid; });
         std::string when = "-";
@@ -1794,9 +1875,9 @@ void cmd_devices(DeviceRegistry& reg, const std::vector<Board>& roster, const Ar
             std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tm);
             when = buf;
         }
-        say(std::format("  {:<16} {:<7} {:04x}  {:<17} {:<9} {:<8} {:<19} {:>5}  {}", r.display(), r.role, r.addr,
-                        r.hwid, power_name(r.power()), live ? "yes" : "no", when, r.scans,
-                        r.version.empty() ? "-" : r.version));
+        say(std::format("  {:<16} {:<7} {:04x}  {:<17} {:<9} {:<8} {:<19} {:>5}  {:<9} {}", r.display(), r.role,
+                        r.addr, r.hwid, power_name(r.power()), live ? "yes" : "no", when, r.scans,
+                        r.version.empty() ? "-" : r.version, r.role == "tag" ? (r.gating ? "on" : "off") : "-"));
     }
 }
 

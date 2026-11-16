@@ -1195,6 +1195,29 @@ void App::devices(const Snapshot& s) {
                 "battery (as the firmware reports to Memfault); whether a board is on follows from whether it "
                 "answers: green = heard in the last 30 s, yellow = answered the last scan, grey = not answering.");
 
+    if (d->role == "tag") {
+        bool on = d->gating;
+        if (ImGui::Checkbox("Motion gating", &on)) {
+            auto e = ctl_->set_gating(d->hwid, on);
+            device_msg_ = e ? *e : (on ? "gating on: applied the next time the tag is tracked" : "gating off");
+            if (!e)
+                ctl_->log().add(LogLine::Kind::Command,
+                                std::format("ist> devices --gating {}={}", quote(d->display()), on ? "on" : "off"));
+        }
+        help_marker("While the hub has motion gating on and the tag is still, the tag polls once a second instead of "
+                    "ten times (saves battery), and returns to full rate as soon as it moves. The firmware turns "
+                    "gating off at every boot and whenever tracking stops, so Track sends this setting to the tag "
+                    "each time it shows up, also when changed while tracking runs. Same as `devices --gating`.");
+        ImGui::SameLine();
+        auto g = s.gating.find(d->addr);
+        auto mv = s.moving.find(d->addr);
+        if (g == s.gating.end())
+            ImGui::TextDisabled("hub reports: no motion detection seen (scan)");
+        else
+            ImGui::TextDisabled("hub reports: gating %s, %s", g->second ? "on" : "off",
+                                mv != s.moving.end() && mv->second ? "moving" : "still");
+    }
+
     if (rename_for_ != d->hwid) {
         rename_for_ = d->hwid;
         rename_buf_ = d->label;
@@ -1240,7 +1263,7 @@ void App::tags(const Snapshot& s) {
         ImGui::TextColored(V_GREEN, "tracking in %s", s.dim ? std::format("{}D", s.dim).c_str() : "ranges only");
     else
         ImGui::TextDisabled("press Track to follow them");
-    if (ImGui::BeginTable("tagtable", 6,
+    if (ImGui::BeginTable("tagtable", 7,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY |
                               ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupScrollFreeze(0, 1);
@@ -1250,6 +1273,7 @@ void App::tags(const Snapshot& s) {
         ImGui::TableSetupColumn("z (m)", ImGuiTableColumnFlags_WidthStretch, 0.8f);
         ImGui::TableSetupColumn("fix", ImGuiTableColumnFlags_WidthStretch, 0.8f);
         ImGui::TableSetupColumn("age", ImGuiTableColumnFlags_WidthStretch, 0.6f);
+        ImGui::TableSetupColumn("motion", ImGuiTableColumnFlags_WidthStretch, 0.8f);
         ImGui::TableHeadersRow();
         for (auto& [a, t] : s.tags) {
             ImGui::PushID(a);
@@ -1277,6 +1301,15 @@ void App::tags(const Snapshot& s) {
             if (t.wall > 0) {
                 double age = now() - t.wall;
                 ImGui::TextColored(age < 2 ? V_GREEN : V_GREY, "%.1f s", age);
+            } else {
+                ImGui::TextDisabled("-");
+            }
+            ImGui::TableSetColumnIndex(6);
+            if (auto mv = s.moving.find(a); mv != s.moving.end()) {
+                auto g = s.gating.find(a);
+                bool gated = g != s.gating.end() && g->second;
+                ImGui::TextUnformatted(mv->second ? (gated ? "moving, gated" : "moving")
+                                                  : (gated ? "still, gated" : "still"));
             } else {
                 ImGui::TextDisabled("-");
             }

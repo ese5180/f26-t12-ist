@@ -270,6 +270,8 @@ Generator<std::string> SimHub::dispatch(std::string cmd, std::vector<std::string
         IST_YIELD_FROM(cmd_setcal(args));
     } else if (cmd == "setpos") {
         IST_YIELD_FROM(cmd_setpos(args));
+    } else if (cmd == "motion") {
+        IST_YIELD_FROM(cmd_motion(args));
     } else if (cmd == "timing") {
         co_yield std::format("@G 1500 1000 1000 {} {}", period_ms, raw ? 1 : 0);
     } else if (cmd == "raw") {
@@ -288,6 +290,7 @@ Generator<std::string> SimHub::dispatch(std::string cmd, std::vector<std::string
 
 Generator<std::string> SimHub::cmd_scan(std::vector<std::string> args) {
     int rounds = args.empty() ? 3 : arg_int(args, 0);
+    gating_off();
     identified.clear();
     for (size_t i = 1; i < boards.size(); ++i)
         if (!silent.count(boards[i].addr)) identified.insert(boards[i].addr);
@@ -295,7 +298,16 @@ Generator<std::string> SimHub::cmd_scan(std::vector<std::string> args) {
     for (int r = 0; r < rounds; ++r) {
         if (r == 0)
             for (size_t i = 1; i < boards.size(); ++i)
-                if (identified.count(boards[i].addr)) co_yield hello(boards[i]);
+                if (identified.count(boards[i].addr)) {
+                    SimBoard& b = boards[i];
+                    co_yield hello(b);
+                    if (b.role == "tag" && b.sensor) {
+                        // The hub's first sighting of a tag with motion detection.
+                        b.reported = b.gated;
+                        co_yield std::format("@X {:04x} moving 0", b.addr);
+                        co_yield std::format("@X {:04x} gating {}", b.addr, b.gated ? 1 : 0);
+                    }
+                }
         co_yield std::format("@S {} {}", r, identified.size());
     }
     co_yield std::format("@D scan {}", identified.size() + 1);
@@ -316,6 +328,7 @@ Generator<std::string> SimHub::cmd_mode(std::vector<std::string> args) {
         co_yield std::format("@E mode {}: too few identified boards (scan)", m);
         co_return;
     }
+    if (m != "track") gating_off();
     mode = m;
     co_yield status();
     if (m == "idle") co_return;
@@ -392,12 +405,18 @@ Generator<std::string> SimHub::track(int rounds, std::vector<SimBoard*> tags,
             for (auto tag : tags) {
                 auto [lines, ok] = exchange(*tag, anchors);
                 for (auto& l : lines) co_yield l;
+                if (tag->sensor && tag->gated != tag->reported) {
+                    // The tag's POLL confirms the gating the hub sent it.
+                    tag->reported = tag->gated;
+                    co_yield std::format("@X {:04x} gating {}", tag->addr, tag->gated ? 1 : 0);
+                }
                 co_yield std::format("@K {} {:04x} {} {}", cyc, tag->addr, ok, anchors.size());
             }
             ++cyc;
             if (pace) sleep_s(period_ms / 1000.0);
         }
     }
+    for (auto tag : tags) tag->gated = false;  // the tracking session ended
     co_yield std::format("@T {}", cyc);
 }
 
@@ -418,6 +437,40 @@ Generator<std::string> SimHub::cmd_setcal(std::vector<std::string> args) {
     b->delay = delay ? delay : ANT_DELAY_NOMINAL;
     b->cal_id = (args.size() > 2 && delay) ? arg_int(args, 2) : 0;
     co_yield std::format("@C {:04x} 0 {}", b->addr, b->delay);
+}
+
+void SimHub::gating_off() {
+    for (auto& b : boards) b.gated = false;
+}
+
+// motion <addr|all> <on|off>. While tracking, the tag takes it with the hub's
+// next response and the track loop reports it; otherwise it answers at once.
+Generator<std::string> SimHub::cmd_motion(std::vector<std::string> args) {
+    if (args.size() != 2 || (args[1] != "on" && args[1] != "off")) throw BadArgs{};
+    bool on = args[1] == "on";
+    std::vector<SimBoard*> targets;
+    if (args[0] == "all") {
+        for (auto& b : boards)
+            if (b.role == "tag" && identified.count(b.addr)) targets.push_back(&b);
+    } else {
+        SimBoard* b = use_board(args[0]);
+        if (b->role != "tag") {
+            co_yield std::format("@E {:04x} is not an identified tag (scan)", b->addr);
+            co_return;
+        }
+        targets.push_back(b);
+    }
+    for (auto b : targets) {
+        if (!b->sensor) {
+            if (!moving) co_yield std::format("@X {:04x} missing", b->addr);
+            continue;
+        }
+        b->gated = on;
+        if (!moving) {
+            b->reported = on;
+            co_yield std::format("@X {:04x} gating {}", b->addr, on ? 1 : 0);
+        }
+    }
 }
 
 Generator<std::string> SimHub::cmd_setpos(std::vector<std::string> args) {

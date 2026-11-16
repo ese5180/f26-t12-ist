@@ -188,3 +188,41 @@ TEST(tracking_reports_events_for_a_display) {
     auto fp = fixed_positions(*s);
     CHECK(fp.on.size() == 3 && fp.dim == 2);
 }
+
+TEST(registry_keeps_motion_gating_for_tags_only) {
+    TempDir tmp;
+    DeviceRegistry r;
+    r.load(tmp / "devices.json");
+    r.seen({board(1, "h1", "hub", "hub"), board(2, "a2", "anchor", "anchor"), board(3, "t3", "tag", "tag")}, 1.0,
+           "simulator");
+    CHECK(!r.find("t3")->gating);  // off unless asked for
+    r.set_gating("t3", true);
+    CHECK_THROWS(r.set_gating("a2", true), Abort, "motion gating is for tags");
+    r.save();
+    // A later scan does not touch it, and it survives a restart.
+    r.seen({board(3, "t3", "tag", "tag")}, 2.0, "USB");
+    r.save();
+    DeviceRegistry again;
+    again.load(tmp / "devices.json");
+    CHECK(again.find("t3")->gating && !again.find("a2")->gating);
+}
+
+TEST(devices_command_sets_motion_gating) {
+    TempDir tmp;
+    Capture cap;
+    auto s = sim_session(tmp, 1, 2);
+    s->identify(3, true);
+    Args a = PARSER.parse({"devices", "--gating", "tag1=on"});
+    cmd_devices(s->devices, s->roster, a);
+    CHECK(contains(cap.out(), "motion gating on; `track` applies it the next time the tag shows up"));
+    CHECK(s->devices.find(s->board("tag1").hwid)->gating);
+    CHECK(!s->devices.find(s->board("tag2").hwid)->gating);
+    cmd_devices(s->devices, s->roster, PARSER.parse({"devices", "--gating", "all=on"}));
+    CHECK(s->devices.find(s->board("tag2").hwid)->gating);
+    cmd_devices(s->devices, s->roster, PARSER.parse({"devices", "--gating", "all=off"}));
+    CHECK(!s->devices.find(s->board("tag1").hwid)->gating);
+    CHECK_THROWS(cmd_devices(s->devices, s->roster, PARSER.parse({"devices", "--gating", "anchor=on"})), Abort,
+                 "motion gating is for tags");
+    CHECK_THROWS(cmd_devices(s->devices, s->roster, PARSER.parse({"devices", "--gating", "tag1=maybe"})), Abort,
+                 "expected TAG=on");
+}

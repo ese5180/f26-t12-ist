@@ -276,6 +276,15 @@ void Controller::attach(Session& s) {
             snap_.heard[r->resp] = t;
         } else if (auto b = std::get_if<Board>(&m)) {
             snap_.heard[b->addr] = t;
+            if (b->role == "hub") {  // a scan starts: the hub reports every tag again
+                snap_.moving.clear();
+                snap_.gating.clear();
+            }
+        } else if (auto x = as_simple(m, 'X'); x && x->fields.size() >= 3) {
+            int a = to_int(x->fields[0], 16);
+            if (x->fields[1] == "moving") snap_.moving[a] = x->fields[2] == "1";
+            if (x->fields[1] == "gating") snap_.gating[a] = x->fields[2] == "1";
+            snap_.heard[a] = t;
         } else if (auto id = std::get_if<Identity>(&m)) {
             snap_.heard[id->addr] = t;
             snap_.hub_hwid = id->hwid;
@@ -482,6 +491,18 @@ std::optional<std::string> Controller::rename(const std::string& hwid, const std
     try {
         DeviceRegistry& r = registry();
         r.set_label(hwid, label);
+        r.save();
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> Controller::set_gating(const std::string& hwid, bool on) {
+    std::lock_guard lk(mu_);
+    try {
+        DeviceRegistry& r = registry();
+        r.set_gating(hwid, on);
         r.save();
     } catch (const std::exception& e) {
         return e.what();

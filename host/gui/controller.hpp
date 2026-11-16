@@ -117,6 +117,9 @@ struct Snapshot {
     std::vector<DeviceRecord> devices;
     std::map<int, double> heard;  // address -> when a line last involved it
     std::string hub_hwid;         // the hub this link talks to
+    // What the hub reports of each tag's motion detection (@X lines), by
+    // address; a tag without an entry has none (or the hub has not said).
+    std::map<int, bool> moving, gating;
 
     // Map: positions of the fixed boards and tags.
     int dim = 0;
@@ -154,6 +157,9 @@ public:
     // Name or forget a device; the error, if any.
     std::optional<std::string> rename(const std::string& hwid, const std::string& label);
     std::optional<std::string> forget(const std::string& hwid);
+    // Motion gating wanted for a tag (devices --gating); `track` applies it
+    // the next time the tag shows up, also while tracking runs.
+    std::optional<std::string> set_gating(const std::string& hwid, bool on);
 
     Snapshot snapshot() const;
     bool busy() const;

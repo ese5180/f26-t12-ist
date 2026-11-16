@@ -54,6 +54,11 @@ struct SimBoard {
     // While tracking: an ellipse (cx, cy, rx, ry, rad/s). ry = 0 moves the tag
     // back and forth along x, for the one-dimensional setup.
     std::optional<std::array<double, 5>> motion;
+    // Tags: motion detection (dwm1001_twr CONFIG_TWR_MOTION). gated is the
+    // tag's motion gating, reported the state the hub last printed (@X).
+    bool sensor = true;
+    bool gated = false;
+    bool reported = false;
 
     // Position at time t; no t (calibration) means standing still.
     Vec3 where(std::optional<double> t) const;
@@ -115,6 +120,8 @@ private:
     Generator<std::string> cmd_track(std::vector<std::string> args);
     Generator<std::string> cmd_setcal(std::vector<std::string> args);
     Generator<std::string> cmd_setpos(std::vector<std::string> args);
+    Generator<std::string> cmd_motion(std::vector<std::string> args);
+    void gating_off();  // what the hub's broadcast "gating off" does
     Generator<std::string> ring(int rounds, std::vector<SimBoard*> bs, std::string name,
                                 std::vector<SimBoard*> tags);
     Generator<std::string> track(int rounds, std::vector<SimBoard*> tags,

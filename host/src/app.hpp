@@ -66,6 +66,12 @@ public:
     bool verbose = false;
     std::vector<Board> roster;
     DeviceRegistry devices;  // every board ever identified (devices.json)
+    // What the hub last reported of each tag's motion detection (@X <addr>
+    // moving|gating <0|1>), by address. Only hubs and tags with motion
+    // detection (dwm1001_twr CONFIG_TWR_MOTION) send these lines; a scan
+    // starts them over (the hub turns gating off when it scans).
+    std::map<int, bool> hub_moving, hub_gating;
+    void note_motion(const Message& m);
 
     // Observers, all called on the thread running the session: every @
     // message received, the roster after every change, tracking as it runs.

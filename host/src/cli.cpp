@@ -215,7 +215,10 @@ std::vector<Cmd> build_commands() {
                  {append("--name", &Args::name, "BOARD=NAME",
                          "name a board (by roster name, address, hardware ID or its current name); "
                          "BOARD= removes the name (repeat)"),
-                  append("--forget", &Args::forget, "BOARD", "remove a board from the list (repeat)")},
+                  append("--forget", &Args::forget, "BOARD", "remove a board from the list (repeat)"),
+                  append("--gating", &Args::gating, "TAG=on|off",
+                         "motion gating for a tag (or all=on|off for every tag): a still tag then polls "
+                         "once a second. Applied by `track` each time the tag shows up (repeat)")},
                  {}});
     c.push_back({"ota", {}, "firmware update over Bluetooth, as nRF Connect Device Manager does it",
                  {{{"--device"}, Kind::Value, "NAME",
