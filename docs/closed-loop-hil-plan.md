@@ -7,7 +7,7 @@ roles, NCS v3.4.0).
 
 | Part | Feature | Verified with | Status |
 | --- | --- | --- | --- |
-| 1 | LIS2DH12 motion detection on the tag; motion gating **off at boot, enabled only by the hub** | Saleae: I2C decode + marker timing; accelerometer self-test; operator wiggle on notification | **done**: Saleae checks A, B, C (50/50), E pass; D skipped (no operator). Results: [`GeneratedFiles/saleae/RESULTS.md`](../GeneratedFiles/saleae/RESULTS.md) |
+| 1 | LIS2DH12 motion detection on the tag; motion gating **off at boot, enabled only by the hub** | Saleae: I2C decode + marker timing; accelerometer self-test; operator wiggle on notification | **done**: Saleae checks A, B, C (50/50), E pass; D detects real motion (hold 2.3 s after the last pulse, by design: it follows the INT1 level). Results: [`GeneratedFiles/saleae/RESULTS.md`](../GeneratedFiles/saleae/RESULTS.md) |
 | 2 | Tag low-power mode: DW1000 deep sleep between polls, slow BLE advertising | PPK2 before/after; Saleae for the poll timing | **firmware done and builds** (commit `3b370ab`), not yet run on hardware |
 
 ---

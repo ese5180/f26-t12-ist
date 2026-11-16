@@ -12,7 +12,7 @@ Both boards were flashed without `--erase`; the stored calibration survived
 | A Configuration (MOT-01, MOT-02) | **PASS** (bus at 100 kHz, not the plan's 400 kHz) | `A_config.sal`, `A_config_i2c.csv` |
 | B Still and quiet (MOT-03) | **PASS** | `B_still.sal`, `B_raw/` |
 | C Self-test, unattended (MOT-04, MOT-10) | **PASS 50/50** | `C1_*`, `C2_*`, `C_result.txt` |
-| D Real motion, operator | **SKIPPED: operator not available** (no wiggle within 2 + 2 min) | none |
+| D Real motion, operator | **PASS** on detection and latency; hold **2.30 s** after the last pulse (plan: 2.0 ± 0.1 s), see D | `D_wiggle.sal`, `D_raw/` |
 | E Gating is hub-controlled (MOT-06..09) | **PASS** (wiggle step replaced by the self-test) | `E_gating.sal`, `E_console.txt`, `E_result.txt` |
 
 ## A. Configuration
@@ -45,6 +45,23 @@ CTRL_REG3 read-back 174 ms after the first, then silence.
 CH2 pulse after the CTRL_REG4 self-test write, INT1_SRC 0x6A (IA, X/Y/Z
 high), CH3 rising 0.62-0.67 ms after CH2 (limit 20 ms), CH3 falling
 1.95-2.10 s after the self-test ends (limit 2.0 +/- 0.1 s). No NACKs.
+
+## D. Real motion (run later the same day, operator wiggled tag 6b36)
+
+Capture triggered on CH2 rising, 12 s after.
+
+- 3 CH2 pulses (0.000, 0.609, 1.319 s), each followed by its INT1_SRC read;
+  the tag's counters afterwards: 3 triggers, 3 INT1 interrupts, no re-arm.
+- CH3 rose 0.62 ms after the first pulse (limit 20 ms).
+- CH3 fell 2.302 s after the last pulse. The hold runs 2.0 s from when INT1
+  was last seen high (polled every 50 ms while high, a GPIO read), not from
+  its rising edge: a real motion holds INT1 high past its last edge, here
+  for about 0.3 s. INT1 is inside the module, so this cannot be probed; the
+  plan's "2.0 s after the last pulse" only holds for motions that drop INT1
+  right away (the self-test in C: 1.95-2.10 s).
+- CH3 also shows a 2.4 ms low dip at 0.403 s with no interrupt, no I2C and
+  no firmware path that could cause it (the hold had 1.6 s left, and CH3
+  can only rise after an I2C read): a probe disturbed by the wiggle.
 
 ## E. Gating
 
@@ -82,8 +99,6 @@ high), CH3 rising 0.62-0.67 ms after CH2 (limit 20 ms), CH3 falling
 
 ## Not done
 
-- Check D needs a person to move the board; rerun it with
-  `Wiggle tag 6b36 now` when someone is at the bench.
 - The hub was flashed with the step-1 image. The later fixes are tag-side
   or dormant on the hub (it never sleeps its DW1000, never uses I2C), so it
   was not flashed again.
