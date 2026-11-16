@@ -217,6 +217,32 @@ TEST(controller_motion_gating_and_stale_positions) {
     CHECK(near(v.stale_after(7), 0.5));
 }
 
+TEST(controller_low_power_buttons) {
+    TempDir tmp;
+    Capture cap;
+    Controller c(tmp.path());
+    CHECK(contains(c.set_low_power(true, false), "connect"));
+    c.connect(sim("1,1"));
+    CHECK(c.wait_idle(30));
+    c.set_low_power(true, false);
+    CHECK(c.wait_idle(30));
+    Snapshot s = c.snapshot();
+    CHECK(s.hub_lp && !s.hub_lp->tags && s.hub_lp->anchors);
+    c.set_low_power(false, false);
+    CHECK(c.wait_idle(30));
+    s = c.snapshot();
+    CHECK(s.hub_lp && !s.hub_lp->anchors && !s.hub_lp->tags);
+    c.set_low_power(false, true, 3000);
+    c.set_low_power(true, true);
+    CHECK(c.wait_idle(30));
+    s = c.snapshot();
+    CHECK(s.hub_lp && s.hub_lp->anchors && s.hub_lp->tags && s.hub_lp->sync_ms == 3000);
+    CHECK(c.command("track --seconds 1"));
+    CHECK(c.wait_idle(60));
+    s = c.snapshot();
+    CHECK(!s.tag_lp.empty() && s.tag_lp.begin()->second);
+}
+
 TEST(controller_reports_a_failed_connection) {
     TempDir tmp;
     Capture cap;

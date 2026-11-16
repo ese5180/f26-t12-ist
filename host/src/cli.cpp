@@ -163,8 +163,29 @@ std::vector<Cmd> build_commands() {
                        choose<std::string>(v, {"on", "off"}, v);
                        a.anchor_lp = v;
                    }},
+                  {{"--tag-lp"}, Kind::Value, "{on,off}",
+                   "tag low power: tags deep-sleep their radio between polls (hub default: on)", false,
+                   [](Args& a, const std::string& v) {
+                       choose<std::string>(v, {"on", "off"}, v);
+                       a.tag_lp = v;
+                   }},
                   int_opt("--anchor-sync-ms", &Args::anchor_sync_ms, "MS",
                           "how often the hub re-syncs the low-power anchors (500-600000, hub default 5000)")},
+                 {}});
+    c.push_back({"lowpower", {}, "show or set low power on the anchors and tags (kept by the hub until it restarts)",
+                 {{{"--anchors"}, Kind::Value, "{on,off}",
+                   "anchors receive only in the tag slots the hub schedules while tracking", false,
+                   [](Args& a, const std::string& v) {
+                       choose<std::string>(v, {"on", "off"}, v);
+                       a.anchor_lp = v;
+                   }},
+                  {{"--tags"}, Kind::Value, "{on,off}", "tags deep-sleep their radio between polls", false,
+                   [](Args& a, const std::string& v) {
+                       choose<std::string>(v, {"on", "off"}, v);
+                       a.tag_lp = v;
+                   }},
+                  int_opt("--sync-ms", &Args::anchor_sync_ms, "MS",
+                          "how often the hub re-syncs the anchors (500-600000, default 5000)")},
                  {}});
 
     {

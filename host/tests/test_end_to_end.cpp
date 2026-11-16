@@ -706,8 +706,12 @@ TEST(session_follows_the_hubs_anchor_low_power_reports) {
     auto r = session(tmp, 1, 1);
     Session& s = *r.s;
     auto feed = [&](const char* line) { s.note_motion(*parse_line(line)); };
-    feed("@Y lp 1 5000");
-    CHECK(s.hub_lp && s.hub_lp->first && s.hub_lp->second == 5000);
+    feed("@Y lp 1 5000");  // a hub without the tag switch
+    CHECK(s.hub_lp && s.hub_lp->anchors && s.hub_lp->sync_ms == 5000 && !s.hub_lp->has_tags);
+    feed("@Y lp 0 3000 0");
+    CHECK(!s.hub_lp->anchors && s.hub_lp->sync_ms == 3000 && s.hub_lp->has_tags && !s.hub_lp->tags);
+    feed("@Y 0050 sleep 1");
+    CHECK(s.tag_lp.at(0x50));
     feed("@Y 0042 sync 1");
     feed("@Y 0042 stat 50 48 -12 0 1");
     CHECK(s.anchor_lp.at(0x42).synced && s.anchor_lp.at(0x42).windows == 50);
@@ -763,4 +767,57 @@ TEST(anchor_low_power_with_old_anchor_firmware) {
     int a = r.s->anchors()[0]->addr;
     CHECK(r.s->anchor_lp.count(a) && !r.s->anchor_lp.at(a).synced && !r.s->anchor_lp.at(a).stats);
     CHECK(contains(cap.out(), "receiving all the time"));
+}
+
+TEST(lowpower_command_sets_anchors_and_tags) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    auto h = cmd_lowpower(*r.s, args("lowpower", [](Args& a) {
+        a.anchor_lp = "off";
+        a.tag_lp = "off";
+    }));
+    CHECK(h && !h->anchors && !h->tags && h->has_tags);
+    CHECK(!r.hub->lp_on && !r.hub->lp_tags);
+    CHECK(contains(cap.out(), "anchor low power off; tag low power off"));
+    h = cmd_lowpower(*r.s, args("lowpower", [](Args& a) {
+        a.anchor_lp = "on";
+        a.anchor_sync_ms = 2000;
+    }));
+    CHECK(h && h->anchors && h->sync_ms == 2000 && !h->tags);
+    h = cmd_lowpower(*r.s, args("lowpower"));  // just the query
+    CHECK(h && h->anchors && !h->tags && r.hub->lp_sync_ms == 2000);
+}
+
+TEST(low_power_switched_while_tracking) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    r.s->identify(3, true);
+    int tag = r.s->tags()[0]->addr;
+    std::vector<std::string> sync, sleep;
+    int cycles = 0;
+    r.s->on_message = [&](const Message& m) {
+        if (auto y = as_simple(m, 'Y'); y && y->fields.size() >= 3) {
+            if (y->fields[1] == "sync") sync.push_back(y->fields[2]);
+            if (y->fields[1] == "sleep") sleep.push_back(y->fields[2]);
+        }
+        // Like the GUI's buttons, a while after tracking started.
+        if (as_simple(m, 'K') && ++cycles == 5) {
+            r.s->lp_want.anchors = 0;
+            r.s->lp_want.tags = 0;
+        }
+    };
+    cmd_track(*r.s, args("track", [](Args& a) {
+        a.seconds = 12;
+        a.anchor_sync_ms = 1000;
+    }));
+    CHECK(!r.hub->lp_on && !r.hub->lp_tags);
+    CHECK(r.s->lp_want.anchors == -1 && r.s->lp_want.tags == -1);  // applied, so forgotten
+    CHECK(sync.size() == 2 && sync[0] == "1" && sync[1] == "0");  // left at a re-sync
+    CHECK(sleep.size() == 2 && sleep[0] == "1" && sleep[1] == "0");
+    CHECK(!r.s->tag_lp.at(tag));
+    std::string out = cap.out();
+    CHECK(contains(out, "radio idle between polls (low power off)"));
+    CHECK(contains(out, "anchor low power off; tag low power off"));
 }

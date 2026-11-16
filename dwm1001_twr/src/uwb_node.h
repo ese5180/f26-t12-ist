@@ -61,6 +61,8 @@ struct uwb_exch {
 	bool gate;
 	uint8_t gate_skip;
 	uint32_t gate_period; /* UUS */
+	bool have_lp;
+	bool lp_sleep; /* tag low power on (UWB_RESP_LP) */
 };
 
 /* Encode the timing and responder list (shared by CMD and POLL payloads);

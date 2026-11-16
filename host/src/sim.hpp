@@ -59,7 +59,8 @@ struct SimBoard {
     bool sensor = true;
     bool gated = false;
     bool reported = false;
-    // Anchors: firmware with anchor low power (CONFIG_TWR_LP_ANCHOR_SYNC).
+    // Anchors: firmware with anchor low power (CONFIG_TWR_LP_ANCHOR_SYNC);
+    // tags: with DW1000 deep sleep (CONFIG_TWR_LP_DW_SLEEP).
     bool lp = true;
 
     // Position at time t; no t (calibration) means standing still.
@@ -92,8 +93,9 @@ public:
     std::set<int> silent;      // boards that do not answer a scan
     bool fleet = true;         // built with the fleet layer (Memfault)
     int heartbeats = 0;        // captured, not yet exported over MDS
-    bool lp_on = true;         // anchor low power while tracking (`lp`)
+    bool lp_on = true;         // anchor low power while tracking (`lp anchors`)
     int lp_sync_ms = 5000;
+    bool lp_tags = true;       // tag low power (`lp tags`)
 
     SimBoard& hub() { return boards[0]; }
     SimBoard& board(int addr);

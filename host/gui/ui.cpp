@@ -515,7 +515,6 @@ void App::controls(const Snapshot& s) {
             if (tag_z_ != 0) l += " --tag-z " + num(tag_z_);
             if (no_ekf_) l += " --no-ekf";
             if (push_) l += " --push";
-            l += std::format(" --anchor-lp {} --anchor-sync-ms {}", anchor_lp_ ? "on" : "off", anchor_sync_s_ * 1000);
             if (manual_)
                 for (auto b : fixed) {
                     auto& p = manual_pos_[b->name];
@@ -525,6 +524,55 @@ void App::controls(const Snapshot& s) {
             run(l);
         }
         ImGui::PopStyleColor(2);
+    }
+
+    // ---- low power ----
+    if (section("Low power")) {
+        // One row per board type: [On] [Off], the current setting lit up.
+        auto row = [&](const char* label, bool tags, std::optional<bool> cur) {
+            ImGui::PushID(label);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(label);
+            ImGui::SameLine(S(70));
+            float w = (full - S(70) - ImGui::GetStyle().ItemSpacing.x) / 2;
+            for (int on = 1; on >= 0; --on) {
+                bool lit = cur && *cur == (on == 1);
+                if (lit) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, on ? ImVec4{0.18f, 0.48f, 0.30f, 1}
+                                                              : ImVec4{0.45f, 0.38f, 0.18f, 1});
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? ImVec4{0.22f, 0.58f, 0.36f, 1}
+                                                                     : ImVec4{0.55f, 0.46f, 0.22f, 1});
+                }
+                if (button(on ? "On" : "Off", s.connected, {w, 0}))
+                    lp_msg_ = ctl_->set_low_power(tags, on == 1, anchor_sync_s_ * 1000);
+                if (lit) ImGui::PopStyleColor(2);
+                if (on) ImGui::SameLine();
+            }
+            ImGui::PopID();
+        };
+        std::optional<bool> an, tg;
+        if (s.hub_lp) {
+            an = s.hub_lp->anchors;
+            if (s.hub_lp->has_tags) tg = s.hub_lp->tags;
+        }
+        row("Anchors", false, an);
+        row("Tags", true, tg);
+        ImGui::SetNextItemWidth(S(90));
+        ImGui::InputInt("anchor re-sync (s)", &anchor_sync_s_);
+        anchor_sync_s_ = std::clamp(anchor_sync_s_, 1, 600);
+        help_marker("Anchors: while tracking they keep their radio asleep and receive only in the tag slots the hub "
+                    "schedules, re-syncing to the hub every few seconds (sent with Anchors On). Tags: their radio "
+                    "sleeps between polls. Both apply while tracking runs too, and the hub keeps them until it "
+                    "restarts (then both are on). Needs dwm1001_twr 1.5.0 or later on the boards.");
+        if (button("Read from hub", s.connected && !s.busy, {full - S(30), 0})) ctl_->query_low_power();
+        if (!s.connected)
+            ImGui::TextDisabled("connect to the hub first");
+        else if (!s.hub_lp)
+            ImGui::TextDisabled("the hub has not reported its settings yet");
+        else
+            ImGui::TextDisabled("hub: anchors %s, tags %s", s.hub_lp->anchors ? "on" : "off",
+                                !s.hub_lp->has_tags ? "(no switch in this firmware)" : s.hub_lp->tags ? "on" : "off");
+        if (!lp_msg_.empty()) ImGui::TextWrapped("%s", lp_msg_.c_str());
     }
 
     // ---- hub ----
@@ -583,17 +631,6 @@ void App::controls(const Snapshot& s) {
         ImGui::InputFloat("tag height (m)", &tag_z_, 0.1f, 0.5f, "%.2f");
         help_marker("2D: the tag's fixed height. 3D: the starting value.");
         ImGui::Checkbox("no filter (independent fixes)", &no_ekf_);
-        ImGui::Checkbox("anchor low power", &anchor_lp_);
-        help_marker("The hub gives the anchors the tags' schedule, so they keep their radio asleep and receive "
-                    "only in the tag slots instead of all the time (--anchor-lp). They re-sync to the hub every few "
-                    "seconds and go back to receiving all the time when tracking stops. Needs hub and anchor "
-                    "firmware 1.5.0 or later; older anchors just keep receiving all the time.");
-        if (anchor_lp_) {
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(S(90));
-            ImGui::InputInt("re-sync (s)", &anchor_sync_s_);
-            anchor_sync_s_ = std::clamp(anchor_sync_s_, 1, 600);
-        }
         ImGui::Checkbox("push positions to the tags", &push_);
         help_marker("Sends each tag its position, which it reports to nRF Cloud (--push).");
         ImGui::Checkbox("tape-measured fixed-board positions", &manual_);
@@ -1218,6 +1255,13 @@ void App::devices(const Snapshot& s) {
             ImGui::TextDisabled("Low power: receiving all the time%s",
                                 lp->second.stats ? std::format(" ({} windows in the last session)", lp->second.windows).c_str()
                                                  : "");
+    }
+
+    if (d->role == "tag") {
+        if (auto lp = s.tag_lp.find(d->addr); lp != s.tag_lp.end())
+            ImGui::TextDisabled("Low power: %s", lp->second ? "radio asleep between polls" : "radio idle between polls");
+        else
+            ImGui::TextDisabled("Low power: no report from the hub yet (track)");
     }
 
     if (d->role == "tag") {

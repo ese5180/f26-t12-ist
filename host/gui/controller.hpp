@@ -122,6 +122,8 @@ struct Snapshot {
     std::map<int, bool> moving, gating;
     // Anchor low power as the hub reports it (@Y lines), by anchor address.
     std::map<int, AnchorLp> anchor_lp;
+    std::optional<HubLp> hub_lp;  // the hub's low-power settings, once it has said
+    std::map<int, bool> tag_lp;   // tracked tags: radio asleep between polls
     // SRS-03: how old a tag's position may get before it is stale. 0.5 s;
     // while the hub reports gating on and the tag still (MOT-09), the still
     // polling period (CONFIG_TWR_MOTION_STILL_PERIOD_MS, 1 s) plus 0.5 s.
@@ -167,6 +169,13 @@ public:
     // Motion gating wanted for a tag (devices --gating); `track` applies it
     // the next time the tag shows up, also while tracking runs.
     std::optional<std::string> set_gating(const std::string& hwid, bool on);
+    // Low power on the anchors (tags = false) or the tags: while tracking it
+    // goes to the hub at the next tag cycle, otherwise as `lowpower --anchors|--tags
+    // on|off` (sync_ms > 0: also the anchors' re-sync interval). What happens, for
+    // the window.
+    std::string set_low_power(bool tags, bool on, int sync_ms = 0);
+    // Ask the hub for its low-power settings (`lowpower`), if nothing runs.
+    void query_low_power();
 
     Snapshot snapshot() const;
     bool busy() const;

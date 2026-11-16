@@ -292,10 +292,20 @@ it always receives, as before. Design: `docs/superpowers/specs/2026-11-16-anchor
 
 - Firmware: `CONFIG_TWR_LOW_POWER` is now on for anchors too. `CONFIG_TWR_LP_ANCHOR_SYNC=n` is
   the "always listening" baseline.
-- Hub: `lp [on|off] [sync_ms]` (default on, 5000 ms). New status lines `@Y <addr> sync <0|1>` and
-  `@Y <addr> stat <windows> <polls> <drift_us> <wake_fail> <lease_exp>`.
-- Host: `istcal track --anchor-lp on|off --anchor-sync-ms N`. The GUI has an "anchor low power"
-  option under Tracking and shows each anchor's state in its device details.
+- Hub: `lp [anchors|tags] [on|off] [sync_ms]`, both on by default (re-sync every 5000 ms), and
+  both switchable while tracking too. Tags follow at their next poll, anchors at the next sync
+  slot. The tag switch travels in the TRACK command and in every hub RESP (`UWB_RESP_LP`). Tags
+  report it back in their POLL (`UWB_MF_LP`), so a tag built without deep sleep shows up as
+  "idle". Status lines: `@Y lp <anchors> <sync_ms> <tags>`, `@Y <addr> sync <0|1>`,
+  `@Y <addr> stat <windows> <polls> <drift_us> <wake_fail> <lease_exp>` and
+  `@Y <tag> sleep <0|1>`.
+- Host: `istcal lowpower [--anchors on|off] [--tags on|off] [--sync-ms N]`, and the same as
+  `track --anchor-lp/--tag-lp/--anchor-sync-ms`. The GUI has a **Low power** section with
+  On/Off buttons for the anchors and the tags; the hub's current setting is lit up. Pressed while
+  tracking, they take effect within one re-sync. Device details show each anchor's and tag's
+  state.
+- A/B measurements no longer need two builds: `lowpower --tags off` is the baseline tag,
+  `--anchors off` the baseline anchor.
 
 Hardware check (all three boards flashed with the new firmware):
 

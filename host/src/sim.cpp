@@ -400,13 +400,27 @@ Generator<std::string> SimHub::track(int rounds, std::vector<SimBoard*> tags,
     co_yield std::format("@A {} {}", period_ms, anchors.size());
     // Anchor low power: the anchors that answer the hub's schedule, then a
     // re-sync (with their counters) every lp_sync_ms of tracking time.
+    // `lp anchors on|off` while tracking takes effect at the next re-sync.
     std::vector<SimBoard*> lp_anchors;
+    bool lp_now = false;
+    auto lp_switch = [&](bool on) {
+        std::vector<std::string> out;
+        lp_now = on;
+        if (on) {
+            for (auto a : anchors)
+                if (a->role == "anchor") {
+                    out.push_back(std::format("@Y {:04x} sync {}", a->addr, a->lp ? 1 : 0));
+                    if (a->lp) lp_anchors.push_back(a);
+                }
+        } else {
+            for (auto a : lp_anchors) out.push_back(std::format("@Y {:04x} sync 0", a->addr));
+            lp_anchors.clear();
+        }
+        return out;
+    };
     if (lp_on)
-        for (auto a : anchors)
-            if (a->role == "anchor") {
-                co_yield std::format("@Y {:04x} sync {}", a->addr, a->lp ? 1 : 0);
-                if (a->lp) lp_anchors.push_back(a);
-            }
+        for (auto& l : lp_switch(true)) co_yield l;
+    std::map<int, int> slept;  // tag -> last reported sleep state
     int sync_every = std::max(1, lp_sync_ms / std::max(1, period_ms));
     int cyc = 0;
     {
@@ -417,6 +431,11 @@ Generator<std::string> SimHub::track(int rounds, std::vector<SimBoard*> tags,
             for (auto tag : tags) {
                 auto [lines, ok] = exchange(*tag, anchors);
                 for (auto& l : lines) co_yield l;
+                int sl = (tag->lp && lp_tags) ? 1 : 0;  // the tag's POLL says it
+                if (!slept.count(tag->addr) || slept[tag->addr] != sl) {
+                    slept[tag->addr] = sl;
+                    co_yield std::format("@Y {:04x} sleep {}", tag->addr, sl);
+                }
                 if (tag->sensor && tag->gated != tag->reported) {
                     // The tag's POLL confirms the gating the hub sent it.
                     tag->reported = tag->gated;
@@ -425,10 +444,13 @@ Generator<std::string> SimHub::track(int rounds, std::vector<SimBoard*> tags,
                 co_yield std::format("@K {} {:04x} {} {}", cyc, tag->addr, ok, anchors.size());
             }
             ++cyc;
-            if (!lp_anchors.empty() && cyc % sync_every == 0)
+            if (cyc % sync_every == 0) {
                 for (auto a : lp_anchors)
                     co_yield std::format("@Y {:04x} stat {} {} {} 0 0", a->addr, cyc * tags.size(),
                                          cyc * tags.size(), rng_.randint(-30, 30));
+                if (lp_on != lp_now)
+                    for (auto& l : lp_switch(lp_on)) co_yield l;
+            }
             if (pace) sleep_s(period_ms / 1000.0);
         }
     }
@@ -490,16 +512,30 @@ Generator<std::string> SimHub::cmd_motion(std::vector<std::string> args) {
     }
 }
 
-// lp [on|off] [sync_ms]: anchor low power while tracking.
+// lp [anchors|tags] [on|off] [sync_ms]: low power while tracking.
 Generator<std::string> SimHub::cmd_lp(std::vector<std::string> args) {
-    if (!args.empty()) {
-        if (args[0] != "on" && args[0] != "off") throw BadArgs{};
-        int ms = args.size() > 1 ? arg_int(args, 1) : lp_sync_ms;
-        if (ms < 500 || ms > 600000) throw BadArgs{};
-        lp_on = args[0] == "on";
-        lp_sync_ms = ms;
+    size_t a = 0;
+    bool tags = false;
+    if (!args.empty() && (args[0] == "anchors" || args[0] == "tags")) {
+        tags = args[0] == "tags";
+        a = 1;
     }
-    co_yield std::format("@Y lp {} {}", lp_on ? 1 : 0, lp_sync_ms);
+    if (args.size() > a) {
+        if (args[a] != "on" && args[a] != "off") throw BadArgs{};
+        bool on = args[a] == "on";
+        if (tags) {
+            if (args.size() > a + 1) throw BadArgs{};
+            lp_tags = on;
+        } else {
+            int ms = args.size() > a + 1 ? arg_int(args, a + 1) : lp_sync_ms;
+            if (ms < 500 || ms > 600000) throw BadArgs{};
+            lp_on = on;
+            lp_sync_ms = ms;  // a running session keeps its interval
+        }
+    } else if (a == 1) {
+        throw BadArgs{};
+    }
+    co_yield std::format("@Y lp {} {} {}", lp_on ? 1 : 0, lp_sync_ms, lp_tags ? 1 : 0);
 }
 
 Generator<std::string> SimHub::cmd_setpos(std::vector<std::string> args) {

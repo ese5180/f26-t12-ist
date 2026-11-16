@@ -81,8 +81,8 @@ void SimLink::do_send(const std::string& cmd) {
     std::string word = f.empty() ? "" : f[0];
     if (gen_) {
         // A command is running: the hub takes only these in the meantime.
-        if (word == "setpos" || word == "id" || word == "heartbeat" || word == "motion" ||
-            ((word == "mode" || word == "lp") && f.size() == 1)) {
+        if (word == "setpos" || word == "id" || word == "heartbeat" || word == "motion" || word == "lp" ||
+            (word == "mode" && f.size() == 1)) {
             auto g = hub->handle(cmd);
             while (auto l = g.next()) got(*l);
             export_chunks();

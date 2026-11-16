@@ -276,6 +276,8 @@ void Controller::attach(Session& s) {
         snap_.moving = s.hub_moving;
         snap_.gating = s.hub_gating;
         snap_.anchor_lp = s.anchor_lp;
+        snap_.hub_lp = s.hub_lp;
+        snap_.tag_lp = s.tag_lp;
         if (auto r = std::get_if<Range>(&m)) {
             snap_.heard[r->init] = t;
             snap_.heard[r->resp] = t;
@@ -513,6 +515,29 @@ std::optional<std::string> Controller::set_gating(const std::string& hwid, bool 
         return e.what();
     }
     return std::nullopt;
+}
+
+std::string Controller::set_low_power(bool tags, bool on, int sync_ms) {
+    const char* who = tags ? "tags" : "anchors";
+    {
+        std::lock_guard lk(mu_);
+        if (!snap_.connected) return "connect to the hub first";
+        if (snap_.tracking && session_) {
+            (tags ? session_->lp_want.tags : session_->lp_want.anchors) = on ? 1 : 0;
+            log_.add(LogLine::Kind::Command, std::format("ist> (while tracking) lp {} {}", who, on ? "on" : "off"));
+            return tags ? std::format("tag low power {}: the tags follow at their next poll", on ? "on" : "off")
+                        : std::format("anchor low power {}: the anchors follow at the next re-sync", on ? "on" : "off");
+        }
+    }
+    std::string l = std::format("lowpower --{} {}", who, on ? "on" : "off");
+    if (!tags && on && sync_ms > 0) l += std::format(" --sync-ms {}", sync_ms);
+    command(l);
+    return std::format("{} low power {}{}", tags ? "tag" : "anchor", on ? "on" : "off",
+                       busy() ? " (after the running command)" : "");
+}
+
+void Controller::query_low_power() {
+    if (!busy()) command("lowpower");
 }
 
 std::optional<std::string> Controller::forget(const std::string& hwid) {

@@ -10,6 +10,7 @@
 // calibration and layout in cal_out/ itself, so later steps find them.
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -43,6 +44,20 @@ struct AnchorLp {
     long long windows = 0, polls = 0;
     int drift_us = 0;
     int wake_fail = 0, lease_exp = 0;
+};
+
+// The hub's low-power settings (@Y lp <anchors> <sync_ms> [<tags>]).
+struct HubLp {
+    bool anchors = true;
+    int sync_ms = 5000;
+    bool tags = true;
+    bool has_tags = false;  // hubs before the tag switch send only two fields
+};
+
+// Low-power settings to apply while a command runs (the GUI's buttons):
+// -1 leave, 0 off, 1 on. `track` sends them to the hub at the next tag cycle.
+struct LpWant {
+    std::atomic<int> anchors{-1}, tags{-1};
 };
 using OnMsg = std::function<void(const Message&)>;
 
@@ -85,8 +100,10 @@ public:
     std::map<int, bool> hub_moving, hub_gating;
     // Anchor low power: the hub's setting (@Y lp <on> <sync_ms>) and each
     // anchor's state (@Y <addr> sync|stat ...). note_motion() feeds these too.
-    std::optional<std::pair<bool, int>> hub_lp;
+    std::optional<HubLp> hub_lp;
     std::map<int, AnchorLp> anchor_lp;
+    std::map<int, bool> tag_lp;  // @Y <tag> sleep <0|1>: its DW1000 sleeps between polls
+    LpWant lp_want;
     void note_motion(const Message& m);
     void note_lp(const Message& m);
 
@@ -154,6 +171,8 @@ struct TrackRow {
 };
 
 void cmd_status(Session& s, const Args& a);
+// `lowpower`: show or set the hub's low-power settings; the hub's answer.
+std::optional<HubLp> cmd_lowpower(Session& s, const Args& a);
 
 // `heartbeat`: what the hub captured and where it went.
 struct HeartbeatResult {

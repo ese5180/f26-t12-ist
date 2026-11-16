@@ -132,11 +132,22 @@ static void parse_resp_extra(struct uwb_exch *x, int k, const struct uwb_rx *rx)
 		x->resp_mf[k] = *p++;
 		left--;
 	}
-	if ((flags & UWB_RESP_GATE) && left >= 6 && k == 0) {
-		x->gate = p[0] != 0;
-		x->gate_skip = p[1];
-		x->gate_period = get32(p + 2);
-		x->have_gate = true;
+	if (flags & UWB_RESP_GATE) {
+		if (left < 6) {
+			return;
+		}
+		if (k == 0) {
+			x->gate = p[0] != 0;
+			x->gate_skip = p[1];
+			x->gate_period = get32(p + 2);
+			x->have_gate = true;
+		}
+		p += 6;
+		left -= 6;
+	}
+	if ((flags & UWB_RESP_LP) && left >= 1 && k == 0) {
+		x->lp_sleep = p[0] != 0;
+		x->have_lp = true;
 	}
 }
 
@@ -174,6 +185,7 @@ int exch_initiate(struct uwb_exch *x, uint64_t poll_at)
 	x->have_next = false;
 	x->have_pos = false;
 	x->have_gate = false;
+	x->have_lp = false;
 	x->rxmask = 0;
 
 	if (poll_at != 0) {
@@ -745,15 +757,16 @@ static uint32_t still_wait(int64_t t0, uint32_t us, uint32_t slot_us, uint32_t s
  * POLL time, 0 for "send at once" if the wake-up ran late, or UINT64_MAX if
  * the DW1000 did not come back.
  */
-static uint64_t tag_wait(uint64_t at, uint32_t skip, uint32_t period_uus)
+static uint64_t tag_wait(uint64_t at, uint32_t skip, uint32_t period_uus, bool sleep)
 {
 	uint32_t us = uwb_us_until(at);
 	uint32_t slot_us = uwb_uus_to_us(period_uus);
 	int64_t t0 = cpu_us();
 	uint32_t j = 0;
 
+	ARG_UNUSED(sleep);
 #if defined(CONFIG_TWR_LP_DW_SLEEP)
-	if ((uint64_t)us + (uint64_t)skip * slot_us > LP_MIN_SLEEP_US) {
+	if (sleep && (uint64_t)us + (uint64_t)skip * slot_us > LP_MIN_SLEEP_US) {
 		uwb_sleep();
 		if (skip) {
 			j = still_wait(t0, us, slot_us, skip, LP_MIN_SLEEP_US);
@@ -798,6 +811,11 @@ static uint64_t tag_wait(uint64_t at, uint32_t skip, uint32_t period_uus)
  * back in the first reachable slot after an accelerometer interrupt. The
  * end of the session turns gating off (MOT-08).
  */
+/* Tag low power as the hub last set it (TRACK CMD, UWB_RESP_LP): on unless
+ * the hub turned it off. Only builds with CONFIG_TWR_LP_DW_SLEEP can sleep.
+ */
+static bool tag_lp = true;
+
 static void tag_track(const struct uwb_exch *plan)
 {
 	struct uwb_exch x;
@@ -815,7 +833,8 @@ static void tag_track(const struct uwb_exch *plan)
 		motion_wait_reset();
 		bool still = skip != 0 && miss == 0 && motion_gated() && !motion_moving();
 
-		x.poll_flags = motion_flags() | (still ? UWB_MF_STILL : 0);
+		x.poll_flags = motion_flags() | (still ? UWB_MF_STILL : 0) |
+			       ((IS_ENABLED(CONFIG_TWR_LP_DW_SLEEP) && tag_lp) ? UWB_MF_LP : 0);
 		int rc = exch_initiate(&x, at);
 		bool ok = rc == 0 && x.rxmask != 0;
 
@@ -837,6 +856,9 @@ static void tag_track(const struct uwb_exch *plan)
 			skip = x.gate ? x.gate_skip : 0;
 			grid = x.gate_period;
 		}
+		if (x.have_lp) {
+			tag_lp = x.lp_sleep;
+		}
 		if (x.have_pos) {
 			tag_set_position(x.pos, false);
 		}
@@ -848,7 +870,7 @@ static void tag_track(const struct uwb_exch *plan)
 		/* Without the hub's answer it may not have seen "still": no skip. */
 		bool skipping = still && x.have_next && grid != 0;
 
-		at = tag_wait(uwb_add_uus(x.poll_tx40, period), skipping ? skip : 0, grid);
+		at = tag_wait(uwb_add_uus(x.poll_tx40, period), skipping ? skip : 0, grid, tag_lp);
 		if (at == UINT64_MAX) {
 			break; /* DW1000 lost */
 		}
@@ -869,6 +891,9 @@ static void handle_cmd(const struct uwb_rx *rx)
 	x.init = uwb_self.addr;
 	x.poll_flags = motion_flags();
 	if (rx->pl[0] == UWB_CMD_TRACK && uwb_self.role == UWB_ROLE_TAG) {
+		if (rx->pl_len > 1 + PLAN_LEN(x.n)) {
+			tag_lp = (rx->pl[1 + PLAN_LEN(x.n)] & UWB_TRACK_LP) != 0;
+		}
 		tag_track(&x);
 		return;
 	}

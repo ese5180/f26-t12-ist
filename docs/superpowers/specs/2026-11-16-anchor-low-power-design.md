@@ -223,3 +223,18 @@ any other command, if a session left anchors synced.
   re-sync intervals longer than the DW1000's 17 s wrap work (`lp` accepts 500-600000 ms).
 - **Anchor console:** `@L sync 1 <hub> <epoch>` and `@L sync 0 <end|lease|dw1000> <windows> <polls>`.
   `uwb lp` also prints `@L async <windows> <polls> <syncs> <lease_exp> <drift_us_last> <drift_us_max>`.
+
+## Follow-up (2026-11-16): runtime switches for anchors and tags
+
+- `lp anchors on|off [sync_ms]` and `lp tags on|off`. `lp on|off` still means the anchors.
+  Both also work while tracking.
+- The sync slot is now reserved whenever tracking has an anchor, even with anchor low power
+  off, so `lp anchors on` mid-session can start in the next period's sync slot. All anchors
+  receive all the time then, so they hear it. `lp anchors off` mid-session sends "end" in the
+  next re-sync slot, the one the synced anchors are awake for.
+- Tags: `UWB_TRACK_LP`, an optional last byte of the TRACK CMD, sets the switch at session
+  start. `UWB_RESP_LP` (u8, after the GATE fields) carries it in every hub RESP. The tag reports
+  it in its POLL as `UWB_MF_LP`, and the hub prints `@Y <tag> sleep <0|1>` on change. Tags
+  without the field keep their last setting (on by default).
+- Host: `istcal lowpower`, `track --tag-lp`. The GUI's Low power section has On/Off buttons.
+  While tracking they set `Session::lp_want`, which `track` sends at the next tag cycle.
