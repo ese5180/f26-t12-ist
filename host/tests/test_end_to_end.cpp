@@ -700,3 +700,67 @@ TEST(session_follows_the_hubs_motion_reports) {
     feed("@X 0043 missing");  // no accelerometer after all
     CHECK(!s.hub_gating.count(0x43) && !s.hub_moving.count(0x43));
 }
+
+TEST(session_follows_the_hubs_anchor_low_power_reports) {
+    TempDir tmp;
+    auto r = session(tmp, 1, 1);
+    Session& s = *r.s;
+    auto feed = [&](const char* line) { s.note_motion(*parse_line(line)); };
+    feed("@Y lp 1 5000");
+    CHECK(s.hub_lp && s.hub_lp->first && s.hub_lp->second == 5000);
+    feed("@Y 0042 sync 1");
+    feed("@Y 0042 stat 50 48 -12 0 1");
+    CHECK(s.anchor_lp.at(0x42).synced && s.anchor_lp.at(0x42).windows == 50);
+    CHECK(s.anchor_lp.at(0x42).drift_us == -12 && s.anchor_lp.at(0x42).lease_exp == 1);
+    feed("@Y 0042 sync 0");
+    CHECK(!s.anchor_lp.at(0x42).synced && s.anchor_lp.at(0x42).stats);
+}
+
+TEST(anchor_low_power_while_tracking) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 2, 1);
+    r.s->identify(3, true);
+    int ranges = 0;
+    std::vector<std::string> syncs;
+    r.s->on_message = [&](const Message& m) {
+        if (std::get_if<Range>(&m)) ++ranges;
+        if (auto y = as_simple(m, 'Y'); y && y->fields.size() >= 3 && y->fields[1] == "sync")
+            syncs.push_back(y->fields[0] + "=" + y->fields[2]);
+    };
+    cmd_track(*r.s, args("track", [](Args& a) {
+        a.seconds = 3;
+        a.anchor_lp = "on";
+        a.anchor_sync_ms = 1000;
+    }));
+    CHECK(r.hub->lp_on && r.hub->lp_sync_ms == 1000);
+    CHECK(syncs.size() == 4);  // two anchors on, then off at the end
+    CHECK(ranges > 0);
+    for (auto a : r.s->anchors()) {
+        auto& st = r.s->anchor_lp.at(a->addr);
+        CHECK(!st.synced && st.stats && st.windows > 0);
+    }
+    std::string out = cap.out();
+    CHECK(contains(out, "low power, receiving only in the hub's windows"));
+    CHECK(contains(out, "re-sync every 1 s"));
+    // Off: the anchors keep receiving all the time and the hub reports none.
+    syncs.clear();
+    cmd_track(*r.s, args("track", [](Args& a) {
+        a.seconds = 1;
+        a.anchor_lp = "off";
+    }));
+    CHECK(!r.hub->lp_on && r.hub->lp_sync_ms == 1000 && syncs.empty());
+    CHECK(contains(cap.out(), "anchor low power off"));
+}
+
+TEST(anchor_low_power_with_old_anchor_firmware) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    for (auto& b : r.hub->boards) b.lp = false;
+    r.s->identify(3, true);
+    cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 1; }));
+    int a = r.s->anchors()[0]->addr;
+    CHECK(r.s->anchor_lp.count(a) && !r.s->anchor_lp.at(a).synced && !r.s->anchor_lp.at(a).stats);
+    CHECK(contains(cap.out(), "receiving all the time"));
+}

@@ -120,6 +120,8 @@ struct Snapshot {
     // What the hub reports of each tag's motion detection (@X lines), by
     // address; a tag without an entry has none (or the hub has not said).
     std::map<int, bool> moving, gating;
+    // Anchor low power as the hub reports it (@Y lines), by anchor address.
+    std::map<int, AnchorLp> anchor_lp;
     // SRS-03: how old a tag's position may get before it is stale. 0.5 s;
     // while the hub reports gating on and the tag still (MOT-09), the still
     // polling period (CONFIG_TWR_MOTION_STILL_PERIOD_MS, 1 s) plus 0.5 s.

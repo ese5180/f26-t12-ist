@@ -59,6 +59,8 @@ struct SimBoard {
     bool sensor = true;
     bool gated = false;
     bool reported = false;
+    // Anchors: firmware with anchor low power (CONFIG_TWR_LP_ANCHOR_SYNC).
+    bool lp = true;
 
     // Position at time t; no t (calibration) means standing still.
     Vec3 where(std::optional<double> t) const;
@@ -90,6 +92,8 @@ public:
     std::set<int> silent;      // boards that do not answer a scan
     bool fleet = true;         // built with the fleet layer (Memfault)
     int heartbeats = 0;        // captured, not yet exported over MDS
+    bool lp_on = true;         // anchor low power while tracking (`lp`)
+    int lp_sync_ms = 5000;
 
     SimBoard& hub() { return boards[0]; }
     SimBoard& board(int addr);
@@ -121,6 +125,7 @@ private:
     Generator<std::string> cmd_setcal(std::vector<std::string> args);
     Generator<std::string> cmd_setpos(std::vector<std::string> args);
     Generator<std::string> cmd_motion(std::vector<std::string> args);
+    Generator<std::string> cmd_lp(std::vector<std::string> args);
     void gating_off();  // what the hub's broadcast "gating off" does
     Generator<std::string> ring(int rounds, std::vector<SimBoard*> bs, std::string name,
                                 std::vector<SimBoard*> tags);

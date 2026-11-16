@@ -39,6 +39,8 @@ struct Args {
     bool tags_on_line = false;
     std::optional<std::string> cmd;
     std::vector<std::string> name, forget, gating;  // devices
+    std::string anchor_lp;   // track: "on", "off" or "" (leave the hub's setting)
+    int anchor_sync_ms = 0;  // track: re-sync interval, 0: leave it
     // ota
     std::string device, file, mode = "test-confirm";
     bool cloud = false, confirm = false, check_only = false;

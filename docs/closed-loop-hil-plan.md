@@ -282,6 +282,34 @@ measurement matrix with the PPK2, check the pass conditions, commit the results,
 lp-track does not beat base-track by at least 30 %, find out why from the CSV (wake-up
 length, missed polls) and iterate on the firmware."*
 
+### Anchor low power (2026-11-16)
+
+Anchors used to receive all the time (about 130 mA, the warmest board). Now, while the hub
+tracks, it broadcasts a schedule (`UWB_SCHED`) with every tag's slot. Each anchor keeps its
+DW1000 in deep sleep and wakes only for those slots and for a re-sync every 5 s. It goes back
+to receiving all the time when tracking ends, or within 15 s if the hub disappears. At boot
+it always receives, as before. Design: `docs/superpowers/specs/2026-11-16-anchor-low-power-design.md`.
+
+- Firmware: `CONFIG_TWR_LOW_POWER` is now on for anchors too. `CONFIG_TWR_LP_ANCHOR_SYNC=n` is
+  the "always listening" baseline.
+- Hub: `lp [on|off] [sync_ms]` (default on, 5000 ms). New status lines `@Y <addr> sync <0|1>` and
+  `@Y <addr> stat <windows> <polls> <drift_us> <wake_fail> <lease_exp>`.
+- Host: `istcal track --anchor-lp on|off --anchor-sync-ms N`. The GUI has an "anchor low power"
+  option under Tracking and shows each anchor's state in its device details.
+
+Hardware check (all three boards flashed with the new firmware):
+
+1. `istcal track --seconds 30`. Each anchor prints "low power, receiving only in the hub's
+   windows", and its summary shows windows ≈ polls and a re-sync drift of a few tens of µs.
+   The @K rate matches `--anchor-lp off`.
+2. On the anchor console: `@L sync 1 ...` at the start and `@L sync 0 end ...` at the end. A
+   `scan` straight afterwards finds the anchor.
+3. Unplug the hub mid-track: the anchor prints `@L sync 0 lease ...` within 15 s and answers
+   the next scan.
+4. Saleae on P0.13 of the anchor (DW1000 awake): high only around each tag slot (about
+   15 ms per slot at 10 Hz) instead of all the time. PPK2 on the anchor: compare
+   `--anchor-lp on` with `off`.
+
 ### Known limits and next steps (for the iteration loop)
 
 1. **Idle listening dominates.** A tag that is not being tracked keeps its receiver on

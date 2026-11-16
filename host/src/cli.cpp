@@ -155,7 +155,16 @@ std::vector<Cmd> build_commands() {
                   flag("--no-ekf", &Args::no_ekf, "independent fixes, no filter"),
                   float_opt("--every", &Args::every, "EVERY",
                             "seconds between printed positions per tag (default 1; 0: all)"),
-                  flag("--push", &Args::push, "send each tag its position (reported to nRF Cloud)")},
+                  flag("--push", &Args::push, "send each tag its position (reported to nRF Cloud)"),
+                  {{"--anchor-lp"}, Kind::Value, "{on,off}",
+                   "anchor low power: anchors receive only in the tag slots the hub schedules (hub default: on)",
+                   false,
+                   [](Args& a, const std::string& v) {
+                       choose<std::string>(v, {"on", "off"}, v);
+                       a.anchor_lp = v;
+                   }},
+                  int_opt("--anchor-sync-ms", &Args::anchor_sync_ms, "MS",
+                          "how often the hub re-syncs the low-power anchors (500-600000, hub default 5000)")},
                  {}});
 
     {

@@ -69,6 +69,8 @@ private:
     float seconds_ = 0;
     float tag_z_ = 0;
     bool no_ekf_ = false;
+    bool anchor_lp_ = true;
+    int anchor_sync_s_ = 5;
     bool push_ = false;
     bool manual_ = false;
     std::map<std::string, std::array<float, 3>> manual_pos_;

@@ -275,6 +275,7 @@ void Controller::attach(Session& s) {
         // before this); the window shows the same.
         snap_.moving = s.hub_moving;
         snap_.gating = s.hub_gating;
+        snap_.anchor_lp = s.anchor_lp;
         if (auto r = std::get_if<Range>(&m)) {
             snap_.heard[r->init] = t;
             snap_.heard[r->resp] = t;

@@ -111,3 +111,11 @@ TEST(parse_mode_line) {
     auto s = m ? as_simple(*m, 'M') : nullptr;
     CHECK(s && (s->fields == std::vector<std::string>{"track", "2", "2", "1"}));
 }
+
+TEST(parse_anchor_low_power_lines) {
+    auto st = parse_line("@Y 1a2b stat 50 48 -12 0 1");
+    auto y = st ? as_simple(*st, 'Y') : nullptr;
+    CHECK(y && y->fields.size() == 7 && y->fields[1] == "stat" && y->fields[4] == "-12");
+    auto lp = parse_line("@Y lp 1 5000");
+    CHECK(lp && as_simple(*lp, 'Y', "lp"));
+}

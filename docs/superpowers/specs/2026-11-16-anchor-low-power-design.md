@@ -205,3 +205,21 @@ any other command, if a session left anchors synced.
 - Unsynced anchors get a unicast SCHED at every sync slot.
 - Exact frame layout above; the builder may reorder fields if the code is simpler.
 - The GUI layout of the toggle and per-anchor state.
+
+## As built (2026-11-16): differences from the design above
+
+- **Start is a broadcast, not one unicast per anchor.** The SCHED payload lists the anchors
+  (`na`, `anchor[]`), and an anchor's ACK slot is its index in that list. The hub sends up to
+  three rounds before the first tag slot. Because refreshes are broadcasts too, an anchor that
+  is not synced (rebooted, or waiting out an old lease) syncs from the next refresh it hears.
+  The separate catch-up unicast is therefore not needed. `ack_slot` is gone from the payload.
+- **The anchor chooses its own guards.** The hub sends only `win_pre = KICK_LEAD_UUS` and
+  `win_post = MISS_WIN_UUS`. The anchor adds 200 µs plus 100 ppm (no rate estimate yet) or
+  10 ppm (after one) of the time since its last fix, capped at 20 ms. It estimates the rate
+  of its CPU clock against the hub from consecutive re-syncs, and nudges the mapping by half
+  the error of every POLL that arrives within 400 µs of its slot. The window closes as soon
+  as the POLL has been answered, so `win_post` only covers a POLL that comes late.
+- **The hub's sync schedule uses a 64-bit extension of the DW1000 clock** (`hub_now64()`), so
+  re-sync intervals longer than the DW1000's 17 s wrap work (`lp` accepts 500-600000 ms).
+- **Anchor console:** `@L sync 1 <hub> <epoch>` and `@L sync 0 <end|lease|dw1000> <windows> <polls>`.
+  `uwb lp` also prints `@L async <windows> <polls> <syncs> <lease_exp> <drift_us_last> <drift_us_max>`.

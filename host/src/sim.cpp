@@ -272,6 +272,8 @@ Generator<std::string> SimHub::dispatch(std::string cmd, std::vector<std::string
         IST_YIELD_FROM(cmd_setpos(args));
     } else if (cmd == "motion") {
         IST_YIELD_FROM(cmd_motion(args));
+    } else if (cmd == "lp") {
+        IST_YIELD_FROM(cmd_lp(args));
     } else if (cmd == "timing") {
         co_yield std::format("@G 1500 1000 1000 {} {}", period_ms, raw ? 1 : 0);
     } else if (cmd == "raw") {
@@ -396,6 +398,16 @@ Generator<std::string> SimHub::cmd_ring(std::vector<std::string> args) {
 Generator<std::string> SimHub::track(int rounds, std::vector<SimBoard*> tags,
                                      std::vector<SimBoard*> anchors) {
     co_yield std::format("@A {} {}", period_ms, anchors.size());
+    // Anchor low power: the anchors that answer the hub's schedule, then a
+    // re-sync (with their counters) every lp_sync_ms of tracking time.
+    std::vector<SimBoard*> lp_anchors;
+    if (lp_on)
+        for (auto a : anchors)
+            if (a->role == "anchor") {
+                co_yield std::format("@Y {:04x} sync {}", a->addr, a->lp ? 1 : 0);
+                if (a->lp) lp_anchors.push_back(a);
+            }
+    int sync_every = std::max(1, lp_sync_ms / std::max(1, period_ms));
     int cyc = 0;
     {
         moving = true;
@@ -413,10 +425,15 @@ Generator<std::string> SimHub::track(int rounds, std::vector<SimBoard*> tags,
                 co_yield std::format("@K {} {:04x} {} {}", cyc, tag->addr, ok, anchors.size());
             }
             ++cyc;
+            if (!lp_anchors.empty() && cyc % sync_every == 0)
+                for (auto a : lp_anchors)
+                    co_yield std::format("@Y {:04x} stat {} {} {} 0 0", a->addr, cyc * tags.size(),
+                                         cyc * tags.size(), rng_.randint(-30, 30));
             if (pace) sleep_s(period_ms / 1000.0);
         }
     }
     for (auto tag : tags) tag->gated = false;  // the tracking session ended
+    for (auto a : lp_anchors) co_yield std::format("@Y {:04x} sync 0", a->addr);
     co_yield std::format("@T {}", cyc);
 }
 
@@ -471,6 +488,18 @@ Generator<std::string> SimHub::cmd_motion(std::vector<std::string> args) {
             co_yield std::format("@X {:04x} gating {}", b->addr, on ? 1 : 0);
         }
     }
+}
+
+// lp [on|off] [sync_ms]: anchor low power while tracking.
+Generator<std::string> SimHub::cmd_lp(std::vector<std::string> args) {
+    if (!args.empty()) {
+        if (args[0] != "on" && args[0] != "off") throw BadArgs{};
+        int ms = args.size() > 1 ? arg_int(args, 1) : lp_sync_ms;
+        if (ms < 500 || ms > 600000) throw BadArgs{};
+        lp_on = args[0] == "on";
+        lp_sync_ms = ms;
+    }
+    co_yield std::format("@Y lp {} {}", lp_on ? 1 : 0, lp_sync_ms);
 }
 
 Generator<std::string> SimHub::cmd_setpos(std::vector<std::string> args) {

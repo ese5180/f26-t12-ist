@@ -515,6 +515,7 @@ void App::controls(const Snapshot& s) {
             if (tag_z_ != 0) l += " --tag-z " + num(tag_z_);
             if (no_ekf_) l += " --no-ekf";
             if (push_) l += " --push";
+            l += std::format(" --anchor-lp {} --anchor-sync-ms {}", anchor_lp_ ? "on" : "off", anchor_sync_s_ * 1000);
             if (manual_)
                 for (auto b : fixed) {
                     auto& p = manual_pos_[b->name];
@@ -582,6 +583,17 @@ void App::controls(const Snapshot& s) {
         ImGui::InputFloat("tag height (m)", &tag_z_, 0.1f, 0.5f, "%.2f");
         help_marker("2D: the tag's fixed height. 3D: the starting value.");
         ImGui::Checkbox("no filter (independent fixes)", &no_ekf_);
+        ImGui::Checkbox("anchor low power", &anchor_lp_);
+        help_marker("The hub gives the anchors the tags' schedule, so they keep their radio asleep and receive "
+                    "only in the tag slots instead of all the time (--anchor-lp). They re-sync to the hub every few "
+                    "seconds and go back to receiving all the time when tracking stops. Needs hub and anchor "
+                    "firmware 1.5.0 or later; older anchors just keep receiving all the time.");
+        if (anchor_lp_) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(S(90));
+            ImGui::InputInt("re-sync (s)", &anchor_sync_s_);
+            anchor_sync_s_ = std::clamp(anchor_sync_s_, 1, 600);
+        }
         ImGui::Checkbox("push positions to the tags", &push_);
         help_marker("Sends each tag its position, which it reports to nRF Cloud (--push).");
         ImGui::Checkbox("tape-measured fixed-board positions", &manual_);
@@ -1194,6 +1206,19 @@ void App::devices(const Snapshot& s) {
     help_marker("The boards do not report a battery level. The hub and anchors run on external power and a tag on a "
                 "battery (as the firmware reports to Memfault); whether a board is on follows from whether it "
                 "answers: green = heard in the last 30 s, yellow = answered the last scan, grey = not answering.");
+
+    if (d->role == "anchor") {
+        auto lp = s.anchor_lp.find(d->addr);
+        if (lp == s.anchor_lp.end())
+            ImGui::TextDisabled("Low power: no report from the hub yet (track)");
+        else if (lp->second.synced)
+            ImGui::TextDisabled("Low power: receiving only in the hub's windows; %lld windows, %lld polls, drift %d us",
+                                lp->second.windows, lp->second.polls, lp->second.drift_us);
+        else
+            ImGui::TextDisabled("Low power: receiving all the time%s",
+                                lp->second.stats ? std::format(" ({} windows in the last session)", lp->second.windows).c_str()
+                                                 : "");
+    }
 
     if (d->role == "tag") {
         bool on = d->gating;

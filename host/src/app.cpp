@@ -250,7 +250,30 @@ void Session::stop_hub(double wait) {
     }
 }
 
+void Session::note_lp(const Message& m) {
+    auto y = as_simple(m, 'Y');
+    if (!y || y->fields.size() < 2) return;
+    auto& f = y->fields;
+    if (f[0] == "lp") {
+        if (f.size() >= 3) hub_lp = std::pair<bool, int>{f[1] == "1", to_int(f[2])};
+        return;
+    }
+    int addr = to_int(f[0], 16);
+    if (f[1] == "sync" && f.size() >= 3) {
+        anchor_lp[addr].synced = f[2] == "1";
+    } else if (f[1] == "stat" && f.size() >= 7) {
+        AnchorLp& a = anchor_lp[addr];
+        a.stats = true;
+        a.windows = to_int(f[2]);
+        a.polls = to_int(f[3]);
+        a.drift_us = to_int(f[4]);
+        a.wake_fail = to_int(f[5]);
+        a.lease_exp = to_int(f[6]);
+    }
+}
+
 void Session::note_motion(const Message& m) {
+    note_lp(m);
     // The hub turns gating off without an @X line when a tracking session
     // ends (@T; the tag drops it too) and when bench, field or idle starts
     // (@M, after its "gating off" broadcast).
@@ -277,6 +300,7 @@ std::vector<Board>& Session::identify(int rounds, bool quiet) {
     auto done = is_done('D', "scan");
     hub_moving.clear();
     hub_gating.clear();
+    anchor_lp.clear();
     std::string cmd = std::format("scan {}", rounds);
     std::vector<Message> msgs;
     try {
@@ -1198,6 +1222,26 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
             "are the same");
     auto places = [&](const std::string& v) -> const std::map<int, Vec3>& { return v == "on" ? pl.on : pl.off; };
 
+    // Anchor low power (hub firmware 1.5.0 or later): set it if asked, and
+    // say what the hub will do.
+    {
+        std::string lp = "lp";
+        if (!args.anchor_lp.empty() || args.anchor_sync_ms > 0) {
+            bool on = args.anchor_lp.empty() ? (!s.hub_lp || s.hub_lp->first) : args.anchor_lp == "on";
+            lp = std::format("lp {}", on ? "on" : "off");
+            if (args.anchor_sync_ms > 0) lp += std::format(" {}", args.anchor_sync_ms);
+        }
+        try {
+            s.run(lp, is_done('Y', "lp"), 3.0);
+        } catch (const Abort& e) {
+            if (std::string(e.what()).find("unknown command") == std::string::npos) throw;
+            s.hub_lp.reset();
+            if (lp != "lp")
+                warn("the hub firmware has no anchor low power (lp): update the hub and anchors to dwm1001_twr "
+                     "1.5.0 or later");
+        }
+        for (auto& [addr, st] : s.anchor_lp) st.synced = false;
+    }
     auto timing = s.run("timing", is_done('G'), 3.0);
     int period_ms = to_int(std::get<Simple>(timing.back()).fields.at(3));
     int rounds = args.seconds > 0 ? std::max(1, static_cast<int>(std::ceil(args.seconds * 1000 / period_ms))) : 0;
@@ -1289,8 +1333,17 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     };
     for (auto t : tags)
         if (wanted_gating(t->addr)) say(std::format("  {}: motion gating on (devices --gating)", s.name(t->addr)));
+    if (s.hub_lp)
+        say(s.hub_lp->first ? std::format("  anchor low power on, re-sync every {:g} s", s.hub_lp->second / 1000.0)
+                            : "  anchor low power off");
 
     auto on_msg = [&](const Message& m) {
+        if (auto y = as_simple(m, 'Y'); y && y->fields.size() >= 3 && y->fields[1] == "sync") {
+            say(std::format("  {}: {}", s.name(to_int(y->fields[0], 16)),
+                            y->fields[2] == "1" ? "low power, receiving only in the hub's windows"
+                                                : "receiving all the time"));
+            return;
+        }
         if (auto x = as_simple(m, 'X'); x && x->fields.size() >= 3 && x->fields[1] == "gating") {
             int tag = to_int(x->fields[0], 16);
             if (pending.count(tag))
@@ -1415,6 +1468,12 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
         throw;
     }
     finish();
+    for (auto& [addr, st] : s.anchor_lp)
+        if (st.stats)
+            say(std::format("  {}: low power: {} windows, {} polls answered, last re-sync drift {} us{}{}", s.name(addr),
+                            st.windows, st.polls, st.drift_us,
+                            st.wake_fail ? std::format(", {} DW1000 resets", st.wake_fail) : "",
+                            st.lease_exp ? std::format(", lost the hub {} time(s)", st.lease_exp) : ""));
     if (dim)
         say(std::format("{} positions from {} tag cycles written to {}", rows.size(), cycles, csv_path.string()));
     else

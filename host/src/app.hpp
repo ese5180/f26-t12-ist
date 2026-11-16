@@ -33,6 +33,17 @@ namespace ist {
 namespace fs = std::filesystem;
 
 using Done = std::function<bool(const Message&)>;
+
+// What the hub reports of an anchor's low power (@Y lines, dwm1001_twr
+// 1.5.0 or later): synced = it receives only in the hub's windows while
+// tracking; the counters come from its last re-sync answer.
+struct AnchorLp {
+    bool synced = false;
+    bool stats = false;  // at least one @Y ... stat line
+    long long windows = 0, polls = 0;
+    int drift_us = 0;
+    int wake_fail = 0, lease_exp = 0;
+};
 using OnMsg = std::function<void(const Message&)>;
 
 // What tracking reports as it runs, for a live display (the GUI).
@@ -72,7 +83,12 @@ public:
     // starts them over (the hub turns gating off when it scans); @T and
     // @M bench|field|idle set every gating entry to off, as the hub does.
     std::map<int, bool> hub_moving, hub_gating;
+    // Anchor low power: the hub's setting (@Y lp <on> <sync_ms>) and each
+    // anchor's state (@Y <addr> sync|stat ...). note_motion() feeds these too.
+    std::optional<std::pair<bool, int>> hub_lp;
+    std::map<int, AnchorLp> anchor_lp;
     void note_motion(const Message& m);
+    void note_lp(const Message& m);
 
     // Observers, all called on the thread running the session: every @
     // message received, the roster after every change, tracking as it runs.
