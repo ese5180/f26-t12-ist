@@ -220,6 +220,7 @@ which splits on `-`: there use the roster name.
 host\build\istcal.exe devices                                  # the list (no hub needed)
 host\build\istcal.exe devices --name anchor1=stage-left        # name one (anchor1= removes it)
 host\build\istcal.exe devices --forget 612e7696                # by name, address or hardware ID
+host\build\istcal.exe devices --gating tag1=on                 # motion gating for a tag (all=on|off: every tag)
 ```
 
 | Status | Meaning |
@@ -234,6 +235,24 @@ board's role (hub and anchors external, tags battery; the firmware reports the
 same to Memfault as `power_source`) together with the status above: *External -
 on (heard 2 s ago)*, *External - on at the last scan*, *External - off or out of
 range*.
+
+### Motion gating (tags)
+
+With motion gating on, a still tag polls once a second instead of ten times
+(saves battery) and goes back to full rate as soon as it moves (dwm1001\_twr
+MOT-09). Turn it on or off per tag with the **Motion gating** checkbox in the
+window's device details, or `devices --gating TAG=on|off` (`all=on|off` for every
+tag). The setting is kept in `devices.json`, and only applies while tracking runs.
+The firmware turns gating off at every boot, when tracking stops, and when scan,
+bench, field or idle starts (MOT-06..08). So `track` sends the hub's
+`motion <addr> on|off` each time a tag shows up with a different setting,
+including after a tag reboots or when you change the checkbox mid-run.
+
+The hub's reports (`@X <addr> moving|gating 0|1`) appear in the Tags table's
+*motion* column and under the checkbox. A tag the hub reports no motion detection
+for (no accelerometer, or firmware built with `-DCONFIG_TWR_MOTION=n`) is left
+alone, with a warning. A position is stale after 0.5 s; for a still tag with
+gating on, after 1.5 s (SRS-03), so its once-a-second updates don't show as stale.
 
 ### Connecting
 
@@ -649,7 +668,7 @@ Other hub commands (`pair`, `ring`, `track` with explicit lists, `setcal`, `setp
 | `ota [--device B] [--file F \| --cloud] [--mode M]` | Firmware update over Bluetooth, straight to a board (no hub link); without `--device`, list the boards |
 | `log --cmd "..."` | Send one hub command and show its lines |
 | `console` | Interactive session on one connection |
-| `devices [--name BOARD=NAME] [--forget BOARD]` | Every board ever identified, its name, power and last sighting; works without a hub |
+| `devices [--name BOARD=NAME] [--forget BOARD] [--gating TAG=on\|off]` | Every board ever identified, its name, power, last sighting and (tags) motion gating; works without a hub |
 | `all` | `bench`, `field` and `track` in one go |
 
 `bench` and `field` also take `--rounds N` (default 50; each pair is ranged twice

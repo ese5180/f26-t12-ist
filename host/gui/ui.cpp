@@ -1300,7 +1300,10 @@ void App::tags(const Snapshot& s) {
             ImGui::TableSetColumnIndex(5);
             if (t.wall > 0) {
                 double age = now() - t.wall;
-                ImGui::TextColored(age < 2 ? V_GREEN : V_GREY, "%.1f s", age);
+                if (age <= s.stale_after(a))
+                    ImGui::TextColored(V_GREEN, "%.1f s", age);
+                else
+                    ImGui::TextColored(V_GREY, "%.1f s stale", age);
             } else {
                 ImGui::TextDisabled("-");
             }

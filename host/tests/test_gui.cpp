@@ -177,6 +177,46 @@ TEST(controller_connects_calibrates_tracks_and_names) {
     CHECK(named && !c.forget(anchor) && c.snapshot().devices.size() == 3);
 }
 
+TEST(controller_motion_gating_and_stale_positions) {
+    TempDir tmp;
+    Capture cap;
+    Controller c(tmp.path());
+    c.connect(sim("1,1"));
+    CHECK(c.wait_idle(30));
+    Snapshot s = c.snapshot();
+    std::string tag, anchor;
+    int addr = 0;
+    for (auto& d : s.devices) {
+        if (d.role == "tag") tag = d.hwid, addr = d.addr;
+        if (d.role == "anchor") anchor = d.hwid;
+    }
+    // The scan reported the tag's motion detection, gating off.
+    CHECK(s.gating.count(addr) && !s.gating.at(addr) && s.moving.count(addr));
+    CHECK(!c.set_gating(tag, true));
+    CHECK(c.set_gating(anchor, true).has_value());  // tags only
+    s = c.snapshot();
+    for (auto& d : s.devices)
+        if (d.hwid == tag) CHECK(d.gating);
+    CHECK(c.command("track --seconds 2"));
+    CHECK(c.wait_idle(60));
+    CHECK(contains(log_text(c), "motion gating on (polls once a second while still)"));
+    s = c.snapshot();
+    CHECK(!s.gating.at(addr));  // tracking ended, and with it the tag's gating
+    CHECK(!c.set_gating(tag, false));
+
+    // SRS-03: 0.5 s, or 1.5 s for a still tag with gating on (MOT-09).
+    Snapshot v;
+    CHECK(near(v.stale_after(7), 0.5));
+    v.gating[7] = true;
+    v.moving[7] = false;
+    CHECK(near(v.stale_after(7), 1.5));
+    v.moving[7] = true;  // a motion report ends the exception at once
+    CHECK(near(v.stale_after(7), 0.5));
+    v.gating[7] = false;
+    v.moving[7] = false;
+    CHECK(near(v.stale_after(7), 0.5));
+}
+
 TEST(controller_reports_a_failed_connection) {
     TempDir tmp;
     Capture cap;

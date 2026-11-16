@@ -120,6 +120,11 @@ struct Snapshot {
     // What the hub reports of each tag's motion detection (@X lines), by
     // address; a tag without an entry has none (or the hub has not said).
     std::map<int, bool> moving, gating;
+    // SRS-03: how old a tag's position may get before it is stale. 0.5 s;
+    // while the hub reports gating on and the tag still (MOT-09), the still
+    // polling period (CONFIG_TWR_MOTION_STILL_PERIOD_MS, 1 s) plus 0.5 s.
+    static constexpr double STALE_S = 0.5, STILL_PERIOD_S = 1.0;
+    double stale_after(int addr) const;
 
     // Map: positions of the fixed boards and tags.
     int dim = 0;

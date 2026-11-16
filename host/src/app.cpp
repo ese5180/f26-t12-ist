@@ -251,9 +251,24 @@ void Session::stop_hub(double wait) {
 }
 
 void Session::note_motion(const Message& m) {
+    // The hub turns gating off without an @X line when a tracking session
+    // ends (@T; the tag drops it too) and when bench, field or idle starts
+    // (@M, after its "gating off" broadcast).
+    auto t = as_simple(m, 'T');
+    auto md = as_simple(m, 'M');
+    if (t || (md && !md->fields.empty() && md->fields[0] != "track")) {
+        for (auto& [addr, on] : hub_gating) on = false;
+        return;
+    }
     auto x = as_simple(m, 'X');
-    if (!x || x->fields.size() < 3) return;
+    if (!x || x->fields.size() < 2) return;
     int addr = to_int(x->fields[0], 16);
+    if (x->fields[1] == "missing") {  // no accelerometer: no motion detection
+        hub_moving.erase(addr);
+        hub_gating.erase(addr);
+        return;
+    }
+    if (x->fields.size() < 3) return;
     if (x->fields[1] == "moving") hub_moving[addr] = x->fields[2] == "1";
     if (x->fields[1] == "gating") hub_gating[addr] = x->fields[2] == "1";
 }
@@ -1437,6 +1452,7 @@ int stream(Session& s, const std::optional<std::string>& cmd, double seconds, do
             if (!m) continue;
             last = now();
             ++n;
+            s.note_motion(*m);  // also `motion ...` typed at the hub console
             if (s.on_message) s.on_message(*m);
             if (!s.verbose) say("  " + trim(line->substr(line->find('@'))));
             auto sm = std::get_if<Simple>(&*m);

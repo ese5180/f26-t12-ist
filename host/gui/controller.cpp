@@ -268,23 +268,20 @@ void Controller::worker() {
 }
 
 void Controller::attach(Session& s) {
-    s.on_message = [this](const Message& m) {
+    s.on_message = [this, &s](const Message& m) {
         std::lock_guard lk(mu_);
         double t = now();
+        // The session keeps the hub's motion reports (note_motion, called
+        // before this); the window shows the same.
+        snap_.moving = s.hub_moving;
+        snap_.gating = s.hub_gating;
         if (auto r = std::get_if<Range>(&m)) {
             snap_.heard[r->init] = t;
             snap_.heard[r->resp] = t;
         } else if (auto b = std::get_if<Board>(&m)) {
             snap_.heard[b->addr] = t;
-            if (b->role == "hub") {  // a scan starts: the hub reports every tag again
-                snap_.moving.clear();
-                snap_.gating.clear();
-            }
-        } else if (auto x = as_simple(m, 'X'); x && x->fields.size() >= 3) {
-            int a = to_int(x->fields[0], 16);
-            if (x->fields[1] == "moving") snap_.moving[a] = x->fields[2] == "1";
-            if (x->fields[1] == "gating") snap_.gating[a] = x->fields[2] == "1";
-            snap_.heard[a] = t;
+        } else if (auto x = as_simple(m, 'X'); x && !x->fields.empty()) {
+            snap_.heard[to_int(x->fields[0], 16)] = t;
         } else if (auto id = std::get_if<Identity>(&m)) {
             snap_.heard[id->addr] = t;
             snap_.hub_hwid = id->hwid;
@@ -496,6 +493,13 @@ std::optional<std::string> Controller::rename(const std::string& hwid, const std
         return e.what();
     }
     return std::nullopt;
+}
+
+double Snapshot::stale_after(int addr) const {
+    auto g = gating.find(addr);
+    auto mv = moving.find(addr);
+    bool still_gated = g != gating.end() && g->second && mv != moving.end() && !mv->second;
+    return still_gated ? STILL_PERIOD_S + STALE_S : STALE_S;
 }
 
 std::optional<std::string> Controller::set_gating(const std::string& hwid, bool on) {

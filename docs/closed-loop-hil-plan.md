@@ -180,8 +180,10 @@ Stillness checks can't detect a bump, but motion detection can: any CH2 pulse du
 | 3. Check D | `9feea96` | Operator wiggled tag 6b36 for 2-3 s: 3 interrupts, CH3 up 0.62 ms after the first, down 2.30 s after the last (INT1 held high about 0.3 s past its last edge; criterion above reworded accordingly). |
 
 Every capture, CSV and the pass/fail details: [`GeneratedFiles/saleae/RESULTS.md`](../GeneratedFiles/saleae/RESULTS.md);
-analysis and bench scripts: `GeneratedFiles/hil/`. Still open: the host program does not yet
-apply the SRS-03 "still" rule.
+analysis and bench scripts: `GeneratedFiles/hil/`. Host program: motion gating per tag
+(`devices --gating`, the window's **Motion gating** checkbox), applied by `track` through
+the hub's `motion` command each time a tag shows up, and the SRS-03 "still" rule in the
+window's Tags table (see `host/README.md`, *Motion gating*).
 
 ---
 

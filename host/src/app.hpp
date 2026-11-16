@@ -69,7 +69,8 @@ public:
     // What the hub last reported of each tag's motion detection (@X <addr>
     // moving|gating <0|1>), by address. Only hubs and tags with motion
     // detection (dwm1001_twr CONFIG_TWR_MOTION) send these lines; a scan
-    // starts them over (the hub turns gating off when it scans).
+    // starts them over (the hub turns gating off when it scans); @T and
+    // @M bench|field|idle set every gating entry to off, as the hub does.
     std::map<int, bool> hub_moving, hub_gating;
     void note_motion(const Message& m);
 

@@ -657,6 +657,7 @@ TEST(motion_gating_is_applied_each_time_the_tag_shows_up) {
     CHECK(on_reports >= 2);
     CHECK(contains(cap.out(), "motion gating on (polls once a second while still)"));
     CHECK(!r.hub->board(tag).gated);  // the session ended: the tag turned it off
+    CHECK(!r.s->hub_gating.at(tag));   // ... and the host knows (@T)
     // Wanted off again: the next track leaves the tag ungated.
     cmd_devices(r.s->devices, r.s->roster, PARSER.parse({"devices", "--gating", "tag=off"}));
     on_reports = 0;
@@ -677,4 +678,25 @@ TEST(motion_gating_skips_a_tag_without_motion_detection) {
     std::string err = cap.err();
     CHECK(contains(err, "reports no motion detection for it"));
     CHECK(!r.hub->board(tag).gated);
+}
+
+TEST(session_follows_the_hubs_motion_reports) {
+    TempDir tmp;
+    auto r = session(tmp, 1, 1);
+    Session& s = *r.s;
+    auto feed = [&](const char* line) { s.note_motion(*parse_line(line)); };
+    feed("@X 0042 moving 1");
+    feed("@X 0042 gating 1");
+    feed("@X 0043 gating 1");
+    CHECK(s.hub_moving.at(0x42) && s.hub_gating.at(0x42) && s.hub_gating.at(0x43));
+    feed("@M track 2 1 1");  // tracking starts: gating stays
+    CHECK(s.hub_gating.at(0x42));
+    feed("@T 40");  // the session ended: every tag turned gating off
+    CHECK(!s.hub_gating.at(0x42) && !s.hub_gating.at(0x43));
+    feed("@X 0042 gating 1");
+    feed("@M bench 2 1 1");  // MOT-08: the hub broadcast "gating off"
+    CHECK(!s.hub_gating.at(0x42));
+    CHECK(s.hub_moving.at(0x42));  // detection keeps running
+    feed("@X 0043 missing");  // no accelerometer after all
+    CHECK(!s.hub_gating.count(0x43) && !s.hub_moving.count(0x43));
 }
