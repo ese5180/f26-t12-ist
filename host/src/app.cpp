@@ -31,9 +31,9 @@ std::string dim_name(int dim) {
     }
 }
 
-std::string names_of(const std::vector<Board*>& bs) {
+std::string names_of(const Session& s, const std::vector<Board*>& bs) {
     std::vector<std::string> n;
-    for (auto b : bs) n.push_back(b->name);
+    for (auto b : bs) n.push_back(s.name(b->addr));
     return join(n, ", ");
 }
 
@@ -157,6 +157,15 @@ Board& Session::board(const std::string& key_) {
 }
 
 std::string Session::name(int addr) const {
+    for (auto& b : roster)
+        if (b.addr == addr) {
+            auto r = devices.find(b.hwid);
+            return r && !r->label.empty() ? r->label : b.name;
+        }
+    return hex4(addr);
+}
+
+std::string Session::key(int addr) const {
     for (auto& b : roster)
         if (b.addr == addr) return b.name;
     return hex4(addr);
@@ -378,8 +387,8 @@ void print_roster(Session& s) {
         auto fac = b->factory_delay();
         std::string pos = b->has_pos ? std::format("{} {} {}", b->pos_mm[0], b->pos_mm[1], b->pos_mm[2]) : "-";
         auto rec = s.devices.find(b->hwid);
-        std::string label = rec && !rec->label.empty() ? std::format("  \"{}\"", rec->label) : "";
-        say(std::format("  {:<9} {:04x}  {:<7} {:<17} {:>6} {:>7} {:>10}  {}{}", b->name, b->addr, b->role,
+        std::string label = rec && !rec->label.empty() ? std::format("  (roster name {})", b->name) : "";
+        say(std::format("  {:<9} {:04x}  {:<7} {:<17} {:>6} {:>7} {:>10}  {}{}", s.name(b->addr), b->addr, b->role,
                         b->hwid, b->delay, fac ? std::to_string(*fac) : "-",
                         b->cal_id ? std::to_string(b->cal_id) : "-", pos, label));
     }
@@ -479,7 +488,7 @@ void cmd_status(Session& s, const Args&) {
                     f[1], f[2], f[3]));
     std::vector<std::string> uncal;
     for (auto& b : s.roster)
-        if (!b.cal_id) uncal.push_back(b.name);
+        if (!b.cal_id) uncal.push_back(s.name(b.addr));
     size_t ncal = s.roster.size() - uncal.size();
     say(std::format("bench calibration (antenna delays): {} of {} boards{}", ncal, s.roster.size(),
                     uncal.empty() ? "" : "; not calibrated: " + join(uncal, ", ")));
@@ -607,7 +616,7 @@ std::vector<Range> run_ring(Session& s, const std::vector<Board*>& boards, int r
     for (auto b : boards) lst.push_back(hex4(b->addr));
     return run_ranging(s, std::format("ring {} {}", rounds, join(lst, ",")),
                        std::format("ranging all pairs of {} boards ({}), {} rounds", boards.size(),
-                                   names_of(boards), rounds),
+                                   names_of(s, boards), rounds),
                        is_done('D', "ring"));
 }
 
@@ -620,7 +629,7 @@ static std::vector<Board*> all_boards(Session& s) {
 static std::vector<Range> run_bench(Session& s, int rounds) {
     return run_ranging(s, std::format("mode bench {}", rounds),
                        std::format("bench calibration mode: all pairs of {} boards ({}), {} rounds",
-                                   s.roster.size(), names_of(all_boards(s)), rounds),
+                                   s.roster.size(), names_of(s, all_boards(s)), rounds),
                        is_done('M', "idle"));
 }
 
@@ -630,7 +639,7 @@ static std::vector<Range> run_field(Session& s, int rounds) {
     auto fixed = s.fixed();
     return run_ranging(s, std::format("mode field {}", rounds),
                        std::format("field calibration mode: {} fixed boards ({}){}, {} rounds", fixed.size(),
-                                   names_of(fixed), t, rounds),
+                                   names_of(s, fixed), t, rounds),
                        is_done('M', "idle"));
 }
 
@@ -747,11 +756,11 @@ static void apply_delays(Session& s, const std::vector<std::pair<int, int>>& upd
         int rc = res && res->fields.size() > 1 ? to_int(res->fields[1]) : -1;
         int in_use = res && res->fields.size() > 2 ? to_int(res->fields[2]) : 0;
         if (rc != 0) {
-            warn(std::format("{}: storing the delay failed ({})", b->name, rc));
+            warn(std::format("{}: storing the delay failed ({})", s.name(b->addr), rc));
         } else {
             b->delay = in_use;
             b->cal_id = d ? cal_id : 0;
-            say(std::format("  {}: {} {}{}", b->name, d ? "stored" : "cleared, now", in_use,
+            say(std::format("  {}: {} {}{}", s.name(b->addr), d ? "stored" : "cleared, now", in_use,
                             d ? std::format(" (cal_id {})", cal_id) : ""));
         }
     }
@@ -850,7 +859,7 @@ std::optional<DelayResult> cmd_bench(Session& s, const Args& args) {
         for (auto& bd : s.roster) {
             bool tied = false;
             for (auto& p : res->used) tied = tied || p.first == bd.addr || p.second == bd.addr;
-            if (!tied) untied.push_back(bd.name);
+            if (!tied) untied.push_back(s.name(bd.addr));
         }
         if (!untied.empty())
             warn(std::format("no tape-measured distance for {}: keeps its factory delay", join(untied, ", ")));
@@ -893,12 +902,12 @@ std::optional<DelayResult> cmd_bench(Session& s, const Args& args) {
         nd = std::clamp(nd, ANT_DELAY_MIN, ANT_DELAY_MAX);
         updates.emplace_back(bd.addr, nd);
         double sg = sig.count(bd.addr) ? sig[bd.addr] : NaN;
-        say(std::format("  {:<9} {:>6} {:>12.1f} {:>6.1f} {:>6}", bd.name, bd.delay, b[bd.addr] * 100, sg * 100, nd));
+        say(std::format("  {:<9} {:>6} {:>12.1f} {:>6.1f} {:>6}", s.name(bd.addr), bd.delay, b[bd.addr] * 100, sg * 100, nd));
     }
     Json result = Json::object();
     result["time"] = local_time("%Y-%m-%d %H:%M:%S");
     Json jk = Json::object();
-    for (auto& [p, d] : known) jk[s.name(p.first) + "-" + s.name(p.second)] = d;
+    for (auto& [p, d] : known) jk[s.key(p.first) + "-" + s.key(p.second)] = d;
     result["known"] = jk;
     Json jb = Json::object();
     for (auto& [a, nd] : updates) {
@@ -907,7 +916,7 @@ std::optional<DelayResult> cmd_bench(Session& s, const Args& args) {
         e["offset_m"] = b[a];
         e["sigma_m"] = sig.count(a) ? Json(sig[a]) : Json();
         e["new_delay"] = nd;
-        jb[s.name(a)] = e;
+        jb[s.key(a)] = e;
     }
     result["boards"] = jb;
     for (auto& p : {s.run_dir / "calibration.json", s.out / "calibration.json"}) write_text(p, result.dump(2));
@@ -975,9 +984,9 @@ static std::vector<Board*> frame_order(Session& s, const Args& args) {
     std::vector<Board*> first;
     for (auto& n : names) {
         Board* b = &s.board(n);
-        if (b->role != "anchor") throw Abort(std::format("the axes are set by anchors; {} is a {}", b->name, b->role));
+        if (b->role != "anchor") throw Abort(std::format("the axes are set by anchors; {} is a {}", s.name(b->addr), b->role));
         if (std::find(first.begin(), first.end(), b) != first.end())
-            throw Abort(std::format("{} cannot set both the x axis and the y side", b->name));
+            throw Abort(std::format("{} cannot set both the x axis and the y side", s.name(b->addr)));
         first.push_back(b);
     }
     std::vector<Board*> out;
@@ -1045,7 +1054,7 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
         for (auto b : fixed) {
             s.run(std::format("setpos {:04x} 0 0 0 4", b->addr), is_done('P'), 3.0);
             b->has_pos = false;
-            say(std::format("  {}: cleared", b->name));
+            say(std::format("  {}: cleared", s.name(b->addr)));
         }
         s.save_roster();
         fs::remove(s.out / "layout.json");
@@ -1119,18 +1128,18 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
     bool have_raw = calibrated(s);
     LayoutResult raw = have_raw ? solve(true) : lay;
     for (auto& note : lay.notes) warn(note);
-    auto nth = [&](size_t i) { return fixed[std::min(i, fixed.size() - 1)]->name; };
+    auto nth = [&](size_t i) { return s.name(fixed[std::min(i, fixed.size() - 1)]->addr); };
     std::string sidey = std::format("{}y side", args.side > 0 ? "+" : "-");
     std::string conv;
     if (flat)
-        conv = fixed.size() > 2 ? std::format("{} on +x, {} on the {}, all flat", fixed[1]->name, fixed[2]->name, sidey)
-                                : std::format("{} on +x", fixed[1]->name);
+        conv = fixed.size() > 2 ? std::format("{} on +x, {} on the {}, all flat", s.name(fixed[1]->addr), s.name(fixed[2]->addr), sidey)
+                                : std::format("{} on +x", s.name(fixed[1]->addr));
     else if (dim == 1)
-        conv = std::format("{} on +x", fixed[1]->name);
+        conv = std::format("{} on +x", s.name(fixed[1]->addr));
     else if (dim == 2)
-        conv = std::format("{} on +x, {} on the {}", fixed[1]->name, nth(2), sidey);
+        conv = std::format("{} on +x, {} on the {}", s.name(fixed[1]->addr), nth(2), sidey);
     else
-        conv = std::format("{} on +x, {} on the {}, {} {}", fixed[1]->name, nth(2), sidey, nth(3),
+        conv = std::format("{} on +x, {} on the {}, {} {}", s.name(fixed[1]->addr), nth(2), sidey, nth(3),
                            args.up > 0 ? "above" : "below");
     say(std::format("\nfield calibration ({} layout, tracking in {}): fit rms {:.1f} cm over {} links ({:+d} spare); "
                     "hub at the origin, {}",
@@ -1165,7 +1174,7 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
     for (auto b : fixed) {
         Vec3 p = lay.pos.at(Node(b->addr));
         out[b->name] = p;
-        say(std::format("  {:<9} {:>8.3f}  {:>8.3f}  {:>8.3f}", b->name, p[0], p[1], p[2]));
+        say(std::format("  {:<9} {:>8.3f}  {:>8.3f}  {:>8.3f}", s.name(b->addr), p[0], p[1], p[2]));
     }
     if (have_raw) {
         double shift = 0;
@@ -1190,7 +1199,7 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
             if (!fx) continue;
             std::vector<std::string> parts;
             for (int i = 0; i < std::max(dim, 1); ++i) parts.push_back(std::format("{} {:.3f}", AXES[i], fx->pos[i]));
-            say(std::format("  {} stood at {}  (fit rms {:.1f} cm{})", t->name, join(parts, "  "), fx->rms * 100,
+            say(std::format("  {} stood at {}  (fit rms {:.1f} cm{})", s.name(t->addr), join(parts, "  "), fx->rms * 100,
                             dim == 1 ? off_line_note(fx->off) : ""));
         }
     }
@@ -1234,11 +1243,11 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
         for (auto& m : msgs)
             if (auto p = as_simple(m, 'P'); p && p->fields.size() > 1) rc = to_int(p->fields[1]);
         if (rc) {
-            warn(std::format("{}: storing the position failed ({})", b->name, rc));
+            warn(std::format("{}: storing the position failed ({})", s.name(b->addr), rc));
         } else {
             b->has_pos = true;
             b->pos_mm = {x, y, zz};
-            say(std::format("  {}: {} {} {} mm", b->name, x, y, zz));
+            say(std::format("  {}: {} {} {} mm", s.name(b->addr), x, y, zz));
         }
     }
     s.save_roster();
@@ -1422,7 +1431,7 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
         done = is_done('M', "idle");
     }
     std::string how = rounds ? std::format("for {:g} s", args.seconds) : "until Ctrl+C";
-    say(std::format("\ntracking mode: {} against {}, {}", names_of(tags), names_of(fixed), how));
+    say(std::format("\ntracking mode: {} against {}, {}", names_of(s, tags), names_of(s, fixed), how));
     if (dim) {
         std::string cal = args.cal == "on"    ? "with the calibration corrections"
                           : args.cal == "off" ? "WITHOUT the calibration corrections"

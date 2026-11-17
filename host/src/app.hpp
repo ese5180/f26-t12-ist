@@ -123,7 +123,11 @@ public:
     void load_roster();
     void save_roster();
     Board& board(const std::string& key);  // by name, address, (unique) role or the user's label
+    // What the console shows for a board: the user's label (devices --name, or
+    // Save name in the window), else its roster name (hub, anchor1, ...).
     std::string name(int addr) const;
+    // The roster name only: the key in the saved files.
+    std::string key(int addr) const;
     Board& hub();
     std::vector<Board*> anchors();
     std::vector<Board*> fixed();  // the hub, then the anchors

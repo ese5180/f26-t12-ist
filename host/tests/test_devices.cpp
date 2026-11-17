@@ -131,7 +131,8 @@ TEST(scans_fill_the_device_list_and_labels_name_boards) {
     s->identify(3, true);
     CHECK(s->devices.find(a1)->scans == 2 && s->devices.find(a1)->label == "door");
     print_roster(*s);
-    CHECK(contains(cap.out(), "\"door\""));
+    auto o = cap.out();
+    CHECK(contains(o, "  door      ") && contains(o, "(roster name anchor1)"));
     // A field calibration's stored positions reach the list.
     cmd_field(*s, PARSER.defaults("field"));
     auto rec = s->devices.find(a1);

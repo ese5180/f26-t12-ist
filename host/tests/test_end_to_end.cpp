@@ -894,3 +894,25 @@ TEST(low_power_switched_while_tracking) {
     CHECK(contains(out, "radio idle between polls (low power off)"));
     CHECK(contains(out, "anchor low power off; tag low power off"));
 }
+
+TEST(console_printouts_use_the_users_device_names) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 2, 1);
+    r.s->identify(3, true);
+    r.s->devices.set_label(r.s->board("anchor1").hwid, "Door");
+    r.s->devices.set_label(r.s->board("tag").hwid, "Wand");
+    CHECK(r.s->name(r.s->board("anchor1").addr) == "Door" && r.s->key(r.s->board("anchor1").addr) == "anchor1");
+    bench_with_tape(*r.s, *r.hub);
+    auto o = cap.out();
+    CHECK(contains(o, "hub-Door") && contains(o, "  Door: stored"));
+    auto pos = cmd_field(*r.s, args("field", [](Args& a) {
+                             a.rounds = 30;
+                             a.x_anchor = "Door";  // labels work as names on the command line too
+                         }));
+    o = cap.out();
+    CHECK(contains(o, "Door on +x, anchor2 on the +y side") && contains(o, "Wand stood at"));
+    CHECK(contains(o, "(hub, Door, anchor2)"));
+    CHECK(pos.count("anchor1"));  // the saved layout keeps the roster names
+    CHECK(load_layout(*r.s)->at("boards").contains("anchor1"));
+}
