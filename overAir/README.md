@@ -7,8 +7,8 @@ the hub, anchor and tag firmware from [`dwm1001_twr`](../dwm1001_twr) reaches th
 board over Bluetooth through nRF Cloud.
 
 The full procedure is in the [firmware guide](../README_USER_GUIDE.md):
-**Part 2** builds and flashes overAir once per role, **Part 4** installs the role
-images through nRF Cloud. This file summarises the overAir side and keeps the
+**Part 2** builds overAir once and flashes it to every board, **Part 4** installs the
+role images through nRF Cloud. This file summarises the overAir side and keeps the
 manual OTA demo; it matches the guide's *Reference: overAir and the manual OTA demo*.
 
 overAir shows over-the-air (OTA) firmware updates on the **Qorvo/Decawave DWM1001C**
@@ -36,48 +36,51 @@ to see:
   | 1.2.0   | red (P0.22)     |
   | 1.3.0   | **blue** (P0.31) |
 
-## Role builds (guide Part 2)
+## One build for every board (guide Part 2)
 
-nRF Cloud offers a board only the releases of the Software Type the board reports.
-Build overAir once per role so each board already reports its role's Software Type,
-and the first nRF Cloud update installs the matching role image:
-
-| Build directory | Extra CMake argument | Software Type reported |
-|---|---|---|
-| `build_hub` | `-DoverAir_FLEET_SOFTWARE_TYPE=ist-hub` | `ist-hub` |
-| `build_anchor` | `-DoverAir_FLEET_SOFTWARE_TYPE=ist-anchor` | `ist-anchor` |
-| `build_tag` | `-DoverAir_FLEET_SOFTWARE_TYPE=ist-tag` | `ist-tag` |
-| `build` (demo) | none | `ist` (matches no role) |
+Every board gets the same cable flash: MCUboot plus the plain overAir build, which
+reports Software Type `ist`. The board's role is not in overAir. It comes with the
+first nRF Cloud update: that release has Software Type `ist` (so overAir boards are
+offered it), is activated for the role's cohort (`hubs`, `anchors`, `tags`), and
+holds the role's dwm1001\_twr image. That image reports its role's own Software Type
+(`ist-hub`, `ist-anchor` or `ist-tag`), so `fleet_info`, nRF Cloud and the host
+program can tell which board runs what, and every later release matches both the
+role's cohort and its Software Type (guide Part 4).
 
 In VS Code: **APPLICATIONS → overAir → + Add build configuration**, board target
-`decawave_dwm1001_dev`, base configuration `prj.conf`, **Use sysbuild**, then the
-argument and directory from the table. From the command line, at the repository root:
+`decawave_dwm1001_dev`, base configuration `prj.conf`, **Use sysbuild**, no Extra
+CMake argument, build directory `build`. From the command line, at the repository
+root:
 
 ```powershell
-tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build_hub overAir -- -DoverAir_FLEET_SOFTWARE_TYPE=ist-hub
+tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build overAir
 ```
 
-The `overAir_` prefix is how sysbuild passes a variable to the overAir image. Without
-sysbuild (`--no-sysbuild`) use `-DFLEET_SOFTWARE_TYPE=...` instead. Any other value
-stops the build with `overAir: unknown FLEET_SOFTWARE_TYPE`. Check it in the build
-log (`overAir software type: ist-hub`), on the serial console (the
-`software type:` line after the boot banner), or with `fleet_info`.
+Check the Software Type in the build log (`overAir software type: ist`), on the serial
+console (the `software type:` line after the boot banner), or with `fleet_info`.
 
-Every role build still advertises as `overAir` and blinks the green LED; only the
-Software Type differs. Label the boards.
+`CMakeLists.txt` also accepts `-DoverAir_FLEET_SOFTWARE_TYPE=ist-hub` (`ist-anchor`,
+`ist-tag`; without sysbuild `-DFLEET_SOFTWARE_TYPE=...`), which makes overAir report a
+role's type from the start. The procedure does not use it. Any other value stops the
+build with `overAir: unknown FLEET_SOFTWARE_TYPE`.
 
-Flash each board with its role's build (**Erase and Flash to Board** the first time;
-with several boards connected, pick the J-Link), then confirm all of them at once:
+Every board advertises as `overAir` and blinks the green LED until its role image is
+installed, so label the boards.
+
+Flash each board (**Erase and Flash to Board** the first time; with several boards
+connected, pick the J-Link), then confirm all of them at once:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\make_nrfcloud_csv.ps1
 ```
 
 It prints one line per J-Link serial port, for example
-`COM7: 1dd877a33515cdf3  ist-hub 1.1.0  dwm1001c-rev1`, and writes
+`COM7: 1dd877a33515cdf3  ist 1.1.0  dwm1001c-rev1`, and writes
 `nrfcloud_devices.csv` at the repository root for nRF Cloud (guide Part 4.2). Close
-every serial terminal first. A port marked `<- no role` runs plain overAir: check the
-argument spelling, do a **Pristine Build** and flash that board again.
+every serial terminal first. The script marks a plain `ist` line `<- no role`: on a
+board that has just been flashed with overAir that is expected, because the role
+arrives with the first update. After Part 4 every board shows its role's type and
+version, for example `COM8: 1dd877a33515cdf3  ist-hub 1.5.2  dwm1001c-rev1`.
 
 ## Target board
 
@@ -137,7 +140,7 @@ reports real UWB ranges.
 
 This demo moves one board between overAir versions by hand, without nRF Cloud. It
 uses the plain `build` configuration (no Extra CMake argument). Build it in VS Code as
-in *Role builds*, or with
+in *One build for every board*, or with
 `tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build overAir`.
 
 **1. Build and flash version 1.0.0.** Set `VERSION_MINOR = 0` in `VERSION`, build the
@@ -221,16 +224,16 @@ You can also send the original `overAir\build\overAir\zephyr\zephyr.signed.bin`
 (v1.0.0) to show a downgrade. MCUboot does not block downgrades by default (nRF Cloud
 does; see guide Part 4).
 
-**Put `VERSION` back to 1.1.0 afterwards.** The role builds in guide Part 2 expect
-overAir 1.1.0, and every dwm1001_twr role image must carry a higher version.
+**Put `VERSION` back to 1.1.0 afterwards.** Guide Part 2 expects overAir 1.1.0, and
+every dwm1001_twr role image must carry a higher version.
 
 ## Fleet monitoring and checkoff
 
 What the fleet layer collects, and the in-class checkoff (`fleet_info`,
-`fleet_sample 4250`, `fleet_heartbeat`, `fleet_crash`), are in guide Part 4.10.
+`fleet_sample 4250`, `fleet_heartbeat`, `fleet_crash`), are in guide Part 4.11.
 overAir is USB-powered, so it reports `power_source=1` and `tracking_active=0`.
 
-Upload `overAir\build_<role>\overAir\zephyr\zephyr.elf` under **Software → Symbol
+Upload `overAir\build\overAir\zephyr\zephyr.elf` under **Software → Symbol
 Files** in nRF Cloud for each overAir version you flashed, so its coredumps and
 metrics decode (guide Part 4.3).
 
@@ -259,8 +262,8 @@ metrics decode (guide Part 4.3).
 |---|---|
 | Board missing from **CONNECTED DEVICES**, or **Flash** cannot find J-Link | Install SEGGER J-Link Software, make sure `JLink.exe` is on your `PATH`, and replug the USB cable |
 | `fleet: no board layer for '...'` | The build uses a board target without a `fleet/boards/<board>.overlay`. Use `decawave_dwm1001_dev`, or add a board layer for the new board ([fleet → Board layer](../fleet/README.md#board-layer)) |
-| `overAir: unknown FLEET_SOFTWARE_TYPE` | Typo in the Extra CMake argument. Use one of the values in *Role builds* |
-| `fleet_info` shows plain `ist` on a role build | The argument did not reach the image. Check the `overAir_` prefix and spelling, then **Pristine Build** and flash again |
+| `overAir: unknown FLEET_SOFTWARE_TYPE` | An Extra CMake argument with a typo. Remove it (the procedure needs none), then **Pristine Build** |
+| `fleet_info` on overAir shows a type other than `ist` | The build carried an `-DoverAir_FLEET_SOFTWARE_TYPE` argument. Remove it, **Pristine Build** and flash again; the first role release (Software Type `ist`) is not offered to such a board |
 | No serial output | Open the *JLink CDC UART Port* COM port at 115200 |
 | Board does not boot after flashing (no LED) | Erase the chip (`nrfutil device recover`, or J-Link Commander: `erase`), then flash again |
 | `overAir` does not appear in the scan | Check the serial console for Bluetooth errors. Disconnect other phones/PCs (only one connection is allowed). Restart Bluetooth on the phone |

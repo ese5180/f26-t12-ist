@@ -8,16 +8,20 @@ so every role image is delivered **over the air** through nRF Cloud and can itse
 updated again.
 
 The procedure is in the [firmware guide](../README_USER_GUIDE.md): **Part 3** builds
-the three role images (do not flash them), **Part 4** releases and installs them
-through nRF Cloud on boards that already run overAir from **Part 2**. This file is the
+the three role images (do not flash them), **Part 4** puts each board in its role's
+cohort and releases and installs the images through nRF Cloud on boards that already run
+overAir from **Part 2**. This file is the
 reference for the firmware and matches the guide's *Reference: dwm1001\_twr roles,
 commands and testing*.
 
-**Status:** version 1.4.0 adds the hub's `heartbeat` command, on top of the roster and
-`mode` command of 1.3.0. Run **1.4.0 or later on the hub, the anchors and the tags**; the
-host program expects it. The hub image builds with NCS v3.4.0 and uses 174,116 of the
-196,272 bytes of its slot; the new commands have **not yet been run on hardware**. The host
-program and its simulator pass their tests (`host/tests`).
+**Status:** version 1.5 (anchor `1.5.1`, hub `1.5.2`, tag `1.5.3`) adds low power on
+the anchors and tags (`lp`), on top of motion gating, the hub's `heartbeat` command
+(1.4.0) and the roster and `mode` command (1.3.0). The host program needs **1.4.0 or
+later on the hub, the anchors and the tags**, and 1.5 for the low power switches. The
+hub image builds with NCS v3.4.0 and its signed image is 178,660 of the 196,272 bytes
+of its slot. It runs on a set of five boards (one hub, three anchors, one tag): `scan`,
+bench and field calibration and 2D tracking work with them. The host program and its
+simulator pass their tests (`host/tests`).
 
 ## Roles
 
@@ -27,9 +31,22 @@ program and its simulator pass their tests (`host/tests`).
 | **anchor** | 1 or more | Fixed board. Listens; ranges when the hub asks; stores its antenna delay and position. | `ist-anchor` | external |
 | **tag** | 1 or more | Tracked board. Same UWB behaviour as an anchor while idle. During tracking it starts the exchanges on the hub's schedule and **sleeps between them**, and reports the position the PC computes for it to nRF Cloud. | `ist-tag` | battery |
 
-Each role has its own Memfault Software Type (`ist-hub`, `-anchor`,
-`-tag`), so each has its own OTA release track in nRF Cloud and a hub image is never
-offered to a tag.
+Each role reports its own Memfault Software Type, `ist-hub`, `ist-anchor` or `ist-tag`
+(set in `CMakeLists.txt`), so `fleet_info`, nRF Cloud and the host program can tell
+which role a board runs. Every board starts on plain overAir, which reports `ist`. Each
+board is in its role's **cohort** in the nRF Cloud project (`hubs`, `anchors`, `tags`),
+and each release holds only one role's `.signed.bin` as its single payload:
+
+| Release | Software Type | Activated for |
+| --- | --- | --- |
+| First install, on boards still running overAir | `ist` | the role's cohort |
+| Every later release | the role's type (`ist-hub`, ...) | the role's cohort |
+
+After the first install a board reports its role's type, so it is only offered that
+role's releases, and a hub image is never offered to a tag. Changing a board's role (a
+tag into an anchor, say) means moving it to the new cohort and installing the new role's
+`.signed.bin` once by hand, because a board that reports `ist-tag` is not offered an
+`ist-anchor` release; no cable and no new overAir build (guide Part 4.8 and 4.9).
 
 The smallest set is **three boards: one hub, one anchor, one tag**. Every command works
 with it, and more anchors and tags only add data: the calibration and layout solves on
@@ -42,10 +59,18 @@ up to three.
 
 ## Building (guide Part 3)
 
-The version is in [`VERSION`](VERSION) (1.4.0). It must be higher than what the boards
-run: overAir 1.1.0 the first time, the previous role build after that, because nRF Cloud
-does not offer downgrades. Leave `EXTRAVERSION` empty. After changing `VERSION`, use
-**Pristine Build**.
+The version is in [`VERSION`](VERSION), and each role has its own **patch level**:
+anchor `1`, hub `2`, tag `3` (for example 1.5.1, 1.5.2, 1.5.3). Major and minor are the
+same for all roles of one release. The first-install releases all have Software Type
+`ist`, so they need three different versions; the patch level gives them that, and it
+names the role in nRF Cloud and in `tools\make_nrfcloud_csv.ps1` as well.
+
+All three build configurations read the one `VERSION` file, so set `PATCHLEVEL` for a
+role, **Pristine Build** that role, and repeat for the next. For a new release raise
+`VERSION_MINOR` (never only the patch level): the version must be higher than what every
+board runs (overAir 1.1.0 the first time, the previous release's `.3` after that),
+because nRF Cloud does not offer downgrades. Leave `VERSION_TWEAK` at 0 and
+`EXTRAVERSION` empty.
 
 In VS Code: **APPLICATIONS → dwm1001\_twr → + Add build configuration**, one per role:
 
@@ -69,9 +94,15 @@ $env:TWR_COLLECT_ONLY=1
 tools\build_twr.cmd
 ```
 
-Without the first line, `tools\build_twr.cmd` builds all three roles itself and then
-collects them. Result: `dwm1001_twr\dist\ist-<role>-v1.4.0.signed.bin` (the nRF Cloud
-payload) and `ist-<role>-v1.4.0.elf` (the symbol file).
+Collect-only reads each image's version from its build folder, so each file carries its
+role's version. Without the first line, `tools\build_twr.cmd` rebuilds all three roles
+from the one `VERSION` file, which gives them all the same patch level; build one role
+at a time instead (`tools\build_twr.cmd tag` after setting `PATCHLEVEL = 3`). Result:
+`dwm1001_twr\dist\ist-anchor-v1.5.1`, `ist-hub-v1.5.2` and `ist-tag-v1.5.3`, each as
+`.signed.bin` (the single payload of that role's nRF Cloud release, whose Software
+Version is the same number) and `.elf` (the symbol file).
+Each image reports its role's Software Type (`ist-hub`, `ist-anchor`, `ist-tag`), but
+nRF Cloud does not read it from the payload: put each file into its own role's release.
 
 Command-line equivalent of one VS Code configuration:
 
@@ -79,19 +110,36 @@ Command-line equivalent of one VS Code configuration:
 tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d dwm1001_twr\build_hub dwm1001_twr -- -DCONFIG_TWR_ROLE_HUB=y
 ```
 
-If the hub image does not fit its 200 KB slot, drop its Bluetooth link to the PC with
+If the hub image ever stops fitting its 200 KB slot, drop its Bluetooth link to the PC with
 `-DCONFIG_TWR_HUB_BLE=n` (about 2 KB) and use the USB link.
 
-### Low-power mode (tags)
+### Low-power mode (tags and anchors)
 
-Tags build with `CONFIG_TWR_LOW_POWER=y` by default: the DW1000 deep-sleeps between
-tracking polls (`CONFIG_TWR_LP_DW_SLEEP`) and Bluetooth advertises every second
-instead of every 30-60 ms (`CONFIG_FLEET_BT_SLOW_ADV`). Add
-`-DCONFIG_TWR_LOW_POWER=n` for the baseline build. The tag shell adds `uwb lp`
-(counters) and `uwb sleeptest [cycles] [sleep_ms]` (deep-sleep self-test). A reset of
-the nRF52 alone can catch the DW1000 in deep sleep, where its reset pin does nothing; at
-boot the firmware then wakes it through chip select (`DW1000 was asleep at boot`). The PPK2
-measurement procedure is in [`docs/closed-loop-hil-plan.md`](../docs/closed-loop-hil-plan.md).
+Tags and anchors build with `CONFIG_TWR_LOW_POWER=y` by default (the hub has no low-power
+build). Add `-DCONFIG_TWR_LOW_POWER=n` for the baseline of a power measurement
+(`tools/ppk2_profile.py`). It turns on:
+
+| Option | Role | What it does |
+| --- | --- | --- |
+| `CONFIG_TWR_LP_DW_SLEEP` | tag, anchor | Tag: while tracking, the DW1000 deep-sleeps (about 1 µA instead of 13 mA idle) between the hub-scheduled polls; the schedule is carried across the sleep on the CPU clock. Wake-up takes about 7 ms, so it only sleeps in gaps longer than about 12 ms |
+| `CONFIG_TWR_LP_ANCHOR_SYNC` | anchor | While the hub tracks, it broadcasts a receive-window schedule (`UWB_SCHED` frame) with every tag's slot. An anchor that answers keeps its DW1000 asleep and wakes only for those windows and for the hub's re-sync every `sync_ms` (default 5 s), instead of receiving all the time. Off at boot; the anchor goes back to receiving all the time when the hub ends the session, or once 3 × `sync_ms` pass without a re-sync. An anchor built without it never answers a schedule and the hub treats it as always listening |
+| `CONFIG_FLEET_BT_SLOW_ADV` | tag, anchor | Bluetooth advertises every 1-1.2 s instead of every 30-60 ms; Device Manager and the OTA take up to about a second longer to find the board |
+
+Both radio savings are switched at run time by the hub's `lp` command (below), and both
+are on by default. The hub keeps the setting until it restarts; it applies while a
+session runs too (tags at their next poll, anchors at the next re-sync).
+
+Shell on tags and anchors: `uwb lp` prints the counters, `@L lp <sleeps> <wake_fail>
+<wake_us_last> <wake_us_max> <asleep_ms> <uptime_ms>`, and on anchors also `@L async
+<windows> <polls> <syncs> <lease_exp> <drift_us_last> <drift_us_max>`. `uwb sleeptest
+[cycles] [sleep_ms]` (default 20 cycles of 90 ms) runs a deep-sleep/wake self-test while
+the board is idle (`@L start`, then `@L done ...`). An anchor prints `@L sync 1 <hub>
+<epoch>` when it starts following a schedule and `@L sync 0 <why> ...` when it stops.
+
+A reset of the nRF52 alone can catch the DW1000 in deep sleep, where its reset pin does
+nothing; at boot the firmware then wakes it through chip select (`DW1000 was asleep at
+boot`). The PPK2 measurement procedure is in
+[`docs/closed-loop-hil-plan.md`](../docs/closed-loop-hil-plan.md).
 
 ### Motion detection (tags) and motion gating
 
@@ -145,14 +193,15 @@ serial console (115200 8N1) the boot banner shows the role and version, followed
 identity line once the DW1000 is up:
 
 ```text
-*** ist hub v1.4.0 ***
-@I 3265 c386bbc4cd613e30 404c404c 16436 1500 0 hub 2
+*** ist hub v1.5.2 ***
+@I 6b36 1dd877a33515cdf3 40584058 16445 1500 20261116 hub 3
 ```
 
 The `@I` fields are: UWB address, hardware ID (the nRF Cloud device serial), factory
 antenna-delay word from the DW1000 OTP, antenna delay in use, reply delay (UWB µs, the
-first response slot), calibration ID (0 = not calibrated), role, protocol version (2).
-`uwb id` prints the line again; `fleet_info` prints `software: ist-hub 1.4.0`.
+first response slot), calibration ID (0 = not calibrated; here the bench calibration of
+2026-11-16), role, protocol version (3). `uwb id` prints the line again; `fleet_info`
+prints `software: ist-hub 1.5.2` (an anchor `ist-anchor 1.5.1`, a tag `ist-tag 1.5.3`).
 
 ## How a measurement works
 
@@ -179,8 +228,10 @@ sends its current values in every exchange, so `uwb timing` retunes all boards a
 time. Raise them if `@F ... 2` (late responses) shows up.
 
 Other frames: DISCOVER / HELLO (who is there: role, hardware ID, factory and current
-delay, calibration ID, stored position), CMD (hub tells a board to run an exchange),
-SETCAL (store this antenna delay), SETPOS (this is your position) and ACK. Radio
+delay, calibration ID, stored position, firmware version, motion flags), CMD (hub tells a
+board to run an exchange), SETCAL (store this antenna delay), SETPOS (this is your
+position), MOTION (motion gating on or off), SCHED (the anchors' receive-window schedule)
+and ACK. Radio
 settings are channel 5, 64 MHz PRF, 6.8 Mbps, preamble 128, the same as the factory
 firmware.
 
@@ -189,11 +240,13 @@ firmware.
 `track` makes each tag the initiator of one exchange per period (default 100 ms) with
 the hub (always slot 0) and the listed anchors. The hub's RESP tells the tag when to poll
 next, so the hub sets every tag's phase and corrects clock drift each cycle, and the tags'
-exchanges never overlap. Between its polls a tag keeps the DW1000 idle (about 13 mA) and
-the CPU asleep, instead of receiving all the time (134 mA): with four anchors the radio
-receives for about 6 ms in each 100 ms, roughly **20 mA average instead of 134 mA**. Two
-polls in a row without the hub's answer, or the hub's stop, return the tag to listening.
-With many tags the hub stretches the period so their exchanges fit.
+exchanges never overlap. Between its polls a tag keeps the CPU asleep and the DW1000 in
+deep sleep (tag low power on, the default) or idle (about 13 mA, low power off), instead
+of receiving all the time (134 mA). The hub's RESP also carries the tag low power switch,
+and the hub reports each tag's state as `@Y <addr> sleep <0|1>`. Two polls in a row
+without the hub's answer, or the hub's stop, return the tag to listening. With many tags
+the hub stretches the period so their exchanges fit, and with anchor low power on it
+also leaves room after the last tag's exchange for the anchors' re-sync.
 
 ## The hub's commands
 
@@ -217,6 +270,7 @@ Every address given to `pair`, `ring`, `track`, `setcal` or `setpos` must be the
 | `raw <0\|1>` | Append the four DS-TWR intervals to `@R` lines | `@G ...` |
 | `heartbeat` | Capture a Memfault heartbeat now instead of at the hourly interval; also accepted while a mode runs. The Memfault diagnostic service (MDS) sends it to the Bluetooth central that streams diagnostics (`istcal heartbeat` over `--ble`, or nRF Connect Device Manager), which uploads it to nRF Cloud | `@H 1` (`@H 0`: built without the fleet layer) |
 | `motion <addr\|all> <on\|off>` | Motion gating of a tag, or of every identified tag (`all off` also broadcasts). Also accepted during `track`: the setting then rides in the hub's next response to the tag | `@X addr gating <0\|1>` when the tag confirms; `@X addr missing` (no accelerometer); `@E motion addr: no answer` |
+| `lp [anchors\|tags] [on\|off] [sync_ms]` | Low power while tracking, both on by default: `anchors` receive only in the scheduled tag slots, re-synced every `sync_ms` (500-600000, default 5000); `tags` deep-sleep their DW1000 between polls. `lp on\|off` means the anchors; `lp` alone shows the setting. Also accepted while a mode runs: tags follow at their next poll, anchors at the next re-sync (a new `sync_ms` waits for the next session). Kept until the hub restarts | `@Y lp <anchors> <sync_ms> <tags>` |
 | `stop` | Abort the running command |  |
 
 Result lines:
@@ -231,29 +285,36 @@ Result lines:
 receive diagnostics, which the PC turns into first-path and total receive power (a gap
 above about 10 dB flags a blocked path). Other lines: `@E` error, `@W dropped <n> lines`
 (the link was slower than the results), `@X <addr> moving <0|1>` (a tag's motion state
-changed; the PC can drop calibration samples taken while it moved) and `@X <addr> gating
-<0|1>`.
+changed; the PC can drop calibration samples taken while it moved), `@X <addr> gating
+<0|1>`, and while tracking with low power: `@Y <addr> sync <0|1>` (an anchor follows the
+hub's schedule, or receives all the time again), `@Y <addr> stat <windows> <polls>
+<drift_us> <wake_fail> <lease_exp>` (a synced anchor's counters, at every re-sync) and
+`@Y <addr> sleep <0|1>` (a tag's DW1000 sleeps between polls, or idles).
 
 On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and change the
 stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags also have
-`uwb id`.
+`uwb id`, and with low power `uwb lp` and `uwb sleeptest`; tags have `motion`.
 
 ## Testing with three boards
 
 1. Install the role images (guide Part 4) and power all three boards. Only the hub needs
    to be connected to the PC (USB, or Bluetooth in range); the others only need power.
-2. Lay them along a tape measure with clear line of sight, at least 1 m above the floor, for example hub at 0 m, tag at 1 m (5 cm beside the line), anchor at 2 m. With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `host\build\istcal.exe --ble console` runs the steps on one connection. The hub, anchors and tags need dwm1001\_twr 1.4.0 or later.
+2. Lay them along a tape measure in a zig-zag with clear line of sight, for example hub at 0 m, anchor at 1 m and 0.5 m to the left of the tape, tag at 2 m (layout and distances: [`host/README.md`, bench](../host/README.md#bench)). With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `host\build\istcal.exe --ble console` runs the steps on one connection. The hub, anchors and tags need dwm1001\_twr 1.4.0 or later (1.5 for low power).
 3. Run the steps (details in [`host/README.md`](../host/README.md)):
 
 ```powershell
 host\build\istcal.exe --ble scan
 host\build\istcal.exe --ble track --seconds 20
-host\build\istcal.exe --ble bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0,0.05
+host\build\istcal.exe --ble bench --pos hub=0 --pos anchor=1,0.5 --pos tag=2
 host\build\istcal.exe --ble field
 host\build\istcal.exe --ble track --cal both
 ```
 
-The whole flow can be rehearsed with no boards: `host\build\istcal.exe --sim 1,1 all`.
+The whole flow can be rehearsed with no boards: `host\build\istcal.exe --sim 1,1 all --pos hub=0 --pos anchor=1,0.5 --pos tag=2`.
+
+With one hub, three anchors and one tag on a floor (2D), the field step needs the axes:
+`field --x-anchor anchor1 --y-anchor anchor2` (add `--side -1` if the y anchor is to the
+right, seen from the hub facing the x anchor). This set-up has been run on hardware.
 
 ## Implementation notes
 
@@ -265,11 +326,16 @@ The whole flow can be rehearsed with no boards: `host\build\istcal.exe --sim 1,1
   output thread, so a slow UART (about 4 ms per line) never delays a UWB slot. The only
   atomics are the tag's motion state (`src/motion.c`), written on the system work queue
   by the accelerometer trigger and read by the radio thread.
+- **Anchor low power** (`src/uwb_node`): a synced anchor sets its wake-ups from the hub's
+  schedule on the CPU clock, measures the drift at each re-sync and widens its windows by
+  a guard; the hub's `@Y ... stat` lines carry its counters.
 - **No floating point on the boards.** Responders compute their own range for the fleet
   metrics with integer math (one 64-bit division); the hub does the same for `@R`.
   Calibration and positions are solved on the PC.
-- Source layout: `src/uwb_radio` (frames, transmit, receive, timestamps), `src/uwb_node`
-  (the exchange engine and the anchor/tag loop), `src/hub` (command set, scheduling,
+- Source layout: `src/main.c` (boot, role, the anchor/tag `uwb` shell),
+  `src/uwb_radio` (frames, transmit, receive, timestamps, DW1000 sleep and wake),
+  `src/uwb_node` (the exchange engine, the anchor/tag loop, tag deep sleep and the
+  anchors' receive-window schedule), `src/hub` (command set, scheduling, low power,
   output queue), `src/hub_ble` (the Nordic UART service link), `src/motion` (the tag's
   LIS2DH12 set-up, `moving` state, gating flag and Saleae markers), `src/dw_port` (SPI, reset
   and IRQ port for the vendored driver). Every function is described at its declaration.
@@ -279,23 +345,23 @@ The whole flow can be rehearsed with no boards: `host\build\istcal.exe --sim 1,1
   and expires 5 s after the last update unless flag 8 is set.
 - Ranging stalls during an OTA upload: nRF52 flash erases halt the CPU. Stop tracking
   before updating a board.
-- A tag in tracking does not hear SETCAL, SETPOS or MOTION frames (positions and the
-  gating state ride in the hub's response instead); stop tracking first for SETCAL.
+- A tag in tracking does not hear SETCAL, SETPOS or MOTION frames (positions, the gating
+  state and the low power switch ride in the hub's response instead); stop tracking
+  first for SETCAL.
 - The Bluetooth link is unauthenticated, like the OTA service it shares the connection
   with. Anyone in range can command the hub.
-- Next steps not done yet: DW1000 deep sleep between tag polls (12 µA instead of 13 mA,
-  needs a wake-up and re-configuration per poll), TX power from OTP, and anchors re-ranging
-  each other during tracking to detect a moved anchor.
+- Next steps not done yet: TX power from OTP, and anchors re-ranging each other during
+  tracking to detect a moved anchor.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| `CMakeLists.txt` | Picks the role and Software Type, checks the `uwb0` alias, pulls in `../fleet/fleet.cmake` |
-| `Kconfig` | Role choice, role name, Bluetooth name, hub Bluetooth link, default timing and tracking period |
+| `CMakeLists.txt` | Picks the role and its Software Type (`ist-<role>`), checks the `uwb0` alias, pulls in `../fleet/fleet.cmake` |
+| `Kconfig` | Role choice, role name, Bluetooth name, hub Bluetooth link, default timing and tracking period, low power (`TWR_LOW_POWER`, `TWR_LP_DW_SLEEP`, `TWR_LP_ANCHOR_SYNC`, `FLEET_BT_SLOW_ADV`), motion detection (`TWR_MOTION_*`) |
 | `prj.conf` | App settings: GPIO, SPI, console, shell, stack size, hardware ID |
 | `sysbuild.conf` | Builds MCUboot as well, with the same layout and key as overAir |
-| `VERSION` | Image version: boot banner, MCUboot header, nRF Cloud Software Version |
+| `VERSION` | Image version: boot banner, MCUboot header, nRF Cloud Software Version. `PATCHLEVEL` is the role: 1 anchor, 2 hub, 3 tag |
 | `boards/decawave_dwm1001_dev.overlay` | Board layer: the `uwb0` and `accel0` aliases, Zephyr's DW1000 driver off, LIS2DH12 any-motion on INT1, the Saleae marker pins |
 | `src/` | See *Implementation notes* |
 | `vendor/decadriver/` | Decawave DW1000 driver (unchanged) |
@@ -311,7 +377,9 @@ The whole flow can be rehearsed with no boards: `host\build\istcal.exe --sim 1,1
 | Many `@F ... 2` (no response) | Responses miss their slots. Raise the timing: `uwb timing 2500 1500 1500` |
 | `@F ... 4` (no report) for one board | The hub does not hear that board well. Move the hub or the board |
 | `@W dropped` lines during `track` | The link is slower than the results (UART: about 11 KB/s). Track fewer tags, or use a longer period (`uwb timing 1500 1000 1000 200`) |
-| Ranges too long by a constant | Uncalibrated antenna delay: run `istcal delay` |
+| Ranges too long by a constant | Uncalibrated antenna delay: run `istcal bench` |
+| `@Y <addr> sync 0` right after tracking starts, for every anchor | The anchors were built without `CONFIG_TWR_LP_ANCHOR_SYNC` or run older firmware: they keep receiving all the time, which works. Or the hub's schedule did not reach them: check `uwb lp` (`@L async`) on the anchor |
+| `@E usage: lp ...` | `lp` takes `anchors` or `tags`, `on` or `off`, and for anchors a `sync_ms` of 500-600000 |
 | A range reads tens of cm long, with a large rx-fp gap | Blocked path or reflection; clear the line of sight |
 
 ## Source

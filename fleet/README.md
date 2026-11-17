@@ -17,8 +17,9 @@ layer itself and matches the guide's *Reference: the fleet layer*.
 * Per-board UWB calibration in a 16 KB settings partition at `0x70000` (see
   *Calibration storage*)
 * Product metrics: `power_source`, `tracking_active`, `uwb_range_samples`,
-  `uwb_range_failures`, `last_uwb_range_mm`, the board position in the hub
-  anchor's frame (`uwb_pos_valid`, `uwb_pos_x_mm`, `uwb_pos_y_mm`,
+  `uwb_range_failures`, `last_uwb_range_mm`, motion (`uwb_moving`,
+  `motion_events`; tags with the accelerometer, 0 elsewhere), the board position in
+  the hub anchor's frame (`uwb_pos_valid`, `uwb_pos_x_mm`, `uwb_pos_y_mm`,
   `uwb_pos_z_mm`) and the calibration state (`uwb_ant_delay`, `uwb_cal_id`)
 * Checkoff shell commands: `fleet_info`, `fleet_sample`, `fleet_heartbeat`, `fleet_crash`
 
@@ -40,8 +41,8 @@ What every fleet image reports to nRF Cloud, and what `fleet_info` prints:
 
 ```text
 uart:~$ fleet_info
-device: c386bbc4cd613e30
-software: ist-hub 1.2.0
+device: 1dd877a33515cdf3
+software: ist-hub 1.5.2
 hardware: dwm1001c-rev1
 ```
 
@@ -49,10 +50,14 @@ nRF Cloud only offers a release to a board whose Software Type, Hardware Version
 and (lower) Software Version match it, so the Software Type is the board's update
 track. The CMake log prints it as `fleet: software type ...`.
 
-`dwm1001_twr` sets it from its role (`ist-hub`, `-anchor`,
-`-tag`). overAir takes it from the command line; under sysbuild the variable needs
-the image-name prefix, `-DoverAir_FLEET_SOFTWARE_TYPE=ist-hub`
-(guide Part 2.2).
+`dwm1001_twr` sets it from its role (`ist-hub`, `ist-anchor`, `ist-tag`), so
+`fleet_info`, nRF Cloud and the host program can tell which board runs which role.
+overAir keeps the default, `ist`: every board is flashed with the same overAir build,
+and the first nRF Cloud update (a release of Software Type `ist`, activated for the
+role's cohort) installs the role image, which from then on reports its role's type
+(guide Parts 2 and 4). overAir can also take a role's type from the command line
+(under sysbuild with the image-name prefix, `-DoverAir_FLEET_SOFTWARE_TYPE=ist-hub`),
+but the procedure does not use it.
 
 ## Files
 
@@ -145,20 +150,20 @@ MCUboot**. Flash a normal (sysbuild) build again before testing OTA (guide Part 
 
 ## Flash budget
 
-The DWM1001 app slot holds 196,272 bytes. Sizes measured on NCS 3.4.0 (Nov 2026),
-with calibration storage (about 8.5 KB: settings, NVS, the MCUmgr settings group):
+The DWM1001 app slot holds 196,272 bytes. Signed image sizes of the dwm1001\_twr 1.5
+builds (NCS 3.4.0, Nov 2026, with calibration storage, motion detection and low
+power):
 
-| Image | Flash used | Free |
+| Image | Signed image | Free in the slot |
 |---|---|---|
-| overAir | 174,992 B (89%) | 20.8 KB |
-| dwm1001\_twr anchor | 186,332 B (95%) | 9.7 KB |
-| dwm1001\_twr tag | 186,396 B (95%) | 9.6 KB |
+| dwm1001\_twr hub | 178,660 B (91%) | 17.2 KB |
+| dwm1001\_twr tag | 178,008 B (91%) | 17.8 KB |
+| dwm1001\_twr anchor | 171,456 B (87%) | 24.2 KB |
+| overAir | 174,992 B (89%, older measurement) | 20.8 KB |
 
-These figures predate the current dwm1001\_twr ranging code and the overAir banner,
-so measure again. The ranging code dropped the software `double` math and added the
-multi-responder exchange; the hub also carries the PC command set and the Nordic
-UART service (about 2 KB, `CONFIG_TWR_HUB_BLE`), so it is the tightest image. Check
-the `FLASH:` and `RAM:` lines after every build and every feature you add.
+The hub carries the PC command set and the Nordic UART service (about 2 KB,
+`CONFIG_TWR_HUB_BLE`), so it is the largest image. Check the `FLASH:` and `RAM:`
+lines after every build and every feature you add.
 
 Asserts stay enabled, but their strings are stripped (`CONFIG_ASSERT_NO_*_INFO`).
 Without that the ranging images do not fit.
@@ -190,7 +195,7 @@ Three ways to write it:
 
 * **UWB, from the PC** (normal path): `host/build/istcal.exe` sends each result to the
   hub over USB or Bluetooth, and the hub passes it to the board over UWB
-  (`setcal`, `setpos`). The `delay` step writes the antenna delay, the `layout`
+  (`setcal`, `setpos`). The `bench` step writes the antenna delay, the `field`
   step the position. See [`host`](../host/README.md).
 * **Shell** on the board's USB serial port: `cal show`, `cal set <delay> [id]`,
   `cal clear` (erases the delay and the position).

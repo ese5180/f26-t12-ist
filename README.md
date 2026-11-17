@@ -79,7 +79,7 @@ We have communicated with:
 48 KB
 ● How large is your existing application code?
 
-The application has a 200 KB. Our signed firmware image is 192 KB
+The application slot is 200 KB (196,272 bytes usable for the image). Our signed firmware images (dwm1001_twr 1.5) are 171–179 KB: hub 178,660 B, tag 178,008 B, anchor 171,456 B
 ● Does the bootloader or application code handle the firmware image download?
 
 The application handles the firmware download. The downloaded image is written to Slot 1. After a reset, MCUboot verifies the image and performs the firmware update.

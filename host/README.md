@@ -16,7 +16,8 @@ delays, the positions of the fixed boards, and the positions of the tags.
 | **tag** | 1 or more | The tracked board. |
 
 All three run the `dwm1001_twr` firmware ([`../dwm1001_twr`](../dwm1001_twr/README.md)).
-The hub, the anchors and the tags need version **1.4.0** or later.
+The hub, the anchors and the tags need version **1.4.0** or later, and **1.5** for the
+low power switches ([Low power](#low-power-anchors-and-tags)).
 
 ## Dimensions: one per anchor
 
@@ -85,7 +86,7 @@ host\build\istgui.exe --sim 2,1 --demo    # no hardware: field calibration, then
 | Area | What it does |
 | --- | --- |
 | Top bar | The link (Bluetooth name or address, USB port, or the simulator), Connect/Disconnect, the hub's mode, the running command and **Stop** (Ctrl+C in the terminal); at the right, **Firmware update ...** (see [Firmware update (OTA)](#firmware-update-ota)) |
-| Left | **Track** with its options (`--cal on/off/both`, time, tag height, filter, `--push`, tape-measured `--anchor` positions), **Scan / Status / Idle**, **Send heartbeat to nRF Cloud**, **bench** calibration with a position table per board, **field** calibration (mirror conventions, heights, dry run), **range check** (`ring`), and a field for any further options |
+| Left | **Low power** (anchors and tags on or off, the anchors' re-sync time, **Read from hub**), **Track** with its options (`--cal on/off/both`, time, tag height, filter, `--push`, tape-measured `--anchor` positions), **Scan / Status / Idle**, **Send heartbeat to nRF Cloud**, **bench** calibration with a position table per board, **field** calibration (mirror conventions, heights, dry run), **range check** (`ring`), and a field for any further options |
 | Map | The hub, anchors and tags in an **isometric** view: hub at the origin, x and y on the floor grid, z up, each board on a stem over its floor shadow. Drag to pan, wheel to zoom, **Turn left/right** in quarter turns (it stays isometric), **Fit**. Tags leave a trail; *ranges* draws each tag's ranges as circles around the fixed boards (always, when they have no positions); *uncorrected* adds the position without the calibration corrections (`--cal both`). Hover a board for its details, click it to select it in the device list |
 | Console | Everything `istcal` prints, and an `ist>` line that takes exactly what `istcal console` takes (Up/Down for history). Every button shows the command line it ran, so the terminal equivalent is always in view |
 | Devices | Every hub and anchor this PC has identified (tick *tags too* for the tags), whether or not it is on now, with its **status** and **power status**. Select one for its hardware ID, address, firmware, antenna delay, stored position and sightings, and to **name** it or forget it |
@@ -111,7 +112,7 @@ host\build.cmd test
    `cmake -S host -B host\build -G Ninja -DIST_IMGUI_DIR=C:\src\imgui`.
 3. It builds `host\build\istcal.exe`, `host\build\istgui.exe` and
    `host\build\ist_tests.exe`, then (with `test`) runs the tests, which include
-   the window's controller against the simulator. Expect `87 passed, 0 failed`.
+   the window's controller against the simulator. Expect `130 passed, 0 failed`.
 
 Later runs only rebuild what changed. To start over, delete `host\build\`.
 `-DIST_GUI=OFF` builds only the terminal program.
@@ -257,6 +258,39 @@ for (no accelerometer, or firmware built with `-DCONFIG_TWR_MOTION=n`) is left
 alone, with a warning. A position is stale after 0.5 s; for a still tag with
 gating on, after 1.5 s (SRS-03), so its once-a-second updates don't show as stale.
 
+### Low power (anchors and tags)
+
+While tracking, the boards can save power in two ways, both switched by the hub and both
+on by default (dwm1001\_twr 1.5 or later):
+
+| Switch | What the boards do |
+| --- | --- |
+| **Anchors** | The hub sends the anchors a schedule of the tag slots; each anchor keeps its radio asleep and receives only in those slots, re-syncing to the hub every few seconds (default 5 s) instead of receiving all the time |
+| **Tags** | Each tag keeps its radio in deep sleep between its polls, instead of idle |
+
+In the window, the **Low power** section has an **On** and an **Off** button per board
+type (the hub's current setting is lit), the anchors' re-sync time (sent with
+**Anchors On**) and **Read from hub**. In the terminal:
+
+```powershell
+host\build\istcal.exe --ble lowpower                                   # show the hub's setting
+host\build\istcal.exe --ble lowpower --anchors off                     # anchors receive all the time
+host\build\istcal.exe --ble lowpower --anchors on --sync-ms 2000 --tags on
+host\build\istcal.exe --ble track --anchor-lp off --tag-lp on          # set it for this run
+```
+
+`--sync-ms` (and `track --anchor-sync-ms`) takes 500 to 600000 ms. The hub keeps the
+setting until it restarts (then both are on again). A change while tracking runs (the
+window's buttons) reaches the tags at their next poll and the anchors at their next
+re-sync; a new re-sync time waits for the next tracking session. `track` prints each
+board's state as the hub reports it (`@Y` lines): an anchor *receiving only in the hub's
+windows* or *receiving all the time*, a tag *radio asleep between polls* or *radio idle*.
+The device details in the window show the same, with a synced anchor's window and poll
+counts and its clock drift. An anchor built without anchor low power
+(`CONFIG_TWR_LP_ANCHOR_SYNC=n`), or with older firmware, keeps receiving all the time,
+and tracking works as before. A hub without the `lp` command (before 1.5) gets a warning
+and no switches.
+
 ### Connecting
 
 | Option | Link |
@@ -310,6 +344,7 @@ Typical session, in the order that makes sense for new boards:
 | `bench --pos hub=0 --pos anchor=1,0.5 --pos tag=2` | Bench calibration mode: antenna delays, boards flat along a tape measure. |
 | `field --x-anchor anchor1 --y-anchor anchor2 --side -1` | Field calibration mode: where the hub and anchors are (hub at the origin, anchor1 on +x, anchor2 on the -y side). |
 | `track --cal both` | Tracking, each position with and without the calibration corrections. |
+| `lowpower --anchors on --tags on` | Low power on the anchors and tags while tracking (on is the hub's default). |
 | `mode track` | Anything that is not a command of this program goes to the hub as typed; its raw lines are shown. |
 | `verbose on` | Show every line sent to and received from the hub. |
 | `quit` | Leave (the hub stops its mode when the connection closes). |
@@ -415,7 +450,9 @@ How a position is computed:
   `--no-ekf` gives independent fixes.
 
 Other options: `--tags tag1 tag2` tracks only those; `--push` sends each tag its
-position, which it reports to nRF Cloud; `--dim` forces fewer dimensions.
+position, which it reports to nRF Cloud; `--dim` forces fewer dimensions;
+`--anchor-lp on|off`, `--tag-lp on|off` and `--anchor-sync-ms MS` set low power for the
+run ([Low power](#low-power-anchors-and-tags)).
 
 ### bench
 
@@ -444,6 +481,26 @@ between two others:
 host\build\istcal.exe --ble bench --pos hub=0 --pos anchor1=1,0.5 --pos anchor2=2 --pos anchor3=3,0.5 --pos tag=4
 ```
 
+**Distances.** The DW1000 reads slightly short on a strong signal (boards close
+together) and slightly long on a weak one (far apart). Whatever bias the bench
+pairs carry is stored in the delays and added to every range later. The bias is
+about zero near −77 dBm, roughly 5 m for these boards
+([section 6.9](../docs/uwb-calibration-algorithms.md#69-practical-rules-for-any-antenna-delay-session)),
+so most pairs should be near that distance.
+
+| Bench | Optimal | Viable | Avoid |
+| --- | --- | --- | --- |
+| Distance between a pair of boards | 3 – 6 m, centred on about 5 m (in theory, see below) | 0.3 – 10 m: bench calibration has worked on these boards with boards 0.3 – 0.7 m apart | Under 0.3 m. Over 10 m indoors: weak signal, more spread and reflections |
+| Height above the floor | 1 m or more (table or boxes) | 0.3 – 1 m, or flat on the floor if the boards will lie on the floor in the field | Next to metal, or with anything between two boards |
+| Sideways offset in the zig-zag | 0.5 m | 0.3 m or more | Under 0.3 m: the middle board shadows the outer pair |
+| Ranges per pair | 500 – 1000 (`--rounds 250` or more) | 100 or more (`--rounds 50`) | Under 50 |
+
+The optimal range comes from the Decawave application notes and published
+measurements. The short spacing of the grid above is what has worked in practice.
+If tracking ranges in the field read a few cm long or short, the short-range bias
+may be in the delays. A sweep at 6 to 8 taped distances, comparing `ring` ranges
+against the tape, would show the real trend.
+
 Every pair of boards with a `--pos` gets a known distance (5 boards: 10 distances
 for 5 unknowns). Each one is one equation `measured − true = b_i + b_j` in the
 boards' range offsets b. A weighted least-squares solve, with the factory delay as
@@ -469,8 +526,9 @@ A pair far off is a misread mark or a blocked path: fix it and run again.
 | Some boards left out | Those keep their factory delay; the tool names them |
 | None (no `--pos` or `--dist`) | Refused, with these instructions. `--self` solves the positions and delays together, but needs about 7 boards in 2D and is far less certain |
 
-`--dist hub-anchor=2.000` gives one distance directly. `--dry-run` solves without
-storing. `--clear` removes the stored delays, back to uncalibrated. Run `field`
+`--dist hub-anchor=2.000` gives one distance directly. `--prior-sigma M` sets how far
+(as a range, default 0.05 m) the solve may move a board from its factory delay.
+`--dry-run` solves without storing. `--clear` removes the stored delays, back to uncalibrated. Run `field`
 again after a new bench calibration.
 
 ### field
@@ -491,6 +549,25 @@ sliding, turning and mirroring. You pin those down by choosing the axes:
 +y is to your left when you stand at the hub facing the x anchor. The y anchor
 does not have to be on the y axis. It only decides which way +y points, so pick
 one well off the hub-to-x-anchor line.
+
+**Distances.** The anchors go where they will stay, so the tracking area sets the
+spacing. Spread them around that area rather than bunching them on one side: tags
+are tracked best inside the shape the fixed boards make. With the hub and three
+anchors, a rough rectangle or square with the hub at one corner is good. Every
+fixed board must range every other one with clear line of sight, because the
+layout comes from those pairs only.
+
+| Field | Optimal | Viable | Avoid |
+| --- | --- | --- | --- |
+| Distance between any two fixed boards | 3 – 15 m | 2 – 20 m (the range this project plans for) | Under 2 m: more strong-signal bias, and the angles between boards are poorly set. Over 20 m, or any blocked pair: weak or missing ranges, and a pair the fit has to leave out |
+| y anchor's distance off the hub-to-x-anchor line | A third of the hub-to-x distance or more (x anchor 6 m away: 2 m or more off the line) | 1 m or more | Under 20 cm, or under a tenth of the hub-to-x distance: the tool warns that the y direction is poorly defined |
+| Any further anchor's distance off the line between the two boards it is placed from | 1 m or more | 0.5 m or more | Closer: it could be its own mirror image, and the tool says so |
+| Height above the floor | 1 m or more, all fixed boards at one height | Flat on the floor, all at one height | Mixed heights with `--layout flat`: use `--layout 3d` |
+| Ranges per pair | `--rounds 100` or more | `--rounds 50` (default) | Under 20 |
+
+The code itself refuses only two boards closer than 5 cm. Everything else in the
+table is guidance, and the pair table and warnings show when a layout falls
+outside it.
 
 ```powershell
 host\build\istcal.exe --ble field --x-anchor anchor2 --y-anchor anchor3 --side -1
@@ -533,7 +610,8 @@ tool warns when the fixed boards are nearly in one plane.
 `--dist hub-anchor1=4.000` holds a tape-measured distance in the fit. The result
 is stored on the fixed boards and in `layout.json`, with the layout solved from
 uncorrected ranges (for `track --cal off`), the layout type and the x and y
-anchors. `--fixed-only` ranges only the hub and anchors. `--dry-run` solves
+anchors. `--fixed-only` ranges only the hub and anchors. In 1D, `--tags-on-line` uses
+the tags' ranges as well, for tags standing on the hub-anchor line. `--dry-run` solves
 without storing. `--clear` removes the stored positions.
 
 ## heartbeat: Memfault heartbeat to nRF Cloud
@@ -642,7 +720,7 @@ there too.
 ```powershell
 host\build\istcal.exe ota                                                # list the boards in range
 host\build\istcal.exe ota --device ist-anchor                            # what it runs
-host\build\istcal.exe ota --device ist-anchor --file dwm1001_twr\dist\ist-anchor-v1.4.0.signed.bin
+host\build\istcal.exe ota --device ist-anchor --file dwm1001_twr\dist\ist-anchor-v1.5.1.signed.bin
 host\build\istcal.exe ota --device ist-hub --cloud --check               # is there a newer release?
 host\build\istcal.exe ota --device ist-hub --cloud                       # install it
 host\build\istcal.exe ota --device ist-tag --file app.signed.bin --mode test
@@ -685,10 +763,14 @@ host\build\istcal.exe --sim 1 ota --device ist-hub --cloud               # simul
 | `@D ring ok total`, `@D field ok total` | End of bench or field ranging |
 | `@C addr result delay`, `@P addr result` | A delay or position was stored |
 | `@H 1` | A Memfault heartbeat was captured (`@H 0`: the hub was built without the fleet layer) |
+| `@X addr moving 0\|1`, `@X addr gating 0\|1`, `@X addr missing` | A tag's motion state, its motion gating, or no accelerometer |
+| `@Y lp anchors sync_ms tags` | The hub's low power setting |
+| `@Y addr sync 0\|1`, `@Y addr stat windows polls drift_us wake_fail lease_exp` | An anchor follows the hub's receive-window schedule (1) or receives all the time (0); a synced anchor's counters at each re-sync |
+| `@Y addr sleep 0\|1` | A tracked tag's radio sleeps between polls (1) or idles (0) |
 | `@E text`, `@W dropped n lines` | Error; the link was slower than the results |
 
 Other hub commands (`pair`, `ring`, `track` with explicit lists, `setcal`, `setpos`,
-`timing`, `raw`) are listed in [`../dwm1001_twr/README.md`](../dwm1001_twr/README.md).
+`timing`, `raw`, `motion`, `lp`) are listed in [`../dwm1001_twr/README.md`](../dwm1001_twr/README.md).
 
 ## Commands
 
@@ -701,12 +783,13 @@ Other hub commands (`pair`, `ring`, `track` with explicit lists, `setcal`, `setp
 | `field` (old name `layout`) | Field calibration mode |
 | `ring [--boards ...]` | Range all pairs and print statistics (mean, spread, receive minus first-path power) without solving |
 | `idle` | Stop the running mode |
+| `lowpower [--anchors on\|off] [--tags on\|off] [--sync-ms MS]` | Show or set low power on the anchors and tags (kept by the hub until it restarts) |
 | `heartbeat` | Capture a Memfault heartbeat on the hub now and upload it to nRF Cloud |
 | `ota [--device B] [--file F \| --cloud] [--mode M]` | Firmware update over Bluetooth, straight to a board (no hub link); without `--device`, list the boards |
 | `log --cmd "..."` | Send one hub command and show its lines |
 | `console` | Interactive session on one connection |
 | `devices [--name BOARD=NAME] [--forget BOARD] [--gating TAG=on\|off]` | Every board ever identified, its name, power, last sighting and (tags) motion gating; works without a hub |
-| `all` | `bench`, `field` and `track` in one go |
+| `all` | `scan`, `bench`, `field` and `track` in one go (10 s of tracking unless `--seconds`) |
 
 `bench` and `field` also take `--rounds N` (default 50; each pair is ranged twice
 per round) and `--data ranges.csv` to solve again from an earlier run. Repeat
@@ -752,9 +835,10 @@ calibration should stay here.
 ## Status
 
 - The host program is tested against the simulated hub: `host\build.cmd test`
-  (105 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
+  (130 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
   2D and 3D, the whole flow with 1, 2, 3 and 4 anchors, the device list, the
-  window's controller and isometric projection, `heartbeat`, and firmware updates). Run a subset by name:
+  window's controller and isometric projection, motion gating, low power, `heartbeat`,
+  and firmware updates). Run a subset by name:
   `host\build.cmd test field`.
 - `istgui` has been run against the simulator on Windows (MSVC, Direct3D 11). Its
   Linux/macOS front end (`gui/main_glfw.cpp`) has **not been compiled yet**.
@@ -762,8 +846,8 @@ calibration should stay here.
   WinRT transport scans, but has **not yet connected to a real hub**.
 - The USB serial link has **not yet been run against a real hub** either, and the
   Linux/macOS build has not been compiled.
-- The hub firmware with the roster and `mode` command builds for the DWM1001-DEV and
-  fits its slot; it has **not yet been run on hardware**.
+- On hardware (dwm1001\_twr 1.5, one hub, three anchors and one tag on a floor):
+  `scan`, bench and field calibration and 2D tracking work.
 - Firmware updates (`ota`, the window's **Firmware update**) are tested against
   simulated boards that answer SMP and boot like MCUboot (test, confirm, revert),
   a simulated nRF Cloud, and the real 1.4.0 `.signed.bin` and `dfu_application.zip`
@@ -771,8 +855,8 @@ calibration should stay here.
   lookup have **not yet been run against a real board or nRF Cloud**.
 - `heartbeat` is tested against the simulator and a stand-in Bluetooth transport.
   Its MDS collection (WinRT) and HTTPS upload have **not yet been run against a real
-  hub or Memfault**. The hub's `heartbeat` command (1.4.0) builds and fits (174 KB of
-  the 196 KB slot).
+  hub or Memfault**. The hub image with the `heartbeat` command fits its slot (1.5.2:
+  179 KB of the 196 KB slot).
 
 ## Files
 
@@ -812,6 +896,8 @@ calibration should stay here.
 | `build.cmd: Visual Studio not found` | Install the Build Tools (see *Setup*) |
 | `the Bluetooth link to the hub was lost` | Move closer and run the command again; the hub stopped its mode by itself |
 | `the hub firmware has no mode command` | Update the hub, anchors and tags to dwm1001_twr 1.4.0 or later |
+| `the hub firmware has no low power settings (lp)` | Update the hub, anchors and tags to dwm1001_twr 1.5 or later |
+| An anchor shows *receiving all the time* with anchor low power on | It runs older firmware or was built without `CONFIG_TWR_LP_ANCHOR_SYNC`; it still works. Otherwise it missed the hub's schedule: check its line of sight to the hub |
 | `no hub found on any serial port` | Use `--ble`, or close other serial terminals and give `--port` |
 | `hub: ... not identified: scan first` | The board did not answer the last scan: check its power, then `scan` |
 | `hub: mode ...: too few identified boards` | Tracking needs an anchor and a tag, field calibration an anchor |

@@ -1,6 +1,6 @@
 # ist firmware guide
 
-Nov 13, 2026
+Nov 17, 2026
 
 ## Overview
 
@@ -9,9 +9,9 @@ Each DWM1001-DEV board needs the cable only once, to receive MCUboot and the sma
 | Part | What you do | Result |
 | --- | --- | --- |
 | 1. Set up nRF Connect for VS Code | Install the extension, SDK, toolchain and J-Link; set the Memfault project key | Ready to build |
-| 2. Assign roles and flash the OTA bootloader | Pick each board's role, then flash it by cable with the overAir build for that role (MCUboot + fleet layer) | Every board reports its role's Software Type, accepts OTA updates and reports to nRF Cloud |
+| 2. Flash the OTA bootloader and pick roles | Flash every board by cable with the same overAir build (MCUboot + fleet layer); pick each board's role | Every board reports Software Type `ist`, accepts OTA updates and reports to nRF Cloud |
 | 3. Build the dwm1001\_twr images | Build hub, anchor and tag with the fleet layer; do **not** flash | Signed OTA images and symbol files in `dwm1001_twr\dist` |
-| 4. Deliver them through nRF Cloud | Upload symbols, create and activate one release per role, install from Device Manager | Each board runs its role and stays on that role's update track |
+| 4. Deliver them through nRF Cloud | Put each board in its role's cohort (`hubs`, `anchors`, `tags`), upload symbols, create one single-payload release per role and activate it for that role's cohort only, install from Device Manager | Each board runs the role of its cohort and from then on reports its role's Software Type (`ist-hub`, `ist-anchor`, `ist-tag`) |
 
 The reference sections after Part 4 cover command-line builds, the fleet layer, the manual overAir OTA demo and the dwm1001\_twr commands and tests. The PC program that does the calibration and position math lives in `host/` (`host/README.md`), and position dashboards are in `docs/nrf-cloud-setup.md`.
 
@@ -41,9 +41,9 @@ The project key is compiled into every image, so set it before the first build.
 
 The key lives in the fleet layer, so overAir and all three dwm1001\_twr roles pick it up from that one file.
 
-## Part 2: Assign roles and flash the OTA bootloader (overAir)
+## Part 2: Flash the OTA bootloader (overAir) and pick roles
 
-Each board gets its role here, before any over-the-air update: you flash it by cable with **MCUboot plus an overAir build made for that role**. nRF Cloud offers a board only the releases of the Software Type the board reports. A role-specific overAir build reports `ist-hub`, `-anchor` or `-tag`, so the first update in Part 4 installs the matching role image with no extra step. Plain overAir reports `ist`, which matches no role release.
+Every board gets the **same** cable flash: **MCUboot plus the plain overAir build**, which reports Memfault Software Type `ist`. overAir does not decide a board's role. Its **cohort** in the nRF Cloud project does: Part 4 puts each board in the `hubs`, `anchors` or `tags` cohort, and the first release of each role (Software Type `ist`, so overAir boards are offered it) is activated for that role's cohort only. The role image it installs reports its role's own Software Type, `ist-hub`, `ist-anchor` or `ist-tag`, so `fleet_info`, nRF Cloud and the host program can tell which board runs what, and every later release matches both the cohort and that Software Type. There is no role-specific overAir build, and a role change needs no cable (*Part 4 → 4.9*).
 
 overAir is a small app that carries the fleet layer: the Bluetooth OTA service (MCUmgr/SMP), the Memfault SDK and the diagnostics relay. After this part the cable is needed only to recover a board.
 
@@ -51,54 +51,51 @@ overAir is a small app that carries the fleet layer: the Bluetooth OTA service (
 
 The smallest working set is one hub, one anchor and one tag. For your three boards:
 
-| Board | COM port | Role | Software Type it will report | overAir build to flash | Name after Part 4 |
+| Board | COM port | Role | nRF Cloud cohort (Part 4.2) | overAir build to flash | Name after Part 4 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | COM7 | hub | `ist-hub` | `overAir\build_hub` | `ist-hub` |
-| 2 | COM8 | anchor | `ist-anchor` | `overAir\build_anchor` | `ist-anchor` |
-| 3 | COM9 | tag | `ist-tag` | `overAir\build_tag` | `ist-tag` |
+| 1 | COM7 | hub | `hubs` | `overAir\build` | `ist-hub` |
+| 2 | COM8 | anchor | `anchors` | `overAir\build` | `ist-anchor` |
+| 3 | COM9 | tag | `tags` | `overAir\build` | `ist-tag` |
 
-The COM-to-role pairing is a suggestion; any board can take any role. Exactly one board is the hub. More anchors or tags use the same build as the first one. Label each board with its role now: until Part 4, every board advertises as `overAir`.
+The COM-to-role pairing is a suggestion; any board can take any role, and the role can change later (*Part 4 → 4.9*). Exactly one board is the hub. Write down each board's hardware ID (2.4 prints it) next to its role, and label the board: until Part 4, every board advertises as `overAir`.
 
-### 2.2 Build overAir once per role
+### 2.2 Build overAir once
 
 1. In the **APPLICATIONS** view, under **overAir**, click **+ Add build configuration**.
-2. Fill in the form; only the last two rows change between roles:
+2. Fill in the form:
 
-| Field | hub | anchor | tag |
-| --- | --- | --- | --- |
-| SDK / Toolchain | v3.4.0 / v3.4.0 | same | same |
-| Board target | `decawave_dwm1001_dev` | same | same |
-| Base configuration files | `prj.conf` | same | same |
-| Extra Kconfig fragments, Devicetree overlays | empty | empty | empty |
-| System build (sysbuild) | **Use sysbuild** | same | same |
-| Extra CMake arguments | `-DoverAir_FLEET_SOFTWARE_TYPE=ist-hub` | `-DoverAir_FLEET_SOFTWARE_TYPE=ist-anchor` | `-DoverAir_FLEET_SOFTWARE_TYPE=ist-tag` |
-| Build directory name | `build_hub` | `build_anchor` | `build_tag` |
+| Field | Value |
+| --- | --- |
+| SDK / Toolchain | v3.4.0 / v3.4.0 |
+| Board target | `decawave_dwm1001_dev` |
+| Base configuration files | `prj.conf` |
+| Extra Kconfig fragments, Devicetree overlays | empty |
+| System build (sysbuild) | **Use sysbuild** |
+| Extra CMake arguments | leave empty (the Software Type defaults to `ist`) |
+| Build directory name | `build` |
 
-3. Click **Generate and Build**. The first build takes a few minutes; sysbuild builds MCUboot and overAir and signs overAir.
-4. Repeat for the other two roles. The `overAir_` prefix sends the setting to the overAir image under sysbuild. This has not been tried yet, and 2.4 checks it on each board.
+3. Click **Generate and Build**. The first build takes a few minutes; sysbuild builds MCUboot and overAir and signs overAir. This one build serves every board.
 
 From the command line instead (repository root; *Reference: command-line builds*):
 
 ```powershell
-tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build_hub overAir -- -DoverAir_FLEET_SOFTWARE_TYPE=ist-hub
-tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build_anchor overAir -- -DoverAir_FLEET_SOFTWARE_TYPE=ist-anchor
-tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build_tag overAir -- -DoverAir_FLEET_SOFTWARE_TYPE=ist-tag
+tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build overAir
 ```
 
-### 2.3 Flash each board with its role's build
+### 2.3 Flash every board
 
 1. In **CONNECTED DEVICES**, expand each J-Link; the virtual COM port listed under it tells you which board it is.
-2. Select the overAir configuration for that board's role (for example `build_hub` for the COM4 board).
+2. Select the overAir `build` configuration.
 3. Click **Erase and Flash to Board** in the **ACTIONS** view the first time, or **Flash** for a board that already runs MCUboot. With several boards connected, VS Code asks which device to use: pick the J-Link from step 1. Erasing also clears any stored calibration.
 4. Repeat for the other boards.
 
 From the command line, pick the board by its J-Link serial number (shown in **CONNECTED DEVICES**, or by `nrfutil device list`):
 
 ```powershell
-tools\ncs.cmd west flash -d overAir\build_hub --dev-id <J-Link serial of the COM4 board>
+tools\ncs.cmd west flash -d overAir\build --dev-id <J-Link serial of the board>
 ```
 
-### 2.4 Confirm each board's role
+### 2.4 Confirm each board
 
 1. Close any serial terminal, then run:
 
@@ -106,13 +103,13 @@ tools\ncs.cmd west flash -d overAir\build_hub --dev-id <J-Link serial of the COM
 powershell -ExecutionPolicy Bypass -File tools\make_nrfcloud_csv.ps1
 ```
 
-2. Check one line per port, for example `COM4: 1dd877a33515cdf3  ist-hub 1.1.0  dwm1001c-rev1`. Each port must show the role's Software Type from 2.1 and version 1.1.0.
-3. If a port shows plain `ist`, the role did not reach that build: check the Extra CMake argument spelling, do a **Pristine Build**, and flash that board again. Fix it now; otherwise the board needs the manual step in 4.8.
+2. Check one line per port, for example `COM4: 1dd877a33515cdf3  ist 1.1.0  dwm1001c-rev1`. Each port must show Software Type `ist` and version 1.1.0. Note each hardware ID (the second field) with the board's role from 2.1; Part 4.2 uses it to put the board in its cohort.
+3. If a port shows another Software Type, the build carried an old `-DoverAir_FLEET_SOFTWARE_TYPE` argument: remove it, do a **Pristine Build**, and flash that board again.
 4. The script also rewrites `nrfcloud_devices.csv`, which Part 4.2 uploads to nRF Cloud.
 
 On a serial console instead (115200 8N1, plug icon next to the COM port in **CONNECTED DEVICES**), the boot line is `*** overAir firmware v1.1.0 (LED2) ... ***`, the green LED blinks, and `fleet_info` prints the same three values.
 
-`overAir/VERSION` is 1.1.0. Each role image must carry a higher version, which `dwm1001_twr/VERSION` (1.X.0) already does. The flash layout and the update sequence MCUboot follows are under *Reference: overAir and the manual OTA demo → How it works*.
+`overAir/VERSION` is 1.1.0. Each role image must carry a higher version, which every `dwm1001_twr` build (1.X.1, 1.X.2 or 1.X.3, Part 3) already does. The flash layout and the update sequence MCUboot follows are under *Reference: overAir and the manual OTA demo → How it works*.
 
 ## Part 3: Build the dwm1001\_twr images (do not flash)
 
@@ -120,7 +117,17 @@ These are the images nRF Cloud will deliver in Part 4: one per role, each with t
 
 ### Check the version first
 
-Open `dwm1001_twr/VERSION`. The version must be higher than what the boards run (overAir 1.1.0 the first time, the previous role build after that), because nRF Cloud does not offer downgrades. Leave `EXTRAVERSION` empty: the release version in Part 4 must equal the version the image reports, character for character.
+Each role has its own version, and the **patch level names the role**:
+
+| Role | `PATCHLEVEL` in `dwm1001_twr/VERSION` | Example |
+| --- | --- | --- |
+| anchor | `1` | `1.5.1` |
+| hub | `2` | `1.5.2` |
+| tag | `3` | `1.5.3` |
+
+`VERSION_MAJOR` and `VERSION_MINOR` are the same for all three roles of one release. The first-install releases (4.4) all have Software Type `ist`, so the three roles need three different versions there; the patch level gives them that, and it names the role in nRF Cloud and in `make_nrfcloud_csv.ps1` as well. Each image reports its role's Software Type: `ist-anchor`, `ist-hub` or `ist-tag`.
+
+Before each release, raise `VERSION_MINOR` (or `VERSION_MAJOR`), never only the patch level: the new version must be higher than what **every** board runs (overAir 1.1.0 the first time, the previous release's 1.X.3 after that), because nRF Cloud does not offer downgrades and a board may have changed role (4.9). Leave `VERSION_TWEAK` at 0 and `EXTRAVERSION` empty: the release version in Part 4 must equal the version the image reports, character for character.
 
 ### Add one build configuration per role
 
@@ -140,8 +147,8 @@ Open `dwm1001_twr/VERSION`. The version must be higher than what the boards run 
 
 Keep the repository path short. Windows limits a path to 259 characters, and the build puts memfault object files deep inside the build folder: with the repository at `C:\Users\Alex\git\f26-t12-invisible-spike-tape`, the name `build_anchor` made the longest path 260 characters and the build stopped with `fatal error: opening dependency file ... No such file or directory`. With the clone folder named `f26-t12-ist` the longest path is about 248. If you still get that error (a longer user name or clone folder), move the repository to a shorter path such as `C:\git\ist`.
 
-3. Click **Generate and Build**. In the build log, check the CMake line `dwm1001_twr role: hub` (or `anchor`, `tag`), and the `FLASH:` line: the hub uses about 98% of its slot.
-4. Repeat for the other two roles. **Do not click Flash.** Sysbuild always includes the fleet layer; never add `-DFLEET=OFF` to these configurations, or the boards lose OTA.
+3. Set `PATCHLEVEL` in `dwm1001_twr/VERSION` for this role (anchor `1`, hub `2`, tag `3`), then click **Generate and Build** (**Pristine Build** for an existing configuration). In the build log, check the CMake line `dwm1001_twr role: hub` (or `anchor`, `tag`), and the `FLASH:` line: the hub, the largest image, uses about 91% of its slot.
+4. Repeat for the other two roles, changing `PATCHLEVEL` before each build. All three build configurations read the same `VERSION` file, so build one role at a time, and do not rebuild a role after you changed `PATCHLEVEL` for another one. **Do not click Flash.** Sysbuild always includes the fleet layer; never add `-DFLEET=OFF` to these configurations, or the boards lose OTA.
 
 After changing `VERSION`, use **Pristine Build** so the new version reaches the image. Never change the role of an existing configuration; add a new one, so each build folder holds exactly one role.
 
@@ -154,15 +161,15 @@ $env:TWR_COLLECT_ONLY=1
 tools\build_twr.cmd
 ```
 
-(cmd: `set TWR_COLLECT_ONLY=1`.) Leave out the first line and `tools\build_twr.cmd` builds all three roles itself and then collects them.
+(cmd: `set TWR_COLLECT_ONLY=1`.) Collect-only reads each image's version from its own build folder, so the three files get the three role versions. Do **not** leave out the first line here: without it, `tools\build_twr.cmd` rebuilds all three roles from the one `VERSION` file, so all three get the same patch level. To build a role from the command line, set `PATCHLEVEL` first and name the role: `tools\build_twr.cmd tag`.
 
 | Role | OTA image (Part 4 payload) | Symbol file (Part 4) |
 | --- | --- | --- |
-| hub | `dwm1001_twr\dist\ist-hub-v1.X.0.signed.bin` | `dwm1001_twr\dist\ist-hub-v1.X.0.elf` |
-| anchor | `dwm1001_twr\dist\ist-anchor-v1.X.0.signed.bin` | `dwm1001_twr\dist\ist-anchor-v1.X.0.elf` |
-| tag | `dwm1001_twr\dist\ist-tag-v1.X.0.signed.bin` | `dwm1001_twr\dist\ist-tag-v1.X.0.elf` |
+| hub | `dwm1001_twr\dist\ist-hub-v1.X.2.signed.bin` | `dwm1001_twr\dist\ist-hub-v1.X.2.elf` |
+| anchor | `dwm1001_twr\dist\ist-anchor-v1.X.1.signed.bin` | `dwm1001_twr\dist\ist-anchor-v1.X.1.elf` |
+| tag | `dwm1001_twr\dist\ist-tag-v1.X.3.signed.bin` | `dwm1001_twr\dist\ist-tag-v1.X.3.elf` |
 
-The version in the names follows `VERSION`.
+The version in each name is the one that image reports. Check the table `build_twr` prints: a role with the wrong patch level was built with another role's `PATCHLEVEL` and must be built again.
 
 #### Payload paths in the build folders
 
@@ -178,7 +185,7 @@ All paths are relative to the repository root. Never upload `zephyr.bin` from th
 
 ## Part 4: Install the builds through nRF Cloud (Memfault)
 
-The Part 3 images reach the boards as nRF Cloud OTA releases, one per role. A board is offered a release only when the release's Software Type, Hardware Version and Software Version match what the board reports and the release is activated for the board's cohort. nRF Connect Device Manager on a phone does the transfer: it asks nRF Cloud on the board's behalf, downloads the image and uploads it over Bluetooth, and MCUboot then verifies and swaps it.
+The Part 3 images reach the boards as nRF Cloud OTA releases, one per role. A board is offered a release only when the release's Software Type, Hardware Version and Software Version match what the board reports and the release is activated for the board's cohort. On overAir every board reports the same Software Type (`ist`), so for the first install the **cohort is what separates the roles**: there is one cohort per role (`hubs`, `anchors`, `tags`), each role's release holds only that role's payload, and it is activated for that role's cohort only. After the first install each board reports its role's Software Type, and later releases match both. nRF Connect Device Manager on a phone does the transfer: it asks nRF Cloud on the board's behalf, downloads the image and uploads it over Bluetooth, and MCUboot then verifies and swaps it.
 
 &#91;embedded content: cloud OTA path · 4 stages, diagnostics back\]
 
@@ -190,51 +197,61 @@ An image only reaches a board when someone connects a phone to it; the dashed li
 
 | Running on the board | Software Type | Hardware Version | Software Version |
 | --- | --- | --- | --- |
-| overAir from Part 2 | `ist-hub`, `-anchor` or `-tag` | `dwm1001c-rev1` | `1.1.0` (`overAir/VERSION`) |
-| Role image from Part 3 | `ist-hub`, `-anchor` or `-tag` | `dwm1001c-rev1` | `1.X.0` (`dwm1001_twr/VERSION`) |
+| overAir from Part 2 | `ist` | `dwm1001c-rev1` | `1.1.0` (`overAir/VERSION`) |
+| Anchor image from Part 3 | `ist-anchor` | `dwm1001c-rev1` | `1.X.1` |
+| Hub image from Part 3 | `ist-hub` | `dwm1001c-rev1` | `1.X.2` |
+| Tag image from Part 3 | `ist-tag` | `dwm1001c-rev1` | `1.X.3` |
+
+A board on overAir does not report a role; nRF Cloud knows it only from the board's cohort. A board running a role image reports the role in its Software Type, and the patch level of the version says the same. `make_nrfcloud_csv.ps1` prints all of this per port, for example `COM8: 1dd877a33515cdf3  ist-hub 1.5.2  dwm1001c-rev1` for a hub, or `ist 1.1.0` for a board still on overAir (the script marks that line `<- no role`, which is expected before the first install).
 
 The Hardware Version is `dwm1001c-rev1`, set in the firmware. It is **not** the Zephyr board name (`decawave_dwm1001_dev`), which Nordic's generic guides tell you to use. `fleet_info` on a board's serial port prints all three values, and the board's page under **Fleet → Devices** shows what nRF Cloud last received.
 
-### 4.2 Bring the boards into the project
+### 4.2 Bring the boards into the project and put them in their cohorts
 
 1. On the phone, open **nRF Connect Device Manager** and connect to a board. All of them advertise as `overAir` now; power them one at a time, or compare the serial with the board's label.
 2. Open **Diagnostics**. The app relays the board's queued data to nRF Cloud. If nothing is queued, type `fleet_heartbeat` on the board's serial port and reopen Diagnostics.
-3. In nRF Cloud, open **Fleet → Devices** and find the board by its hardware ID. Its page should show the role's Software Type and version 1.1.0. To add all boards at once, or if one does not appear, upload nrfcloud\_devices.csv (from Part 2.4) with **Fleet → Devices → Create Devices using CSV** (`device_serial` = the hardware ID, `hardware_version` = `dwm1001c-rev1`) and repeat step 2.
+3. In nRF Cloud, open **Fleet → Devices** and find the board by its hardware ID. Its page should show Software Type `ist` and version 1.1.0. To add all boards at once, or if one does not appear, upload nrfcloud\_devices.csv (from Part 2.4) with **Fleet → Devices → Create Devices using CSV** (`device_serial` = the hardware ID, `hardware_version` = `dwm1001c-rev1`) and repeat step 2.
 4. Repeat for every board.
-5. New boards land in the **default** cohort, and each board is in exactly one cohort. To try a release on one board first, create a test cohort under **Cohorts** and move that board into it from its device page.
-6. While setting up, turn on **Server-Side Developer Mode** on each board's device page. A device may check for a release at most 100 times per 24 hours, and developer mode lifts that limit.
+5. Under **Cohorts**, create three cohorts: `hubs`, `anchors` and `tags`.
+6. Move each board into its role's cohort from its device page (or select several boards in **Fleet → Devices** and move them together), using the hardware IDs you noted in Part 2.4. Each board is in exactly one cohort; new boards land in **default**, which gets no role release, so a board left there is never offered anything.
+7. Check each cohort's page: `hubs` must hold exactly one board.
+8. To try a release on one board first, create a test cohort per role (for example `tags-test`), move that board into it, and activate the release there before the role's main cohort (4.5).
+9. While setting up, turn on **Server-Side Developer Mode** on each board's device page. A device may check for a release at most 100 times per 24 hours, and developer mode lifts that limit.
 
 ### 4.3 Upload the symbol files
 
 Open **Software → Symbol Files** and upload, for this exact version:
 
-- the overAir `.elf` of each role you flashed: `overAir\build_<role>\overAir\zephyr\zephyr.elf` (decodes crashes and metrics from overAir)
-- each role image's `.elf` from Part 3: `dwm1001_twr\dist\ist-<role>-v1.X.0.elf`
+- the overAir `.elf`: `overAir\build\overAir\zephyr\zephyr.elf` (decodes crashes and metrics from overAir)
+- each role image's `.elf` from Part 3: `dwm1001_twr\dist\ist-anchor-v1.X.1.elf`, `ist-hub-v1.X.2.elf` and `ist-tag-v1.X.3.elf`. Each role has its own version, so each `.elf` is matched to its own role's version.
 
 Without them, coredumps and metrics from that version do not decode.
 
-### 4.4 Create one release per role
+### 4.4 Create one release per role, with one payload each
 
 1. In the sidebar, open **OTA Releases** (in some layouts **Software → Releases**) and click **Create Release** (top right).
 2. On the **Full release** tab, fill in:
 
 | Field | Value |
 | --- | --- |
-| Software Version | the version in `dwm1001_twr/VERSION`, exactly, e.g. `1.X.0` |
-| Software Type | `ist-hub`, `ist-anchor` or `ist-tag` |
+| Software Version | the role's version, exactly as in its `dist` file name: anchor `1.X.1`, hub `1.X.2`, tag `1.X.3` |
+| Software Type | what the boards in the cohort report **now**: `ist` for the first install on boards running overAir; the role's type (`ist-anchor`, `ist-hub`, `ist-tag`) for every later release |
+| Release notes / name | the role, e.g. `tag 1.X.3` |
 | Hardware Version | `dwm1001c-rev1` |
 | Must-pass-through | leave off |
 
 3. Save. nRF Cloud opens the release's page on its **Activation** tab.
-4. Click **Add OTA payload**, enter Hardware Version `dwm1001c-rev1` (and the Software Type, if asked), select the role's `ist-<role>-v1.X.0.signed.bin` and click **Add**.
-5. Repeat steps 1–4 for the other roles. If the form lets one release hold payloads for several Software Types, you can add all three payloads to one release instead.
+4. Click **Add OTA payload**, enter Hardware Version `dwm1001c-rev1` (and the release's Software Type, if asked), select the `.signed.bin` whose role and version match this release (for example `ist-tag-v1.X.3.signed.bin` for release `1.X.3`) and click **Add**. Add **only this one payload**: a release is offered whole to the cohorts it is activated for, so a second role's payload in the same release would reach the wrong boards.
+5. Repeat steps 1–4 for the other roles: three releases, each with one payload.
+
+The three first-install releases share Software Type `ist` and the Hardware Version; the patch level of the version tells them apart (`.1` anchor, `.2` hub, `.3` tag). Later releases each have their role's Software Type as well.
 
 The `.signed.bin` is what this repository's tools produce. Nordic's Bluetooth quickstart uploads the build's `dfu_application.zip` instead (for example `dwm1001_twr\build_hub\dfu_application.zip`); if the `.bin` is rejected, or Device Manager fails to install it, try the zip.
 
-### 4.5 Activate the releases
+### 4.5 Activate each release for its role's cohort only
 
 1. On each release's page, click **Activate** (or **Create activation**) in the top right.
-2. Pick the cohort: your test cohort first, or `default` for every board.
+2. Pick the cohort of that release's role: `1.X.1` for `anchors`, `1.X.2` for `hubs`, `1.X.3` for `tags` (or the role's test cohort first). Never activate a role release for `default` or for another role's cohort: for the first install every board reports the same Software Type (`ist`), so the cohort is the only thing that keeps a hub image off a tag.
 3. Pick **Normal**, which makes it available to every board in the cohort at once. **Staged Rollout** offers it to a percentage of them, which only matters for a larger fleet.
 4. Click **Activate** to confirm. If the cohort requires approval, a teammate on the approving team must approve the request first.
 
@@ -243,11 +260,11 @@ The `.signed.bin` is what this repository's tools produce. Nordic's Bluetooth qu
 Activating does not push anything; each board updates when a phone connects to it and checks.
 
 1. In Device Manager, connect to the board (`overAir`; check the label or serial).
-2. Open the **Image** tab and tap **Check for Updates**. The app asks nRF Cloud using the board's serial, Software Type, Hardware Version and current version.
+2. Open the **Image** tab and tap **Check for Updates**. The app asks nRF Cloud using the board's serial, Software Type, Hardware Version and current version; nRF Cloud answers with the release activated for the board's cohort.
 3. When **OTA Update Available** appears, tap **Download**, then **Start**.
 4. Choose **Test and Confirm**. The board tries the new image once and the app confirms it after it boots, so MCUboot can still revert an image that does not start. Nordic's quickstart uses **Confirm Only**, which skips that safety net.
 5. Wait for the upload (about 30–90 s for \~190 KB) and the reset. The LEDs are dark while MCUboot swaps the slots.
-6. The board now advertises as `ist-hub`, `ist-anchor` or `ist-tag`. Connect to it and tap **Check for Updates** again; the app should report that it is up to date.
+6. The board now advertises as `ist-hub`, `ist-anchor` or `ist-tag`, matching its cohort, and reports the same name as its Software Type. Connect to it and tap **Check for Updates** again; the app should report that it is up to date.
 7. Repeat for every board.
 
 The PC can do the same without the phone: in `host\build\istgui.exe`, **Firmware update ...** (top right), pick the board, choose **nRF Cloud**, **Check nRF Cloud**, then **Start update** with **Test and Confirm**; or `host\build\istcal.exe ota --device <board> --cloud`. See [host/README.md](host/README.md#firmware-update-ota).
@@ -257,30 +274,39 @@ The PC can do the same without the phone: in `host\build\istgui.exe`, **Firmware
 - On the serial console, the boot banner shows the role and version, followed by the identity line:
 
 ```text
-*** ist hub v1.X.0 ***
-@I 3265 c386bbc4cd613e30 404c404c 16436 1500 0 hub 2
+*** ist hub v1.X.2 ***
+@I 6b36 1dd877a33515cdf3 40584058 16445 1500 0 hub 3
 ```
 
-- The `@I` fields are: UWB address (taken from the hardware ID, so no board needs configuring), hardware ID (the nRF Cloud device serial), factory antenna-delay word from the DW1000 OTP, antenna delay in use, reply delay (UWB µs, the first response slot), calibration ID (0 = not calibrated), role, protocol version (2). `uwb id` prints the line again.
-- `fleet_info` prints `software: ist-hub 1.X.0` (or the anchor or tag type).
-- In Device Manager, open **Diagnostics** so the board uploads a heartbeat. Its page under **Fleet → Devices** then shows 1.X.0, and the cohort's page shows how many boards run each version.
+- The `@I` fields are: UWB address (taken from the hardware ID, so no board needs configuring), hardware ID (the nRF Cloud device serial), factory antenna-delay word from the DW1000 OTP, antenna delay in use, reply delay (UWB µs, the first response slot), calibration ID (0 = not calibrated), role, protocol version (3). `uwb id` prints the line again.
+- `fleet_info` prints `software: ist-hub 1.X.2` on the hub (`ist-anchor 1.X.1` on an anchor, `ist-tag 1.X.3` on a tag); the boot banner and the `@I` line show the role too.
+- In Device Manager, open **Diagnostics** so the board uploads a heartbeat. Its page under **Fleet → Devices** then shows its role's Software Type and version, and the cohort's page shows how many boards run each version. A board whose Software Type does not match its cohort (`ist-tag` in `anchors`) runs the wrong role.
 
 The boards are now ready for calibration and tracking: *Reference: dwm1001\_twr roles, commands and testing → Testing with three boards*.
 
-### 4.8 If a board reports plain `ist`
+### 4.8 Installing a role image by hand
 
-That board's overAir build did not get the role's Software Type (Part 2.4), so nRF Cloud never offers it a role release. Move it to its role once by hand: copy the role's `ist-<role>-v1.X.0.signed.bin` to the phone, connect to the board in Device Manager, open **Image**, tap **Select File**, pick the file, tap **Start** and choose **Test and Confirm**. After the reboot it reports the role's Software Type and continues from 4.7.
+When a board is not offered its role's release (for example after a role change, 4.9, because the board still reports its old role's Software Type), install it directly: copy the role's `ist-<role>-v1.X.<patch>.signed.bin` to the phone, connect to the board in Device Manager, open **Image**, tap **Select File**, pick the file, tap **Start** and choose **Test and Confirm**. After the reboot it continues from 4.7. Move the board to that role's cohort first; otherwise its next **Check for Updates** offers the release of the cohort it is still in, which may put the old role back.
 
 nRF Cloud can also target one device with a **Release Override** on its device page, but an override bypasses most release protections; the manual upload is simpler for a one-off.
 
-### 4.9 Later updates
+### 4.9 Changing a board's role
 
-1. Raise `dwm1001_twr/VERSION`, then repeat Part 3 (Pristine Build, collect).
-2. Repeat 4.3 to 4.6 with the new version, connecting to `ist-hub`, `ist-anchor` or `ist-tag`.
+A board running a role image reports that role's Software Type, so it is only offered that role's releases. Changing its role takes one manual install, with no cable and no new overAir build:
+
+1. On the board's page under **Fleet → Devices**, move it to the new role's cohort (for example from `tags` to `anchors`). Keep exactly one board in `hubs`.
+2. Install the new role's `.signed.bin` by hand as in 4.8 (Device Manager, or `host\build\istcal.exe ota --device <board> --file dwm1001_twr\dist\ist-anchor-v1.X.1.signed.bin`). MCUboot accepts it whatever its version. **Check for Updates** does not offer it, because the board reports the old role's Software Type (`ist-tag`) and the new cohort's releases have the new one (`ist-anchor`).
+3. The board now reports the new role's Software Type and is offered that role's later releases in its new cohort.
+4. Check the boot banner, `@I` line and `fleet_info` (4.7), then run `scan` on the hub so it picks up the board in its new role. Stored antenna delays survive; an anchor that used to be a tag needs a position (`mode field`).
+
+### 4.10 Later updates
+
+1. Raise `VERSION_MINOR` in `dwm1001_twr/VERSION` (for example 1.5 → 1.6), then repeat Part 3: one Pristine Build per role with its own `PATCHLEVEL`, then collect.
+2. Repeat 4.3 to 4.6 with the new versions (`1.6.1`, `1.6.2`, `1.6.3`): one single-payload release per role, with that role's Software Type (`ist-anchor`, `ist-hub`, `ist-tag`), each activated for its own cohort, connecting to `ist-hub`, `ist-anchor` or `ist-tag`. A board still on overAir (a new board) needs a release of Software Type `ist` for its role, as in 4.4.
 
 The hub accepts one Bluetooth connection at a time: disconnect the host program before connecting the phone, and the phone before running the host program. Ranging stops during an upload, because nRF52 flash erases halt the CPU. Stored calibration and positions survive, because they live in the settings partition, outside the image slots.
 
-### 4.10 Fleet monitoring and checkoff
+### 4.11 Fleet monitoring and checkoff
 
 The fleet layer reports health and product data through the same Device Manager link; the position dashboards are in `docs/nrf-cloud-setup.md`.
 
@@ -293,7 +319,7 @@ The fleet layer reports health and product data through the same Device Manager 
 | Reboot reasons | Memfault's nRF/Zephyr reboot tracking |
 | Power status | `power_source`: 0 unknown, 1 external, 2 battery |
 | Zephyr defaults | CPU usage, task CPU/stack health, uptime, and BLE connection metrics |
-| Critical product data | `tracking_active`, `uwb_range_samples`, `uwb_range_failures`, and `last_uwb_range_mm` |
+| Critical product data | `tracking_active`, `uwb_range_samples`, `uwb_range_failures`, `last_uwb_range_mm`, motion (`uwb_moving`, `motion_events`), position (`uwb_pos_*`) and calibration (`uwb_ant_delay`, `uwb_cal_id`) |
 
 The OTA demo is USB-powered, so it reports `power_source=1`. When the product gets a battery/power detector, call `fleet_set_power_source(FLEET_POWER_BATTERY)` or `FLEET_POWER_EXTERNAL` from that driver. `dwm1001_twr` already calls `fleet_record_uwb_range_mm()`, `fleet_record_uwb_failure()` and `fleet_set_tracking_active()` from its ranging loop.
 
@@ -317,33 +343,36 @@ fleet_crash
 
 The device intentionally faults and reboots. Reconnect Device Manager, open Diagnostics, and verify the reboot event and symbolicated crash under the device timeline / Issues page.
 
-### 4.11 Stopping or rolling back a release
+### 4.12 Stopping or rolling back a release
 
-- **Stop it spreading:** on the release page, under **Activation by Cohort**, click **Abort** next to the activation and confirm. Boards that already updated stay on the new version.
-- **Go back to the old code (recommended):** rebuild the old source with a *higher* version number (for example the 1.X.0 code as 3.0.2), then release that as above.
-- **True downgrade:** move the boards to a separate cohort, activate the older release there, and turn on **Disable Version Checking** in that cohort's settings. MCUboot itself accepts downgrades.
+- **Stop it spreading:** on the release page, under **Activation by Cohort**, click **Abort** next to the activation and confirm. Boards that already updated stay on the new version. Each role has its own release, so aborting one role leaves the other cohorts alone.
+- **Go back to the old code (recommended):** rebuild the old source with a *higher* minor version and the role's usual patch level (for example the 1.5.3 tag code as 1.7.3), then release that as above.
+- **True downgrade:** move the boards to a separate cohort for that role (for example `tags-rollback`), activate the older release of the **same role** there, and turn on **Disable Version Checking** in that cohort's settings. MCUboot itself accepts downgrades.
 - **One board, by hand:** upload an older `.signed.bin` directly in Device Manager, as in 4.8. nRF Cloud will offer it the newest active release again on the next check.
 - **Delete a release:** abort every activation first, then click **Delete** at the top right of the release page.
 
-### 4.12 nRF Cloud troubleshooting
+### 4.13 nRF Cloud troubleshooting
 
 | Problem | Fix |
 | --- | --- |
-| **Check for Updates** says the board is up to date, but a release is active | Compare the release's Software Type, Hardware Version and version with `fleet_info` or the device page; a Hardware Version other than `dwm1001c-rev1` is the most common mistake. Check that the release is activated for the board's cohort and that its version is higher than the board's. A board on plain `ist` needs 4.8 |
-| Some boards are offered the update, others are not | They are in different cohorts, or run different roles (Software Types) |
-| The same update is offered again after it installed | The release version does not match what the new image reports: a suffix in `EXTRAVERSION`, or a build that was not pristine |
+| **Check for Updates** says the board is up to date, but a release is active | Compare the release's Software Type, Hardware Version and version with `fleet_info` or the device page; a Hardware Version other than `dwm1001c-rev1` is the most common mistake. The Software Type must be `ist` for a board on overAir and the role's type (`ist-hub`, ...) for a board running a role image. Check that the board is in its role's cohort (not `default`), that the role's release is activated for that cohort, and that its version is higher than the board's. After a role change, use 4.8 |
+| Some boards are offered the update, others are not | They are in different cohorts; each role's release is activated for its own cohort only. Check that every role's release is activated |
+| The same update is offered again after it installed | The release version does not match what the new image reports: a suffix in `EXTRAVERSION`, a build that was not pristine, or a role built with another role's `PATCHLEVEL` |
+| A role's file in `dist` has the wrong patch level | It was built after `PATCHLEVEL` was set for another role, or `tools\build_twr.cmd` rebuilt all roles. Set that role's `PATCHLEVEL`, Pristine Build it, collect again |
 | Update checks stop working | The board hit 100 checks in 24 hours. Turn on **Server-Side Developer Mode** on its device page |
+| A board moved to another role's cohort is offered nothing | Expected: it still reports its old role's Software Type. Install the new role by hand (4.9) |
 | A board is not in **Fleet → Devices** | It has never uploaded. Connect in Device Manager and open **Diagnostics** |
 | Download works but the upload to the board fails | The payload is not a signed MCUboot image, or was signed with another key. Re-add it as `.signed.bin` (or `dfu_application.zip`), never `zephyr.bin` |
 | The phone cannot connect to the hub | The host program holds the hub's only connection. Disconnect it |
-| The board runs the wrong role | The release for another role was installed (wrong board picked in Device Manager, or a wrong Software Type in Part 2). Fix it with a manual upload as in 4.8 |
+| The board runs the wrong role | The board is in the wrong cohort, or a release was activated for the wrong cohort (or for `default`), or holds more than one payload. Move the board to the right cohort and fix the activation; then install its role as in 4.8 (or 4.9) |
+| A board in `default` is offered nothing | Expected: no role release is activated for `default`. Move the board to its role's cohort (4.2) |
 
 ## Reference: command-line builds
 
 `tools/ncs.cmd` runs any command inside the SDK toolchain, from PowerShell or cmd and from any folder, so every VS Code build in Parts 2 and 3 can also run from a terminal:
 
 ```powershell
-tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build_hub overAir -- -DoverAir_FLEET_SOFTWARE_TYPE=ist-hub
+tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build overAir
 ```
 
 It uses the `sdk-manager` that ships with nRF Connect for VS Code, so Part 1 is enough. Without VS Code, install [nRF Util](https://www.nordicsemi.com/Products/Development-tools/nRF-Util), then:
@@ -361,15 +390,13 @@ Run from the repository root. `-p always` makes a clean build.
 
 | Build | Command |
 | --- | --- |
-| overAir, hub track (Part 2) | `tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build_hub overAir -- -DoverAir_FLEET_SOFTWARE_TYPE=ist-hub` |
-| overAir, anchor / tag track | the same with `build_anchor` / `build_tag` and `ist-anchor` / `-tag` |
-| overAir, plain (demo) | `tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build overAir` |
+| overAir, every board (Part 2, also the manual demo) | `tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build overAir` |
 | dwm1001\_twr, all three roles (Part 3) | `tools\build_twr.cmd` |
 | dwm1001\_twr hub | `tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d dwm1001_twr\build_hub dwm1001_twr -- -DCONFIG_TWR_ROLE_HUB=y` |
 | dwm1001\_twr anchor | `tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d dwm1001_twr\build_anchor dwm1001_twr -- -DCONFIG_TWR_ROLE_ANCHOR=y` |
 | dwm1001\_twr tag | `tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d dwm1001_twr\build_tag dwm1001_twr -- -DCONFIG_TWR_ROLE_TAG=y` |
 
-These sysbuild builds produce MCUboot plus the signed app. The OTA file is `<build dir>\<project>\zephyr\zephyr.signed.bin`, for example `overAir\build_hub\overAir\zephyr\zephyr.signed.bin`. `tools\build_twr.cmd tag` builds one role; `tools\build_twr.cmd` copies the results to `dwm1001_twr\dist` (Part 3).
+These sysbuild builds produce MCUboot plus the signed app. The OTA file is `<build dir>\<project>\zephyr\zephyr.signed.bin`, for example `overAir\build\overAir\zephyr\zephyr.signed.bin`. `tools\build_twr.cmd tag` builds one role; `tools\build_twr.cmd` copies the results to `dwm1001_twr\dist` (Part 3).
 
 **Cable-only development builds** leave out the fleet layer (no MCUboot, OTA or Memfault) and overwrite MCUboot when flashed. Add `-DFLEET=OFF` and use `--no-sysbuild`:
 
@@ -384,7 +411,7 @@ Everything after the second `--` goes to CMake, as with plain `west build`. A bo
 Connect one board at a time, then flash from the build folder of the image you want:
 
 ```powershell
-tools\ncs.cmd west flash -d overAir\build_hub
+tools\ncs.cmd west flash -d overAir\build
 ```
 
 The DWM1001-DEV uses the `jlink` runner by default.
@@ -479,16 +506,16 @@ This makes a plain image linked at address 0. Flashing it with the cable **overw
 
 ### Flash budget
 
-The DWM1001 app slot holds 196,272 bytes. Sizes on NCS 3.4.0 (Nov 2026), with calibration storage (about 8.5 KB: settings, NVS, the MCUmgr settings group):
+The DWM1001 app slot holds 196,272 bytes. Signed image sizes of the dwm1001\_twr 1.5 builds (NCS 3.4.0, Nov 2026, with calibration storage, motion detection and low power):
 
-| Image | Flash used | Free |
+| Image | Signed image | Free in the slot |
 | --- | --- | --- |
-| overAir | 174,992 B (89%) | 20.8 KB |
-| dwm1001\_twr hub | 191,636 B (98%) | 4.5 KB |
-| dwm1001\_twr anchor | 186,332 B (95%) | 9.7 KB |
-| dwm1001\_twr tag | 186,396 B (95%) | 9.6 KB |
+| dwm1001\_twr hub | 178,660 B (91%) | 17.2 KB |
+| dwm1001\_twr tag | 178,008 B (91%) | 17.8 KB |
+| dwm1001\_twr anchor | 171,456 B (87%) | 24.2 KB |
+| overAir | 174,992 B (89%, older measurement) | 20.8 KB |
 
-These figures predate the current dwm1001\_twr ranging code and the overAir banner, so measure again. The ranging code dropped the software `double` math and added the multi-responder exchange. The hub also carries the PC command set and the Nordic UART service (about 2 KB, `CONFIG_TWR_HUB_BLE`), so it is the tightest image. If it does not fit, build it with `-DCONFIG_TWR_HUB_BLE=n` and connect the PC over USB.
+The hub carries the PC command set and the Nordic UART service (about 2 KB, `CONFIG_TWR_HUB_BLE`), so it is the largest image. If it does not fit, build it with `-DCONFIG_TWR_HUB_BLE=n` and connect the PC over USB.
 
 Asserts stay enabled, but their strings are stripped (`CONFIG_ASSERT_NO_*_INFO`). Without that the ranging images do not fit. Check the `FLASH:` line after every feature you add.
 
@@ -533,7 +560,7 @@ It is a trimmed copy of the Zephyr sample `zephyr/samples/subsys/mgmt/mcumgr/smp
 | --- | --- |
 | 1.0.0 | red (P0.14) |
 | 1.1.0 | **green** (P0.30) |
-| 1.X.0 | red (P0.22) |
+| 1.2.0 | red (P0.22) |
 | 1.3.0 | **blue** (P0.31) |
 
 ### Target board
@@ -670,7 +697,7 @@ You can also send the original `overAir\build\overAir\zephyr\zephyr.signed.bin` 
 
 dwm1001\_twr is one firmware for every DWM1001-DEV board in the system, built in three roles. It ranges with asymmetric double-sided two-way ranging (DS-TWR) in a **one poll, many responses** exchange, stores its calibration, and leaves all math to the PC program in `host/` (see `host/README.md`).
 
-**Status:** the current ranging code is written for NCS v3.4.0 and checked with the toolchain's compiler against stub headers only; **it is not yet built or tested on hardware**. The host program and its simulator pass their tests (`host/tests`).
+**Status:** version 1.5 (anchor `1.5.1`, hub `1.5.2`, tag `1.5.3`) builds with NCS v3.4.0 and runs on a set of five boards (one hub, three anchors, one tag): `scan`, bench and field calibration and 2D tracking work with them. It adds low power on the anchors and tags to motion gating (tags), the hub's `heartbeat` command (1.4.0) and the roster and `mode` command (1.3.0). The host program needs 1.4.0 or later on every board, and 1.5 for the low power switches. The host program and its simulator pass their tests (`host/tests`). The full reference is [`dwm1001_twr/README.md`](dwm1001_twr/README.md).
 
 ### Roles
 
@@ -680,7 +707,7 @@ dwm1001\_twr is one firmware for every DWM1001-DEV board in the system, built in
 | **anchor** | 1 or more | Fixed board. Listens; ranges when the hub asks; stores its antenna delay and position. | `ist-anchor` | external |
 | **tag** | 1 or more | Tracked board. Same UWB behaviour as an anchor while idle. During tracking it starts the exchanges on the hub's schedule and **sleeps between them**, and reports the position the PC computes for it to nRF Cloud. | `ist-tag` | battery |
 
-Each role also has its own Memfault software type (`ist-hub`, `-anchor`, `-tag`), so each has its own OTA release track in nRF Cloud and a hub image is never offered to a tag.
+Each role reports its own Memfault Software Type (`ist-hub`, `ist-anchor`, `ist-tag`); a board on overAir reports `ist`. Each role's release holds only that role's payload and is activated for that role's cohort only (`hubs`, `anchors`, `tags`): the first one has Software Type `ist`, every later one the role's type. A hub image is therefore never offered to a tag, and a role change means moving the board to another cohort and installing the new role once by hand (*Part 4 → 4.9*).
 
 The smallest set is **three boards: one hub, one anchor, one tag**. Every command works with it, and more anchors and tags only add data: the calibration and layout solves on the PC use every board that answers. See *Testing with three boards*.
 
@@ -705,11 +732,11 @@ All transmissions are delayed TX at absolute DW1000 times, so CPU latency (SPI, 
 
 Default timing (UWB µs, 1 UWB µs = 1.026 µs): resp 1500, slot 1000, final 1000. The hub sends its current values in every exchange, so `uwb timing` retunes all boards at run time. Raise them if `@F ... 2` (late responses) shows up.
 
-Other frames: DISCOVER / HELLO (who is there: role, hardware ID, factory and current delay, calibration ID, stored position), CMD (hub tells a board to run an exchange), SETCAL (store this antenna delay), SETPOS (this is your position) and ACK. Radio settings are channel 5, 64 MHz PRF, 6.8 Mbps, preamble 128, the same as the factory firmware.
+Other frames: DISCOVER / HELLO (who is there: role, hardware ID, factory and current delay, calibration ID, stored position, firmware version, motion flags), CMD (hub tells a board to run an exchange), SETCAL (store this antenna delay), SETPOS (this is your position), MOTION (motion gating), SCHED (the anchors' receive-window schedule for low power) and ACK. Radio settings are channel 5, 64 MHz PRF, 6.8 Mbps, preamble 128, the same as the factory firmware.
 
 ### Tracking and tag power
 
-`track` makes each tag the initiator of one exchange per period (default 100 ms) with the hub (always slot 0) and the listed anchors. The hub's RESP tells the tag when to poll next, so the hub sets every tag's phase and corrects clock drift each cycle, and the tags' exchanges never overlap. Between its polls a tag keeps the DW1000 idle (about 13 mA) and the CPU asleep, instead of receiving all the time (134 mA): with four anchors the radio receives for about 6 ms in each 100 ms, roughly **20 mA average instead of 134 mA** (estimated from datasheet currents, not measured). Two polls in a row without the hub's answer, or the hub's stop, return the tag to listening. With many tags the hub stretches the period so their exchanges fit.
+`track` makes each tag the initiator of one exchange per period (default 100 ms) with the hub (always slot 0) and the listed anchors. The hub's RESP tells the tag when to poll next, so the hub sets every tag's phase and corrects clock drift each cycle, and the tags' exchanges never overlap. Between its polls a tag keeps the CPU asleep and the DW1000 in deep sleep (about 1 µA; tag low power, on by default) or idle (about 13 mA, low power off), instead of receiving all the time (134 mA). With anchor low power (on by default) the hub also sends the anchors a schedule of the tag slots, and they receive only in those windows, re-syncing every 5 s; details in [`dwm1001_twr/README.md`](dwm1001_twr/README.md#low-power-mode-tags-and-anchors). Two polls in a row without the hub's answer, or the hub's stop, return the tag to listening. With many tags the hub stretches the period so their exchanges fit.
 
 ### The hub's commands
 
@@ -729,6 +756,9 @@ Every address given to `pair`, `ring`, `track`, `setcal` or `setpos` must be the
 | `setpos <addr> <x> <y> <z> [flags]` | Send a board its position in mm. Flags: 1 store in flash, 2 capture a heartbeat, 4 clear, 8 keep (tags: no 5 s expiry). During `track`, a tag's position rides in the hub's next response to it | `@P addr result` when stored or cleared |
 | `timing [resp slot final [period_ms]]` | Show or set the exchange timing | `@G resp slot final period_ms raw` |
 | `raw <0\|1>` | Append the four DS-TWR intervals to `@R` lines | `@G ...` |
+| `heartbeat` | Capture a Memfault heartbeat now (also while a mode runs); MDS sends it to the Bluetooth gateway | `@H 1` (`@H 0`: built without the fleet layer) |
+| `motion <addr\|all> <on\|off>` | Motion gating of a tag (a still tag polls once a second), also during `track` | `@X addr gating <0\|1>`, `@X addr missing`, `@E motion addr: no answer` |
+| `lp [anchors\|tags] [on\|off] [sync_ms]` | Low power while tracking, both on by default: anchors receive only in the scheduled tag slots (re-sync every `sync_ms`, 500-600000, default 5000), tags deep-sleep their DW1000 between polls. `lp on\|off` means the anchors; `lp` alone shows the setting. Kept until the hub restarts | `@Y lp <anchors> <sync_ms> <tags>` |
 | `stop` | Abort the running command |  |
 
 Result lines:
@@ -739,22 +769,22 @@ Result lines:
                                     4 no report, 5 inconsistent timestamps
 ```
 
-`mm` is the DS-TWR range with the delays in use; `fp1..pacc` are the responder's raw receive diagnostics, which the PC turns into first-path and total receive power (a gap above about 10 dB flags a blocked path). Other lines: `@E` error (`@E busy` while another command runs; `stop`, `mode`, `id` and `setpos` are still accepted, and a new `mode` ends the running one), `@W dropped <n> lines` (the link was slower than the results).
+`mm` is the DS-TWR range with the delays in use; `fp1..pacc` are the responder's raw receive diagnostics, which the PC turns into first-path and total receive power (a gap above about 10 dB flags a blocked path). Other lines: `@E` error (`@E busy` while another command runs; `stop`, `mode`, `id`, `heartbeat`, `lp`, and during tracking `setpos` and `motion`, are still accepted, and a new `mode` ends the running one), `@W dropped <n> lines` (the link was slower than the results), `@X <addr> moving|gating <0|1>` (a tag's motion state or gating), and while tracking `@Y <addr> sync <0|1>` / `@Y <addr> stat ...` (an anchor's low power state and counters) and `@Y <addr> sleep <0|1>` (a tag's).
 
 Over Bluetooth the same lines travel on the Nordic UART service: the PC writes commands to the RX characteristic and receives the `@` lines as notifications. Answers go back on whichever link the command came from. A command started over Bluetooth stops by itself if the PC disconnects.
 
-On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and change the stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags also have `uwb id`.
+On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and change the stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags also have `uwb id`, and with low power `uwb lp` (counters) and `uwb sleeptest [cycles] [sleep_ms]`; tags have `motion` and `motion selftest [ms]`.
 
 ### Testing with three boards
 
 1. Install the role images (Part 4) and power all three boards. Only the hub needs to be connected to the PC (USB, or Bluetooth in range); the others only need power.
-2. Lay them along a tape measure with clear line of sight, at least 1 m above the floor, for example hub at 0 m, tag at 1 m (5 cm beside the line), anchor at 2 m. With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `host\build\istcal.exe --ble console` runs the steps on one connection. The hub, anchors and tags need dwm1001\_twr 1.4.0 or later.
+2. Lay them along a tape measure in a zig-zag with clear line of sight, for example hub at 0 m, anchor at 1 m and 0.5 m to the left of the tape, tag at 2 m (layout and distances: `host/README.md`, *bench*). With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `host\build\istcal.exe --ble console` runs the steps on one connection. The hub, anchors and tags need dwm1001\_twr 1.4.0 or later (1.5 for low power).
 3. Run the steps (details in `host/README.md`):
 
 ```powershell
 host\build\istcal.exe --ble scan
 host\build\istcal.exe --ble track --seconds 20
-host\build\istcal.exe --ble bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0,0.05
+host\build\istcal.exe --ble bench --pos hub=0 --pos anchor=1,0.5 --pos tag=2
 host\build\istcal.exe --ble field
 host\build\istcal.exe --ble track --cal both
 ```
@@ -763,25 +793,25 @@ Build the program once with `host\build.cmd` (it needs the Visual Studio 2022 Bu
 
 What three boards can and cannot show:
 
-- **Antenna delay:** three boards are the minimum. The three taped ranges give exactly three offsets, so the answer is exact for those ranges, but a wrong tape distance or a blocked path cannot be detected. With four or more boards the spare equations expose a bad pair. Without `--dist`, the PC solves positions and delays together; that needs about 7 boards (or tags moved between runs), and with fewer it warns and keeps the factory delays.
-- **Layout:** hub and one anchor give a line. The anchor is placed on the +x axis at the measured distance.
+- **Antenna delay:** three boards are the minimum. The three taped ranges give exactly three offsets, so the answer is exact for those ranges, but a wrong tape distance or a blocked path cannot be detected. With four or more boards the spare equations expose a bad pair. Without `--pos` or `--dist` the PC refuses; `--self` solves positions and delays together, but needs about 7 boards and is far less certain.
+- **Layout:** hub and one anchor give a line. The anchor is placed on the +x axis at the measured distance. With two or more anchors, `field --x-anchor ... --y-anchor ...` picks the axes (`host/README.md`, *field*); one hub, three anchors and one tag on a floor (2D) has been run on hardware.
 - **Tracking:** with one anchor the result is one-dimensional: the tag's position along the hub-anchor line, exact even when the tag is beside the line. A second anchor gives 2D, a third 3D. `--cal both` shows each position with and without the calibration corrections; before any calibration `track` shows the ranges.
 
-The whole flow can be rehearsed with no boards at all: `host\build\istcal.exe --sim 1,1 all`.
+The whole flow can be rehearsed with no boards at all: `host\build\istcal.exe --sim 1,1 all --pos hub=0 --pos anchor=1,0.5 --pos tag=2`.
 
 ### Implementation notes
 
-- **One radio thread.** `main` owns the DW1000. The DW1000 interrupt (P0.19) only gives a semaphore that wakes it; it never touches the chip, so the vendor driver's critical sections stay empty on this single-core nRF52832. On the hub, command lines from the shell or Bluetooth reach the radio thread through a message queue, and its answers leave through a single-producer, single-consumer line queue drained by a low-priority output thread, so a slow UART (about 4 ms per line) never delays a UWB slot. No atomics or locks are used anywhere.
+- **One radio thread.** `main` owns the DW1000. The DW1000 interrupt (P0.19) only gives a semaphore that wakes it; it never touches the chip, so the vendor driver's critical sections stay empty on this single-core nRF52832. On the hub, command lines from the shell or Bluetooth reach the radio thread through a message queue, and its answers leave through a single-producer, single-consumer line queue drained by a low-priority output thread, so a slow UART (about 4 ms per line) never delays a UWB slot. The only atomics are the tag's motion state (`src/motion.c`), written on the system work queue by the accelerometer trigger and read by the radio thread.
 - **No floating point on the boards.** Responders compute their own range for the fleet metrics with integer math (one 64-bit division); the hub does the same for `@R`. Calibration and positions are solved on the PC (`host/README.md`, *Where the math runs*).
-- Source layout: `src/uwb_radio` (frames, transmit, receive, timestamps), `src/uwb_node` (the exchange engine and the anchor/tag loop), `src/hub` (command set, scheduling, output queue), `src/hub_ble` (the Nordic UART service link), `src/dw_port` (SPI, reset and IRQ port for the vendored driver). Every function is described at its declaration.
+- Source layout: `src/main.c` (boot, role, the anchor/tag `uwb` shell), `src/uwb_radio` (frames, transmit, receive, timestamps, DW1000 sleep and wake), `src/uwb_node` (the exchange engine, the anchor/tag loop, tag deep sleep and the anchors' receive-window schedule), `src/hub` (command set, scheduling, low power, output queue), `src/hub_ble` (the Nordic UART service link), `src/motion` (the tag's LIS2DH12, `moving` state, gating flag and Saleae markers), `src/dw_port` (SPI, reset and IRQ port for the vendored driver). Every function is described at its declaration.
 - Antenna delay: a board uses its stored calibration, or the nominal 16436 without one. A change (`setcal`, `cal set`, BLE settings) takes effect at once, without a reboot.
 - Positions: the hub and anchors keep theirs in flash (`cal/pos`); a tag's is held in RAM and expires 5 s after the last update unless flag 8 is set.
 - Tracking speed: one exchange with four anchors takes about 12 ms, so the default 100 ms period fits several tags; with more the hub stretches the period.
 - Flash: the hub is the tightest image; see *fleet → Flash budget* and the `-DCONFIG_TWR_HUB_BLE=n` fallback.
 - Ranging stalls during an OTA upload: nRF52 flash erases halt the CPU. Stop tracking before updating a board.
-- A tag in tracking does not hear SETCAL or SETPOS frames (except positions in the hub's response); stop tracking first.
+- A tag in tracking does not hear SETCAL, SETPOS or MOTION frames (positions, the gating state and the low power switch ride in the hub's response); stop tracking first for SETCAL.
 - The Bluetooth link is unauthenticated, like the OTA service it shares the connection with. Anyone in range can command the hub.
-- Not done yet: DW1000 deep sleep between tag polls (12 µA instead of 13 mA), TX power from OTP, and anchors re-ranging each other during tracking to detect a moved anchor.
+- Not done yet: TX power from OTP, and anchors re-ranging each other during tracking to detect a moved anchor.
 
 ### Source
 
@@ -789,7 +819,7 @@ The bundled driver is copied from [foldedtoad/dwm1001](https://github.com/folded
 
 ## Troubleshooting
 
-Build and flashing problems are below. Bluetooth OTA problems are in *Reference: overAir and the manual OTA demo → overAir troubleshooting*, and nRF Cloud release problems in *Part 4 → 4.12*.
+Build and flashing problems are below. Bluetooth OTA problems are in *Reference: overAir and the manual OTA demo → overAir troubleshooting*, and nRF Cloud release problems in *Part 4 → 4.13*.
 
 | Symptom | Fix |
 | --- | --- |
@@ -801,7 +831,7 @@ Build and flashing problems are below. Bluetooth OTA problems are in *Reference:
 | `@W dropped` lines during `track` | The link is slower than the results (UART: about 11 KB/s). Track fewer tags, or use a longer period (`uwb timing 1500 1000 1000 200`) |
 | VS Code build configuration form has no `decawave_dwm1001_dev` | Switch the board filter in the form to show all boards, not only Nordic kits |
 | Board missing from **CONNECTED DEVICES**, or **Flash** cannot find J-Link | Install SEGGER J-Link Software, make sure `JLink.exe` is on your `PATH`, and replug the USB cable |
-| `fleet_info` on overAir shows plain `ist` | The role's Software Type did not reach the image. Check the Extra CMake argument spelling (`-DoverAir_FLEET_SOFTWARE_TYPE=...`) and do a Pristine Build; or carry on and use *Part 4 → 4.8* for that board |
+| `fleet_info` on overAir shows a Software Type other than `ist` | The overAir build carried an `-DoverAir_FLEET_SOFTWARE_TYPE` argument. Remove it, do a Pristine Build and flash again; otherwise nRF Cloud does not offer the board the first-install (`ist`) release. (A role image reports `ist-hub`, `ist-anchor` or `ist-tag`, which is correct) |
 | `nrfutil sdk-manager not found` | `nrfutil install sdk-manager`, or install nRF Connect for VS Code |
 | `no nRF Connect SDK at ...` | `nrfutil sdk-manager install v3.4.0`, or set `ZEPHYR_BASE` |
 | `unknown command "build"` | `west` was run outside the wrapper without `ZEPHYR_BASE` |
