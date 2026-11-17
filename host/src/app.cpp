@@ -386,7 +386,8 @@ void print_roster(Session& s) {
     int na = static_cast<int>(s.anchors().size()), nt = static_cast<int>(s.tags().size());
     int dim = max_dim(na);
     if (dim)
-        say(std::format("  {} anchor(s), {} tag(s): calibration and tracking in {}", na, nt, dim_name(dim)));
+        say(std::format("  {} anchor(s), {} tag(s): tracking in {} with the boards flat{}", na, nt,
+                        dim_name(std::min(dim, 2)), dim > 2 ? ", in 3D with anchors at different heights" : ""));
     int hubs = 0;
     for (auto& b : s.roster) hubs += b.role == "hub";
     if (na < 1 || nt < 1 || hubs != 1)
@@ -407,7 +408,9 @@ static void identify_briefly(Session& s) {
     int na = static_cast<int>(s.anchors().size()), nt = static_cast<int>(s.tags().size());
     int dim = max_dim(na);
     say(std::format("{} boards identified: hub, {} anchor(s), {} tag(s){}", s.roster.size(), na, nt,
-                    dim ? " -> " + dim_name(dim) : ""));
+                    dim ? std::format(" -> {} with the boards flat{}", dim_name(std::min(dim, 2)),
+                                      dim > 2 ? " (3D: --layout 3d)" : "")
+                        : ""));
 }
 
 int pick_dim(Session& s, int requested, std::optional<int> n_anchors) {
@@ -805,6 +808,18 @@ std::optional<DelayResult> cmd_bench(Session& s, const Args& args) {
         return std::nullopt;
     }
     auto known = parse_dists(s, args.dist, parse_named(s, args.pos, "--pos"));
+    if (known.empty() && !args.self_cal) {
+        std::vector<std::string> eg;
+        for (size_t i = 0; i < s.roster.size(); ++i)
+            eg.push_back(std::format("--pos {}={}{}", s.roster[i].name, i, i % 2 ? ",0.5" : ""));
+        throw Abort(std::format(
+            "bench calibration needs tape-measured positions. Lay a tape on the floor or a long table, the hub "
+            "flat at 0, the other boards flat about 1 m apart, every other one 0.5 m to the left of the tape so "
+            "none lies between two others, all the same way up. Then give each board's mark and offset in "
+            "metres, e.g. {}. --dist A-B=M gives a single distance instead. (--self solves without a tape, but "
+            "needs many boards and is much less certain.)",
+            join(eg, " ")));
+    }
     std::vector<std::vector<Range>> sessions;
     if (!args.data.empty())
         sessions = load_sessions(args.data);
@@ -820,16 +835,33 @@ std::optional<DelayResult> cmd_bench(Session& s, const Args& args) {
         res = solve_delays(pstats, known, prior);
         b = res->b;
         sig = res->sigma;
-        say(std::format("\nantenna delays from {} measured distance(s) ({:+d} spare equations; the factory "
+        say(std::format("\nantenna delays from {} tape-measured distance(s) ({:+d} spare equations; the factory "
                         "value fills the rest)",
                         res->used.size(), res->spare));
-        for (auto& [p, e] : res->residual)
-            say(std::format("  residual {}-{}: {:+.1f} cm", s.name(p.first), s.name(p.second), e * 100));
+        // Each pair: the tape, the range now, and the range once the new delays are in.
+        say(std::format("  {:<20} {:>9} {:>10} {:>10} {:>9}", "pair", "tape (m)", "now (m)", "after (m)", "off (cm)"));
+        for (auto& [p, e] : res->residual) {
+            double now_m = pstats.at(p).mean;
+            double after = now_m - res->b.at(p.first) - res->b.at(p.second);
+            say(std::format("  {:<20} {:>9.3f} {:>10.3f} {:>10.3f} {:>+9.1f}", s.name(p.first) + "-" + s.name(p.second),
+                            known.at(p), now_m, after, e * 100));
+        }
+        std::vector<std::string> untied;
+        for (auto& bd : s.roster) {
+            bool tied = false;
+            for (auto& p : res->used) tied = tied || p.first == bd.addr || p.second == bd.addr;
+            if (!tied) untied.push_back(bd.name);
+        }
+        if (!untied.empty())
+            warn(std::format("no tape-measured distance for {}: keeps its factory delay", join(untied, ", ")));
         for (auto& [p, why] : res->dropped)
             warn(std::format("{}-{} not used: {}", s.name(p.first), s.name(p.second), why));
         if (res->spare < 0)
-            warn("fewer measured distances than boards: boards without a tape-measured link keep their "
-                 "factory delay. Give every board a --pos, or every pair a --dist.");
+            warn("fewer measured distances than boards: the delays are not all determined. Give every board a "
+                 "--pos (then every pair is a measured distance).");
+        else if (res->spare == 0)
+            warn("no spare distances, so a blocked or reflected pair cannot be found: give three or more boards "
+                 "a --pos");
     } else {
         int dim = pick_dim(s, args.dim);
         say(std::format("\nno --pos or --dist given: self-calibration of delays and layout together, in {}",
@@ -920,15 +952,32 @@ std::optional<Json> load_layout(const Session& s) {
 }
 
 // The fixed boards in frame order: the hub, then the anchors (the first on
-// +x, the second on the +y side, the third above). --order picks which
-// anchors come first.
-static std::vector<Board*> frame_order(Session& s, const std::vector<std::string>& names) {
+// +x, the second on the y side, the third above). --x-anchor, --y-anchor and
+// --order pick which anchors come first; the rest follow by address.
+static std::vector<Board*> frame_order(Session& s, const Args& args) {
+    std::vector<std::string> names;
+    if (!args.x_anchor.empty()) names.push_back(args.x_anchor);
+    if (!args.y_anchor.empty()) {
+        if (names.empty()) {
+            // The y anchor alone: the x anchor stays the default one.
+            for (auto b : s.anchors())
+                if (b != &s.board(args.y_anchor)) {
+                    names.push_back(b->name);
+                    break;
+                }
+        }
+        names.push_back(args.y_anchor);
+    }
+    for (auto& n : args.order)
+        if (std::find(names.begin(), names.end(), s.board(n).name) == names.end()) names.push_back(s.board(n).name);
     auto fixed = s.fixed();
     if (names.empty()) return fixed;
     std::vector<Board*> first;
     for (auto& n : names) {
         Board* b = &s.board(n);
-        if (b->role != "anchor") throw Abort(std::format("--order takes anchors; {} is a {}", b->name, b->role));
+        if (b->role != "anchor") throw Abort(std::format("the axes are set by anchors; {} is a {}", b->name, b->role));
+        if (std::find(first.begin(), first.end(), b) != first.end())
+            throw Abort(std::format("{} cannot set both the x axis and the y side", b->name));
         first.push_back(b);
     }
     std::vector<Board*> out;
@@ -948,9 +997,49 @@ static std::string off_line_note(double off) {
     return std::format(", ranges {:.1f} m short of reaching the line", -off);
 }
 
+// The flat layout as a LayoutResult, so both layouts share the reporting.
+static LayoutResult plane_layout(Session& s, const std::vector<std::vector<Range>>& sessions,
+                                 const std::vector<Board*>& fixed, const std::map<Pair, double>& tape, int side,
+                                 int dim, bool uncorrected, std::map<Pair, double>* measured) {
+    std::set<int> only;
+    std::vector<int> order;
+    for (auto b : fixed) {
+        only.insert(b->addr);
+        order.push_back(b->addr);
+    }
+    std::map<Pair, std::vector<std::pair<double, double>>> per;  // several sessions: pooled by weight
+    for (auto& ln : session_links(s, sessions, only, uncorrected))
+        per[{std::min(ln.ba, ln.bb), std::max(ln.ba, ln.bb)}].emplace_back(ln.mean, ln.var);
+    std::map<Pair, PlaneLink> links;
+    for (auto& [p, v] : per) {
+        double w = 0, m = 0;
+        for (auto& [mean, var] : v) w += 1 / var, m += mean / var;
+        links[p] = {m / w, 1 / w};
+    }
+    if (measured)
+        for (auto& [p, l] : links) (*measured)[p] = l.mean;
+    for (auto& [p, d] : tape) links[p] = {d, 0.01 * 0.01};  // held in the fit
+    if (links.empty()) throw Abort("no ranges between the fixed boards: check that they see each other");
+    PlaneResult pr;
+    try {
+        pr = solve_plane(links, order, side, [&](int a) { return s.name(a); });
+    } catch (const SolveError& e) {
+        throw Abort(std::format("field: {}", e.what()));
+    }
+    LayoutResult lay;
+    for (auto& [a, p] : pr.pos) lay.pos[Node(a)] = p;
+    for (auto& [p, e] : pr.residual) lay.residual.emplace_back(Node(p.first), Node(p.second), e);
+    lay.links = pr.links;
+    lay.unknowns = pr.unknowns;
+    lay.rms = pr.rms;
+    lay.notes = pr.notes;
+    lay.dim = dim;
+    return lay;
+}
+
 std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
     identify_briefly(s);
-    auto fixed = frame_order(s, args.order);
+    auto fixed = frame_order(s, args);
     if (args.clear) {
         say("\nclearing the stored positions:");
         for (auto b : fixed) {
@@ -963,10 +1052,16 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
         return {};
     }
     if (fixed.size() < 2) throw Abort("field calibration needs the hub and at least one identified anchor");
+    // flat: the hub and anchors lie in one plane, placed from their ranges to
+    // each other alone (tags are only a check); tracking in 2D unless --dim 3.
+    // 3d: anchors at different heights, solved in up to three dimensions.
+    const bool flat = args.layout != "3d";
     int dim = pick_dim(s, args.dim);
+    if (flat && !args.dim) dim = std::min(dim, 2);
+    if (flat && !args.z.empty()) warn("--z is for --layout 3d: in a flat layout every fixed board is at height 0");
     // On a line a tag only helps if it really is on the line; anywhere else it
     // would stretch the result, so it is left out unless the operator says so.
-    bool use_tags = !s.tags().empty() && !args.fixed_only && (dim > 1 || args.tags_on_line);
+    bool use_tags = !flat && !s.tags().empty() && !args.fixed_only && (dim > 1 || args.tags_on_line);
     std::vector<std::vector<Range>> sessions;
     if (!args.data.empty())
         sessions = load_sessions(args.data);
@@ -976,7 +1071,7 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
         sessions.push_back(run_field(s, args.rounds));
     auto stats = pair_stats(pooled(sessions));
     print_stats(s, stats);
-    auto heights = parse_heights(s, args.z);
+    auto heights = flat ? std::map<int, double>{} : parse_heights(s, args.z);
     auto known_pairs = parse_dists(s, args.dist);
     std::optional<std::set<int>> only;
     if (!use_tags) {
@@ -988,7 +1083,10 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
     std::vector<Node> order;
     for (auto b : fixed) order.push_back(Node(b->addr));
 
+    std::map<Pair, double> measured;
     auto solve = [&](bool uncorrected) {
+        if (flat) return plane_layout(s, sessions, fixed, known_pairs, args.side, dim, uncorrected,
+                                      uncorrected ? nullptr : &measured);
         auto links = session_links(s, sessions, only, uncorrected);
         if (links.empty()) throw Abort("no ranges between the fixed boards: check that they see each other");
         std::map<Node, double> hz, hint;
@@ -1024,15 +1122,19 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
     auto nth = [&](size_t i) { return fixed[std::min(i, fixed.size() - 1)]->name; };
     std::string sidey = std::format("{}y side", args.side > 0 ? "+" : "-");
     std::string conv;
-    if (dim == 1)
+    if (flat)
+        conv = fixed.size() > 2 ? std::format("{} on +x, {} on the {}, all flat", fixed[1]->name, fixed[2]->name, sidey)
+                                : std::format("{} on +x", fixed[1]->name);
+    else if (dim == 1)
         conv = std::format("{} on +x", fixed[1]->name);
     else if (dim == 2)
         conv = std::format("{} on +x, {} on the {}", fixed[1]->name, nth(2), sidey);
     else
         conv = std::format("{} on +x, {} on the {}, {} {}", fixed[1]->name, nth(2), sidey, nth(3),
                            args.up > 0 ? "above" : "below");
-    say(std::format("\nfield calibration in {}: fit rms {:.1f} cm over {} links ({:+d} spare); hub at the origin, {}",
-                    dim_name(dim), lay.rms * 100, lay.links, lay.spare(), conv));
+    say(std::format("\nfield calibration ({} layout, tracking in {}): fit rms {:.1f} cm over {} links ({:+d} spare); "
+                    "hub at the origin, {}",
+                    flat ? "flat" : "3d", dim_name(dim), lay.rms * 100, lay.links, lay.spare(), conv));
     if (lay.spare() <= 0)
         say("  (no spare ranges: the fit cannot show a bad range. A tape-measured distance or a tag in "
             "range adds a check.)");
@@ -1040,9 +1142,21 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
     auto residual = lay.residual;
     std::stable_sort(residual.begin(), residual.end(),
                      [](auto& x, auto& y) { return std::abs(std::get<2>(x)) > std::abs(std::get<2>(y)); });
-    for (size_t i = 0; i < std::min<size_t>(3, residual.size()); ++i) {
-        auto& [a, b, e] = residual[i];
-        say(std::format("  residual {}-{}: {:+.1f} cm", s.name(a.addr), s.name(b.addr), e * 100));
+    if (flat) {
+        // Every pair of fixed boards: what was measured and what the layout gives.
+        say(std::format("\n  {:<20} {:>10} {:>10} {:>9}", "pair", "range (m)", "layout (m)", "off (cm)"));
+        for (auto& [a, b, e] : residual) {
+            Pair p{std::min(a.addr, b.addr), std::max(a.addr, b.addr)};
+            double m = measured.count(p) ? measured[p] : NaN;
+            say(std::format("  {:<20} {:>10.3f} {:>10.3f} {:>+9.1f}{}", s.name(a.addr) + "-" + s.name(b.addr), m,
+                            dist(lay.pos.at(a), lay.pos.at(b)), e * 100,
+                            known_pairs.count(p) ? "  (tape)" : std::abs(e) > 0.05 ? "  check" : ""));
+        }
+    } else {
+        for (size_t i = 0; i < std::min<size_t>(3, residual.size()); ++i) {
+            auto& [a, b, e] = residual[i];
+            say(std::format("  residual {}-{}: {:+.1f} cm", s.name(a.addr), s.name(b.addr), e * 100));
+        }
     }
     std::map<std::string, Vec3> out;
     std::vector<std::string> head;
@@ -1084,6 +1198,12 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
     Json data = Json::object();
     data["time"] = local_time("%Y-%m-%d %H:%M:%S");
     data["dim"] = dim;
+    data["layout"] = flat ? "flat" : "3d";
+    if (fixed.size() > 1) data["x_anchor"] = fixed[1]->name;
+    if (fixed.size() > 2) {
+        data["y_anchor"] = fixed[2]->name;
+        data["side"] = args.side;
+    }
     data["rms_m"] = lay.rms;
     Json jd = Json::object();
     for (auto& [a, d] : s.delays()) jd[hex4(a)] = d;
@@ -2063,16 +2183,24 @@ std::shared_ptr<Link> open_link(const Args& a) {
         std::vector<SimBoard> boards;
         try {
             std::vector<int> n;
-            for (auto& v : split(a.sim, ',')) n.push_back(to_int(v));
+            bool raised = false;
+            for (auto& v : split(a.sim, ',')) {
+                if (v == "3d")
+                    raised = true;
+                else
+                    n.push_back(to_int(v));
+            }
             if (n.size() == 2)
-                boards = default_layout(std::nullopt, a.seed, n[0], n[1]);
+                boards = default_layout(std::nullopt, a.seed, n[0], n[1], raised);
             else if (n.size() == 1)
-                boards = default_layout(n[0], a.seed);
+                boards = default_layout(n[0], a.seed, std::nullopt, std::nullopt, raised);
             else
                 throw std::invalid_argument("too many numbers");
         } catch (const std::invalid_argument& e) {
             throw Abort(std::format(
-                "--sim {}: give the number of boards (3 or more), or anchors,tags such as 2,1 ({})", a.sim, e.what()));
+                "--sim {}: give the number of boards (3 or more), or anchors,tags such as 2,1, and ,3d for anchors "
+                "at different heights ({})",
+                a.sim, e.what()));
         }
         return std::make_shared<SimLink>(std::make_shared<SimHub>(boards, a.seed + 1, !a.fast));
     }
@@ -2127,17 +2255,24 @@ void dispatch(Session& s, const Args& a, const Parser& parser) {
         cmd_devices(s.devices, s.roster, a);
     } else if (c == "all") {
         say("== bench calibration ==");
-        Args b = parser.defaults("bench");
-        b.rounds = a.rounds;
-        b.data = a.data;
-        b.pos = a.pos;
-        b.dist = a.dist;
-        b.dim = a.dim;
-        cmd_bench(s, b);
+        if (a.pos.empty() && a.dist.empty()) {
+            say("no --pos or --dist: bench calibration skipped, the boards keep the delays they have");
+        } else {
+            Args b = parser.defaults("bench");
+            b.rounds = a.rounds;
+            b.data = a.data;
+            b.pos = a.pos;
+            b.dist = a.dist;
+            cmd_bench(s, b);
+        }
         say("\n== field calibration ==");
         Args f = parser.defaults("field");
         f.rounds = a.rounds;
         f.dim = a.dim;
+        f.layout = a.layout;
+        f.x_anchor = a.x_anchor;
+        f.y_anchor = a.y_anchor;
+        f.side = a.side;
         cmd_field(s, f);
         say("\n== tracking ==");
         Args t = parser.defaults("track");

@@ -68,10 +68,12 @@ struct SimBoard {
 };
 
 // One hub, then anchors, then tags. Give the counts, or just the total n (at
-// least 3), which is split about evenly. Throws std::invalid_argument.
+// least 3), which is split about evenly. The hub, anchors and tags lie flat
+// in one plane; `raised` puts the third and later anchors at other heights
+// (tags a little above the others), for 3D. Throws std::invalid_argument.
 std::vector<SimBoard> default_layout(std::optional<int> n, int seed = 1,
                                      std::optional<int> anchors = std::nullopt,
-                                     std::optional<int> tags = std::nullopt);
+                                     std::optional<int> tags = std::nullopt, bool raised = false);
 
 class SimHub {
 public:

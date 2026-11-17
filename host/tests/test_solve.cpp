@@ -395,3 +395,114 @@ TEST(ekf_1d_takes_the_line_fix) {
     CHECK(std::abs(k.position()[0] - x) < 0.08 && k.position()[1] == 0.0 && k.position()[2] == 0.0);
     CHECK(std::abs(k.s[1] - 0.4) < 0.15);  // the velocity state
 }
+
+// ---- the hub and anchors lying flat ----
+
+namespace {
+
+std::map<Pair, PlaneLink> plane_links(const std::map<int, Vec3>& pts, double noise = 0.0, Rng* rng = nullptr,
+                                      std::set<std::pair<int, int>> skip = {}) {
+    std::map<Pair, PlaneLink> out;
+    for (auto& [i, pi] : pts)
+        for (auto& [j, pj] : pts) {
+            if (!(i < j) || skip.count({i, j})) continue;
+            out[{i, j}] = {dist(pi, pj) + (rng ? rng->gauss(0, noise) : 0.0), 0.02 * 0.02};
+        }
+    return out;
+}
+
+double plane_worst(const PlaneResult& r, const std::map<int, Vec3>& pts) {
+    double w = 0;
+    for (auto& [k, p] : pts) w = std::max(w, dist(r.pos.at(k), p));
+    return w;
+}
+
+bool has_note(const std::vector<std::string>& notes, const std::string& text) {
+    for (auto& n : notes)
+        if (check::contains(n, text)) return true;
+    return false;
+}
+
+}  // namespace
+
+TEST(plane_hub_and_three_anchors_any_side) {
+    // x anchor on +x, the y anchor on -y (not on the y axis), the third on +y.
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({4.2, 0})}, {3, v3({1.5, -3.1})}, {4, v3({3.0, 2.5})}};
+    auto r = solve_plane(plane_links(pts), {1, 2, 3, 4}, -1);
+    CHECK(r.links == 6 && r.unknowns == 5 && r.spare() == 1);
+    CHECK(plane_worst(r, pts) < 1e-4);
+    CHECK(r.notes.empty());
+    // +y convention for the same boards: the mirror image.
+    auto m = solve_plane(plane_links(pts), {1, 2, 3, 4}, 1);
+    CHECK(m.pos[3][1] > 0 && m.pos[4][1] < 0);
+}
+
+TEST(plane_any_anchor_can_be_the_x_or_y_reference) {
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({4.2, 0})}, {3, v3({1.5, -3.1})}, {4, v3({3.0, 2.5})}};
+    auto r = solve_plane(plane_links(pts), {1, 4, 2, 3}, -1);  // board 4 on +x, board 2 to its right
+    double l = std::hypot(3.0, 2.5);
+    CHECK(std::abs(r.pos[4][0] - l) < 1e-4 && std::abs(r.pos[4][1]) < 1e-9);
+    CHECK(r.pos[2][1] < 0);
+    for (int a : {2, 3, 4})
+        for (int b : {1, 2, 3, 4})
+            if (a != b) CHECK(std::abs(dist(r.pos[a], r.pos[b]) - dist(pts[a], pts[b])) < 1e-4);
+}
+
+TEST(plane_noisy_with_six_anchors) {
+    Rng rng(3);
+    std::map<int, Vec3> pts{{1, v3({0, 0})},    {2, v3({6, 0})},    {3, v3({5, 4})},
+                            {4, v3({-1, 4.5})}, {5, v3({2.5, -3})}, {6, v3({7, -2})}, {7, v3({3, 6})}};
+    auto r = solve_plane(plane_links(pts, 0.02, &rng), {1, 2, 3, 4, 5, 6, 7}, 1);
+    CHECK_MSG(plane_worst(r, pts) < 0.05, std::format("{:.3f}", plane_worst(r, pts)));
+    CHECK(r.spare() == 21 - 11);
+}
+
+TEST(plane_flags_a_blocked_pair) {
+    Rng rng(5);
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({5, 0})}, {3, v3({4, 4})}, {4, v3({0.5, 3.5})}, {5, v3({2.5, -2})}};
+    auto links = plane_links(pts, 0.01, &rng);
+    links[{3, 4}].mean += 0.45;  // through a wall
+    auto r = solve_plane(links, {1, 2, 3, 4, 5}, 1);
+    std::string dbg;
+    for (auto& nn : r.notes) dbg += nn + " | ";
+    for (auto& [k, q] : r.pos) dbg += std::format("{}:({:.2f},{:.2f}) ", k, q[0], q[1]);
+    CHECK_MSG(plane_worst(r, pts) < 0.05, std::format("{:.3f} {}", plane_worst(r, pts), dbg));
+    CHECK(has_note(r.notes, "left out") && has_note(r.notes, "0003-0004 (+4"));
+    CHECK(r.spare() == 2);
+}
+
+TEST(plane_warns_when_the_y_anchor_is_on_the_x_axis) {
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({4, 0})}, {3, v3({2, 0.05})}, {4, v3({1, 3})}};
+    auto r = solve_plane(plane_links(pts), {1, 2, 3, 4}, 1, [](int a) { return std::format("b{}", a); });
+    CHECK(has_note(r.notes, "b3 is only 5 cm from the line through b1 and b2"));
+}
+
+TEST(plane_warns_about_a_mirror_it_cannot_tell) {
+    // Board 4 ranges only to the hub and the x anchor.
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({4, 0})}, {3, v3({1, 3})}, {4, v3({2, -2})}};
+    auto r = solve_plane(plane_links(pts, 0, nullptr, {{3, 4}}), {1, 2, 3, 4}, 1);
+    CHECK(has_note(r.notes, "side of the line"));
+}
+
+TEST(plane_reports_a_missing_pair) {
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({4, 0})}, {3, v3({1, 3})}};
+    CHECK_THROWS(solve_plane(plane_links(pts, 0, nullptr, {{2, 3}}), {1, 2, 3}, 1), SolveError, "cannot place 0003");
+    CHECK_THROWS(solve_plane(plane_links(pts, 0, nullptr, {{1, 2}}), {1, 2, 3}, 1), SolveError,
+                 "no ranges between 0001 and 0002");
+}
+
+TEST(plane_hub_and_one_anchor) {
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({3.3, 0})}};
+    auto r = solve_plane(plane_links(pts), {1, 2}, 1);
+    CHECK(r.unknowns == 1 && std::abs(r.pos[2][0] - 3.3) < 1e-9);
+}
+
+TEST(plane_three_flat_anchors_with_range_noise) {
+    // What used to go wrong: three anchors lying flat (they were solved in 3D).
+    for (int seed = 1; seed <= 20; ++seed) {
+        Rng rng(static_cast<uint64_t>(seed));
+        std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({4, 0})}, {3, v3({3.5, 3})}, {4, v3({0.5, 3.2})}};
+        auto r = solve_plane(plane_links(pts, 0.02, &rng), {1, 2, 3, 4}, 1);
+        CHECK_MSG(plane_worst(r, pts) < 0.08, std::format("seed {}: {:.3f}", seed, plane_worst(r, pts)));
+    }
+}

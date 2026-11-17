@@ -84,7 +84,10 @@ private:
 
     // field
     int field_rounds_ = 50;
-    bool field_flip_y_ = false;
+    int field_layout_ = 0;     // 0 flat, 1 3d
+    std::string field_x_;      // the +x anchor ("" until picked)
+    std::string field_y_;      // the anchor that sets the y side
+    int field_side_ = 0;       // 0: y anchor on +y, 1: on -y
     bool field_flip_z_ = false;
     bool field_fixed_only_ = false;
     bool field_dry_ = false;

@@ -169,15 +169,18 @@ With the boards:
    and give it a name (**Save name**); names work in every field that takes a
    board name.
 4. **Bench calibration** (once per set of boards). Open *Bench calibration
-   (antenna delays)*, lay the boards out as described in [bench](#bench), tick each
-   board in the table and enter its position in metres, then **Run bench
+   (antenna delays)* and follow the numbered steps there (also in [bench](#bench)):
+   boards flat along a tape in a zig-zag, each board ticked with its mark
+   (*along*) and its offset to the left (*left*, 0 or 0.5). Then **Run bench
    calibration**. Tick *dry run* to solve without storing. *Clear stored delays*
    undoes it.
 5. **Field calibration** (each time the hub or anchors are set up or moved). Open
-   *Field calibration (anchor positions)* and press **Run field calibration**. If
-   the map comes out mirrored, tick *second anchor on the -y side* (2D) or *third
-   anchor below* (3D) and run it again. *measured heights* takes each fixed board's
-   height (`--z`). The map redraws with the solved layout.
+   *Field calibration (anchor positions)*. Leave *flat* selected if the hub and
+   anchors lie in one plane. Pick the **anchor on +x** and the **y anchor** (any
+   other anchor, off the line from the hub to the x anchor), and say whether the y
+   anchor is on the **+y (left)** or **-y (right)** side, seen from the hub facing
+   the x anchor. Press **Run field calibration**. The map redraws with the solved
+   layout. Choose *3D* only for anchors at different heights.
 6. **Track.** Choose the calibration corrections (*on*, *off*, or *both* to see
    what the calibration is worth), a duration (0 runs until **Stop**), and the tag
    height, then press **Track**. Tags move on the map with a trail, and the
@@ -260,7 +263,7 @@ gating on, after 1.5 s (SRS-03), so its once-a-second updates don't show as stal
 | --- | --- |
 | `--ble` | Bluetooth, to the board advertising as `ist-hub`. `--ble NAME` or `--ble AA:BB:CC:DD:EE:FF` picks another. |
 | *(none)* | USB: the hub is found on the J-Link serial ports. `--port COM7` picks one. |
-| `--sim 1,1` | No hardware: a simulated hub with 1 anchor and 1 tag (`2,1` is 2D, `3,1` is 3D). |
+| `--sim 1,1` | No hardware: a simulated hub with 1 anchor and 1 tag, all flat (`2,1` and `3,1` are 2D; `3,1,3d` raises the third anchor, for 3D). |
 
 Bluetooth notes:
 
@@ -304,8 +307,8 @@ Typical session, in the order that makes sense for new boards:
 | `scan` | The hub identifies the boards in range. |
 | `track` | Tracking mode. Before any calibration it shows the ranges only. Ctrl+C stops. |
 | `track --anchor anchor=2.0` | Tracking with a tape-measured anchor position instead of a field calibration. |
-| `bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0` | Bench calibration mode: antenna delays, boards laid along a tape measure. |
-| `field` | Field calibration mode: where the hub and anchors are. |
+| `bench --pos hub=0 --pos anchor=1,0.5 --pos tag=2` | Bench calibration mode: antenna delays, boards flat along a tape measure. |
+| `field --x-anchor anchor1 --y-anchor anchor2 --side -1` | Field calibration mode: where the hub and anchors are (hub at the origin, anchor1 on +x, anchor2 on the -y side). |
 | `track --cal both` | Tracking, each position with and without the calibration corrections. |
 | `mode track` | Anything that is not a command of this program goes to the hub as typed; its raw lines are shown. |
 | `verbose on` | Show every line sent to and received from the hub. |
@@ -418,86 +421,120 @@ position, which it reports to nRF Cloud; `--dim` forces fewer dimensions.
 
 Antenna delay is a constant per board that makes every range to it read a few
 centimetres long or short. It belongs to the board, so it is calibrated once, on a
-bench, and stored on the board.
+bench, and stored on the board. Do it before the field step.
 
-Lay the boards out with clear line of sight, at least 1 m above the floor, same
-way up, 2 to 5 m apart, and give the tool their true geometry. The simplest way
-is along a tape measure:
+**Layout.** One tape measure and every board, in a zig-zag so that no board lies
+between two others:
 
-```powershell
-host\build\istcal.exe --ble bench --pos hub=0 --pos anchor=2.0 --pos tag=1.0
+1. Lay a tape on the floor or a long table. Put the hub flat at the 0 mark.
+2. Put the other boards flat at marks about 1 m apart (1, 2, 3, ...), every other
+   one 0.5 m to the left of the tape, measured square from it.
+3. Keep every board the same way up, as they will lie in the field (the delay
+   depends a little on how the antenna faces).
+4. Give each board's mark and offset: `--pos NAME=ALONG[,LEFT]` in metres.
+
+```
+0.5 m left       anchor1                 anchor3
+                    :                       :
+ tape -hub-------------------anchor2-------------------tag------
+       0 m         1 m         2 m         3 m         4 m
 ```
 
-`--pos NAME=X[,Y[,Z]]` is a board's position on the bench in metres; every pair of
-boards with a `--pos` gets its distance. `--dist hub-anchor=2.000` gives one
-distance directly. Each known distance is one equation `measured − true = b_i + b_j`
-in the boards' range offsets b; a weighted least-squares solve, with the factory
-delay as a prior, gives every board's offset, and its new delay is
-`delay + b / 4.69 mm`. Noisy links (spread above 10 cm) and links that disagree
-with the rest (above 3σ) are dropped while enough equations remain.
+```powershell
+host\build\istcal.exe --ble bench --pos hub=0 --pos anchor1=1,0.5 --pos anchor2=2 --pos anchor3=3,0.5 --pos tag=4
+```
 
-| Boards and distances | Result |
+Every pair of boards with a `--pos` gets a known distance (5 boards: 10 distances
+for 5 unknowns). Each one is one equation `measured − true = b_i + b_j` in the
+boards' range offsets b. A weighted least-squares solve, with the factory delay as
+a prior, gives every board's offset, and its new delay is `delay + b / 4.69 mm`.
+Noisy links (spread above 10 cm) and links that disagree with the rest (above 3σ)
+are dropped while enough equations remain.
+
+The result is a table, one line per pair:
+
+```
+  pair                  tape (m)    now (m)  after (m)  off (cm)
+  hub-anchor1              1.118      1.161      1.120      +0.2
+```
+
+`tape` is the true distance, `now` the measured range with the old delays, and
+`after` the range with the new ones. `after` should be within about 2 cm of `tape`.
+A pair far off is a misread mark or a blocked path: fix it and run again.
+
+| Boards with `--pos` | Result |
 | --- | --- |
-| hub, anchor, tag, all three distances known | Exact solve (3 equations, 3 unknowns) |
-| Fewer distances than boards | Boards without a known distance keep their factory delay; the tool says so |
-| 4 or more boards, all distances known | Over-determined: residuals show a wrong tape reading or a blocked path |
-| No `--pos` or `--dist` | Self-calibration: positions and delays solved together. Needs about 7 boards in 2D; with fewer the tool warns and stays near the factory values |
+| 3 | Exact solve (3 equations, 3 unknowns): no check |
+| 4 or more | Over-determined: the table shows a wrong mark or a blocked path |
+| Some boards left out | Those keep their factory delay; the tool names them |
+| None (no `--pos` or `--dist`) | Refused, with these instructions. `--self` solves the positions and delays together, but needs about 7 boards in 2D and is far less certain |
 
-On a line, a board in the middle stands between the outer two. Shift it a few
-centimetres sideways and give that offset (`--pos tag=1.0,0.05`), or use a triangle.
-
-`--dry-run` solves without storing. `--clear` removes the stored delays, back to
-uncalibrated. Run `field` again after a new bench calibration.
+`--dist hub-anchor=2.000` gives one distance directly. `--dry-run` solves without
+storing. `--clear` removes the stored delays, back to uncalibrated. Run `field`
+again after a new bench calibration.
 
 ### field
 
 Where the hub and anchors are is a property of the installation, so this runs
-each time the fixed boards are set up or moved.
+each time the fixed boards are set up or moved. The hub and every anchor range
+every other one (both directions, `--rounds` times), so the host has the distance
+between every pair of fixed boards. Those distances alone give the layout up to
+sliding, turning and mirroring. You pin those down by choosing the axes:
+
+| Board | Position | Option |
+| --- | --- | --- |
+| hub | The origin | |
+| x anchor | On the +x axis | `--x-anchor NAME` (default: the lowest address) |
+| y anchor | Anywhere off the x axis, on the +y side, or −y with `--side -1` | `--y-anchor NAME` (default: the next anchor) |
+| every other anchor | Wherever its ranges put it | |
+
++y is to your left when you stand at the hub facing the x anchor. The y anchor
+does not have to be on the y axis. It only decides which way +y points, so pick
+one well off the hub-to-x-anchor line.
 
 ```powershell
-host\build\istcal.exe --ble field
+host\build\istcal.exe --ble field --x-anchor anchor2 --y-anchor anchor3 --side -1
 ```
 
-The fixed boards range each other, and the ranges alone give the layout up to
-sliding, turning and mirroring. The order of the boards pins those down:
+**Flat layout (the default, `--layout flat`).** The hub and anchors lie in one
+plane, for example flat on the floor. The solve is:
 
-| Board | Position |
-| --- | --- |
-| hub | The origin |
-| first anchor | On the +x axis |
-| second anchor (2D, 3D) | On the +y side (`--side -1`: −y) |
-| third anchor (3D) | Above the plane of the first three (`--up -1`: below) |
+1. The hub at (0, 0), the x anchor at (d, 0), d being their range.
+2. The y anchor from its ranges to the hub and the x anchor: two mirror-image
+   points. The `--side` you gave picks one.
+3. Every other anchor the same way, from the two placed boards it ranges to that
+   are farthest apart. Its ranges to the other placed boards pick the mirror image.
+4. All positions refined together by robust weighted least squares over every pair.
+5. A range far off the others (blocked or reflected) is left out, while a spare
+   range remains to check the rest. Each anchor is then tried mirrored across the
+   line it was placed from. The tool warns if both fit about equally.
 
-"First" is by address (`anchor1`, `anchor2`, ...); `--order anchor2 anchor1` picks
-others. Stand so the result is not mirrored: seen from above, hub → first anchor →
-second anchor run counter-clockwise.
+The result is a table of every pair: measured range, the same distance in the
+layout, and the difference. Warnings name a pair that is off, a y anchor too close
+to the x axis, or ranges that do not fit a flat layout. Tags do not move the
+layout. A tag standing still in range gets a "stood at" position as a check (put
+it on a known mark). Tracking is in 2D (tags at `--tag-z` above the plane), or in
+3D with `--dim 3` (three or more anchors; tags assumed above the plane).
 
-| Dimension | Ranges among the fixed boards | Unknowns | Spare |
+| Hub + anchors | Ranges | Unknowns | Spare |
 | --- | --- | --- | --- |
-| 1D | 1 | 1 | 0 |
-| 2D | 3 | 3 | 0 |
-| 3D | 6 | 6 | 0 |
+| hub + 1 | 1 | 1 | 0 |
+| hub + 2 | 3 | 3 | 0 |
+| hub + 3 | 6 | 5 | 1 |
+| hub + 4 | 10 | 7 | 3 |
 
-With the minimum number of anchors there is no spare range, so the fit cannot show
-a bad one. Each of these adds a check:
+**3D layout (`--layout 3d`).** For anchors at different heights (three or more
+anchors). The third anchor in the order is above the plane of the first three
+(`--up -1`: below); `--order a b c` sets all three. Heights `--z NAME=M` for
+every fixed board give a level, floor-aligned frame. Do not use it for boards
+lying flat: their heights cannot be solved, and the error spills into x and y. The
+tool warns when the fixed boards are nearly in one plane.
 
-- **A tag in range.** In 2D and 3D every tag standing still adds one spare
-  equation, and the tool prints where it stood: put it on a known mark and compare.
-  In 1D a tag is only used with `--tags-on-line`, because a tag beside the line
-  would stretch the result.
-- **A tape-measured distance:** `--dist hub-anchor1=4.000` is held in the fit.
-- **Measured heights:** `--z hub=2.5 --z anchor1=2.5 ...`. In 2D the boards and
-  tags (`--tag-z`) need not be at one height. In 3D, heights for every fixed board
-  give a level, floor-aligned frame and one spare equation; without them the frame
-  is the plane of the hub and first two anchors.
-
-The result is stored on the fixed boards and in `layout.json`, together with the
-layout solved from uncorrected ranges (for `track --cal off`). The tool warns when
-the fixed boards are nearly on one line (2D) or in one plane (3D): then the last
-coordinate is poorly determined, and `--dim` one lower is the better choice.
-
-`--fixed-only` leaves the tags out. `--dry-run` solves without storing. `--clear`
-removes the stored positions.
+`--dist hub-anchor1=4.000` holds a tape-measured distance in the fit. The result
+is stored on the fixed boards and in `layout.json`, with the layout solved from
+uncorrected ranges (for `track --cal off`), the layout type and the x and y
+anchors. `--fixed-only` ranges only the hub and anchors. `--dry-run` solves
+without storing. `--clear` removes the stored positions.
 
 ## heartbeat: Memfault heartbeat to nRF Cloud
 
@@ -785,7 +822,10 @@ calibration should stay here.
 | `the antenna delays changed since the field calibration` | Run `field` again |
 | `fits 0.9 m off the line (or the ranges read long)` in 1D | The tag is beside the line (harmless), or the boards are uncalibrated |
 | `the fixed boards are nearly in one plane` | Raise or lower one anchor, or use `--dim 2` with `--z` heights |
-| Layout mirrored | `field --side -1` (2D), `--up -1` (3D), or `--order` |
+| Layout mirrored | The y anchor is on the other side: `field --side -1` (or `--side 1`). In the GUI, *+y (left)* or *-y (right)* |
+| Anchors after the y anchor in the wrong place | Was `--layout 3d` used with flat boards? Use the default flat layout. Otherwise read the pair table: a pair marked `check` is blocked or reflected |
+| `... is only N cm from the line through hub and ...` | The y anchor is almost on the x axis: pick another `--y-anchor` |
+| `bench calibration needs tape-measured positions` | Give every board's mark: see [bench](#bench) |
 | Pairs flagged `multipath?` | Clear the line of sight, raise the boards 1 m off the floor, or move them |
 | `heartbeat`: `the hub firmware has no heartbeat command` | Update the hub, anchors and tags to dwm1001_twr 1.4.0 or later |
 | `heartbeat`: `the hub sent no Memfault data` | Another gateway (the phone) collected it first, or the hub has no MDS: check that the hub runs a fleet build |

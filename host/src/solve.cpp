@@ -7,6 +7,8 @@
 #include <numeric>
 #include <set>
 
+#include "util.hpp"
+
 namespace ist {
 
 namespace {
@@ -936,6 +938,327 @@ LayoutResult solve_layout(const std::vector<LayoutLink>& links, const std::vecto
     res.rms = std::sqrt(sq / static_cast<double>(links.size()));
     res.notes = notes;
     res.dim = dim;
+    return res;
+}
+
+// --------------------------------------------------------------------------
+// The hub and anchors lying flat
+// --------------------------------------------------------------------------
+
+namespace {
+
+using P2 = std::array<double, 2>;
+
+double d2(const P2& a, const P2& b) { return std::hypot(a[0] - b[0], a[1] - b[1]); }
+
+// The two points at distance ri from pi and rj from pj (mirror images across
+// the line pi-pj), and by how much the three distances miss forming a
+// triangle (0 when they do).
+std::tuple<P2, P2, double> two_circles(const P2& pi, const P2& pj, double ri, double rj) {
+    double l = std::max(d2(pi, pj), 1e-9);
+    P2 u{(pj[0] - pi[0]) / l, (pj[1] - pi[1]) / l};
+    P2 nrm{-u[1], u[0]};
+    double a = (ri * ri - rj * rj + l * l) / (2 * l);
+    double h2 = ri * ri - a * a;
+    double gap = std::max({0.0, l - ri - rj, std::abs(ri - rj) - l});
+    double h = std::sqrt(std::max(h2, 0.0));
+    P2 base{pi[0] + a * u[0], pi[1] + a * u[1]};
+    return {P2{base[0] + h * nrm[0], base[1] + h * nrm[1]}, P2{base[0] - h * nrm[0], base[1] - h * nrm[1]}, gap};
+}
+
+P2 reflect(const P2& p, const P2& a, const P2& b) {
+    double l = std::max(d2(a, b), 1e-9);
+    P2 u{(b[0] - a[0]) / l, (b[1] - a[1]) / l};
+    double t = (p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1];
+    P2 f{a[0] + t * u[0], a[1] + t * u[1]};
+    return {2 * f[0] - p[0], 2 * f[1] - p[1]};
+}
+
+}  // namespace
+
+PlaneResult solve_plane(const std::map<Pair, PlaneLink>& all_links, const std::vector<int>& order, int side,
+                        const std::function<std::string(int)>& name_fn) {
+    const int n = static_cast<int>(order.size());
+    if (n < 2) throw SolveError("need the hub and at least one anchor");
+    auto name = [&](int k) { return name_fn ? name_fn(order[k]) : hex4(order[k]); };
+    std::map<int, int> idx;
+    for (int k = 0; k < n; ++k) idx[order[k]] = k;
+
+    // The links between the listed boards, by index.
+    struct L {
+        int i, j;
+        double mean, sg;
+        bool used = true;
+    };
+    std::vector<L> links;
+    std::map<std::pair<int, int>, size_t> at;
+    for (auto& [p, l] : all_links) {
+        if (!idx.count(p.first) || !idx.count(p.second) || p.first == p.second) continue;
+        int i = idx[p.first], j = idx[p.second];
+        if (i > j) std::swap(i, j);
+        at[{i, j}] = links.size();
+        links.push_back({i, j, l.mean, std::sqrt(std::max(l.var, 1e-8))});
+    }
+    auto link = [&](int i, int j) -> const L* {
+        auto it = at.find({std::min(i, j), std::max(i, j)});
+        return it == at.end() ? nullptr : &links[it->second];
+    };
+
+    PlaneResult res;
+    auto note = [&](std::string s) { res.notes.push_back(std::move(s)); };
+
+    // ---- Step 1: place the boards one by one.
+    std::vector<P2> p(n, P2{0, 0});
+    std::vector<std::pair<int, int>> ref(n, {-1, -1});  // the two boards each was placed from
+    const L* l01 = link(0, 1);
+    if (!l01) throw SolveError(std::format("no ranges between {} and {}: they must see each other", name(0), name(1)));
+    if (l01->mean < 0.05) throw SolveError(std::format("{} and {} are too close together", name(0), name(1)));
+    p[1] = {l01->mean, 0.0};
+    for (int k = 2; k < n; ++k) {
+        // The two placed boards with ranges to k that are farthest apart;
+        // the hub and the x anchor first, so the y anchor is placed from them.
+        int bi = -1, bj = -1;
+        double best = -1;
+        for (int i = 0; i < k; ++i)
+            for (int j = i + 1; j < k; ++j) {
+                if (!link(i, k) || !link(j, k)) continue;
+                double l = d2(p[i], p[j]) + (i == 0 && j == 1 ? 1e3 : 0.0);
+                if (l > best) best = l, bi = i, bj = j;
+            }
+        if (bi < 0 || (k == 2 && !(bi == 0 && bj == 1))) {
+            std::vector<std::string> missing;
+            for (int i = 0; i < k; ++i)
+                if (!link(i, k)) missing.push_back(name(i) + "-" + name(k));
+            throw SolveError(std::format("cannot place {}: no ranges for {}", name(k), join(missing, ", ")));
+        }
+        auto [a, b, gap] = two_circles(p[bi], p[bj], link(bi, k)->mean, link(bj, k)->mean);
+        if (gap > 0.05)
+            note(std::format("the ranges {}-{}, {}-{} and {}-{} miss forming a triangle by {:.0f} cm: one of them "
+                             "is probably blocked or reflected",
+                             name(bi), name(bj), name(bi), name(k), name(bj), name(k), gap * 100));
+        ref[k] = {bi, bj};
+        if (k == 2) {
+            // a is on the left of hub -> x anchor, i.e. +y.
+            p[k] = side >= 0 ? a : b;
+            continue;
+        }
+        // The mirror image that fits the ranges to the other placed boards.
+        double ca = 0, cb = 0;
+        int checks = 0;
+        for (int o = 0; o < k; ++o) {
+            if (o == bi || o == bj) continue;
+            if (auto lo = link(o, k)) {
+                ca += std::pow((d2(a, p[o]) - lo->mean) / lo->sg, 2);
+                cb += std::pow((d2(b, p[o]) - lo->mean) / lo->sg, 2);
+                ++checks;
+            }
+        }
+        if (!checks)
+            note(std::format("{} has ranges only to {} and {}: which side of the line between them it is on is a "
+                             "guess",
+                             name(k), name(bi), name(bj)));
+        p[k] = ca <= cb ? a : b;
+    }
+
+    // ---- Step 2: refine everything together. Parameters: x of board 1,
+    // then x and y of boards 2.. (the hub stays at the origin, board 1 on x).
+    const int npar = n == 2 ? 1 : 1 + 2 * (n - 2);
+    auto slot = [](int k, int ax) { return k == 1 ? 0 : 1 + 2 * (k - 2) + ax; };  // ax 1 only for k >= 2
+    auto pack = [&](const std::vector<P2>& q) {
+        std::vector<double> v(npar);
+        v[0] = q[1][0];
+        for (int k = 2; k < n; ++k) v[slot(k, 0)] = q[k][0], v[slot(k, 1)] = q[k][1];
+        return v;
+    };
+    auto unpack = [&](const std::vector<double>& v) {
+        std::vector<P2> q(n, P2{0, 0});
+        q[1] = {v[0], 0.0};
+        for (int k = 2; k < n; ++k) q[k] = {v[slot(k, 0)], v[slot(k, 1)]};
+        return q;
+    };
+    const double huber = 2.5;  // in standard deviations
+    auto cost_of = [&](const std::vector<P2>& q) {
+        double c = 0;
+        for (auto& l : links) {
+            if (!l.used) continue;
+            double r = std::abs(d2(q[l.i], q[l.j]) - l.mean) / l.sg;
+            c += r < huber ? r * r : 2 * huber * r - huber * huber;
+        }
+        return c;
+    };
+    auto normal = [&](const std::vector<P2>& q, Mat& jtj, std::vector<double>& jtr) {
+        jtj.assign(npar, std::vector<double>(npar, 0.0));
+        jtr.assign(npar, 0.0);
+        for (auto& l : links) {
+            if (!l.used) continue;
+            double dx = q[l.i][0] - q[l.j][0], dy = q[l.i][1] - q[l.j][1];
+            double dd = std::max(std::hypot(dx, dy), 1e-9);
+            double r = (dd - l.mean) / l.sg;
+            double w = std::abs(r) < huber ? 1.0 : huber / std::abs(r);
+            std::vector<std::pair<int, double>> g;
+            for (auto [k, sg] : {std::make_pair(l.i, 1.0), std::make_pair(l.j, -1.0)}) {
+                if (k == 0) continue;
+                g.emplace_back(slot(k, 0), sg * dx / dd / l.sg);
+                if (k >= 2) g.emplace_back(slot(k, 1), sg * dy / dd / l.sg);
+            }
+            for (auto& [a, ga] : g) {
+                jtr[a] += w * ga * r;
+                for (auto& [b, gb] : g) jtj[a][b] += w * ga * gb;
+            }
+        }
+    };
+    auto refine = [&](std::vector<P2> q) {
+        double lam = 1e-3;
+        for (int it = 0; it < 100; ++it) {
+            Mat jtj;
+            std::vector<double> jtr;
+            normal(q, jtj, jtr);
+            double c0 = cost_of(q);
+            bool better = false;
+            for (int t = 0; t < 12 && !better; ++t) {
+                Mat a = jtj;
+                for (int i = 0; i < npar; ++i) a[i][i] += lam * (jtj[i][i] + 1e-6);
+                std::vector<double> neg(npar);
+                for (int i = 0; i < npar; ++i) neg[i] = -jtr[i];
+                std::vector<double> step;
+                try {
+                    step = solve(a, neg);
+                } catch (const SolveError&) {
+                    lam *= 10;
+                    continue;
+                }
+                auto v = pack(q);
+                for (int i = 0; i < npar; ++i) v[i] += step[i];
+                auto tq = unpack(v);
+                double c1 = cost_of(tq);
+                if (c1 < c0) {
+                    better = true;
+                    q = tq;
+                    lam = std::max(lam / 3, 1e-9);
+                    if (c0 - c1 < 1e-10) return q;
+                } else {
+                    lam *= 10;
+                }
+            }
+            if (!better) break;
+        }
+        return q;
+    };
+    p = refine(p);
+
+    // A range far off the others (blocked or reflected) is left out while at
+    // least one spare range remains to check the rest.
+    auto n_used = [&] {
+        int c = 0;
+        for (auto& l : links) c += l.used ? 1 : 0;
+        return c;
+    };
+    auto sumsq = [&](const std::vector<P2>& q, double* worst_z) {
+        double c = 0, wz = 0;
+        for (auto& l : links) {
+            if (!l.used) continue;
+            double z = std::abs(l.mean - d2(q[l.i], q[l.j])) / l.sg;
+            c += z * z;
+            wz = std::max(wz, z);
+        }
+        if (worst_z) *worst_z = wz;
+        return c;
+    };
+    std::vector<std::string> left_out;
+    while (n_used() - npar >= 2) {
+        double wz;
+        sumsq(p, &wz);
+        if (wz < 4.0) break;
+        // Leave out, in turn, each range, and keep the one whose removal
+        // leaves the others most consistent.
+        L* pick = nullptr;
+        double best_c = 0;
+        std::vector<P2> best_p;
+        for (auto& l : links) {
+            if (!l.used) continue;
+            std::vector<int> deg(n, 0);
+            for (auto& m : links)
+                if (m.used && &m != &l) ++deg[m.i], ++deg[m.j];
+            if (deg[l.i] < 2 || deg[l.j] < 2) continue;
+            l.used = false;
+            auto q = refine(p);
+            double c = sumsq(q, nullptr);
+            l.used = true;
+            if (!pick || c < best_c) pick = &l, best_c = c, best_p = q;
+        }
+        if (!pick || best_c > 0.5 * sumsq(p, nullptr)) break;  // no single range explains it
+        pick->used = false;
+        p = best_p;
+        left_out.push_back(std::format("{}-{} ({:+.0f} cm)", name(pick->i), name(pick->j),
+                                       (pick->mean - d2(p[pick->i], p[pick->j])) * 100));
+    }
+
+    // ---- Step 3: a board placed from two others could be the mirror image
+    // across the line between them. Try each flip; keep it if it fits better,
+    // and say so when the two fit about equally well.
+    for (int k = 3; k < n; ++k) {
+        auto [i, j] = ref[k];
+        auto q = p;
+        q[k] = reflect(p[k], p[i], p[j]);
+        q = refine(q);
+        if (d2(q[k], p[k]) < 0.25) continue;  // came back: no second solution
+        double c_now = cost_of(p), c_alt = cost_of(q);
+        if (c_alt < c_now - 1e-9) {
+            std::swap(p, q);
+            std::swap(c_now, c_alt);
+        }
+        if (c_alt - c_now < 9.0)
+            note(std::format("{} could also be the mirror image across the line {}-{} (the ranges fit both about "
+                             "as well): check its position, or move it farther from that line",
+                             name(k), name(i), name(j)));
+    }
+    if (n > 2 && p[2][1] * side < 0)  // keep the convention (refinement never flips it, but be sure)
+        for (auto& q : p) q[1] = -q[1];
+
+    // ---- Results and checks.
+    double sq = 0;
+    for (auto& l : links) {
+        double e = l.mean - d2(p[l.i], p[l.j]);
+        res.residual[{std::min(order[l.i], order[l.j]), std::max(order[l.i], order[l.j])}] = e;
+        if (!l.used) continue;
+        sq += e * e;
+        if (std::abs(e) > 0.05 && std::abs(e) > 3 * l.sg)
+            note(std::format("the range {}-{} disagrees with the others by {:+.0f} cm: blocked or reflected line "
+                             "of sight?",
+                             name(l.i), name(l.j), e * 100));
+    }
+    if (!left_out.empty())
+        note(std::format("left out, far off the other ranges (blocked or reflected line of sight?): {}",
+                         join(left_out, ", ")));
+    res.links = n_used();
+    res.unknowns = npar;
+    res.rms = res.links ? std::sqrt(sq / static_cast<double>(res.links)) : 0.0;
+    if (n > 2) {
+        double off = std::abs(p[2][1]);
+        if (off < std::max(0.20, 0.10 * p[1][0]))
+            note(std::format("{} is only {:.0f} cm from the line through {} and {}: the y direction is poorly "
+                             "defined. Pick another anchor for +y/-y, or move it farther off that line",
+                             name(2), off * 100, name(0), name(1)));
+    }
+    if (res.spare() > 0 && res.rms > 0.08)
+        note(std::format("the ranges do not fit a flat layout well (rms {:.0f} cm): if the boards are not all in "
+                         "one plane use --layout 3d, otherwise look for a blocked pair",
+                         res.rms * 100));
+    {
+        Mat jtj;
+        std::vector<double> jtr;
+        normal(p, jtj, jtr);
+        try {
+            Mat cov = inverse(jtj);
+            res.sigma[order[0]] = 0.0;
+            res.sigma[order[1]] = std::sqrt(std::max(cov[0][0], 0.0));
+            for (int k = 2; k < n; ++k)
+                res.sigma[order[k]] =
+                    std::sqrt(std::max(cov[slot(k, 0)][slot(k, 0)] + cov[slot(k, 1)][slot(k, 1)], 0.0));
+        } catch (const SolveError&) {
+        }
+    }
+    for (int k = 0; k < n; ++k) res.pos[order[k]] = {p[k][0], p[k][1], 0.0};
     return res;
 }
 

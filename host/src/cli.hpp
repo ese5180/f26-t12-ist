@@ -37,6 +37,9 @@ struct Args {
     bool push = false;
     bool fixed_only = false;
     bool tags_on_line = false;
+    std::string layout = "flat";        // field: "flat" (one plane) or "3d"
+    std::string x_anchor, y_anchor;     // field: the anchors that set the axes
+    bool self_cal = false;              // bench: no tape, delays and layout together
     std::optional<std::string> cmd;
     std::vector<std::string> name, forget, gating;  // devices
     std::string anchor_lp;   // track, lowpower: "on", "off" or "" (leave the hub's setting)

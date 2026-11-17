@@ -43,12 +43,12 @@ Vec3 SimBoard::where(std::optional<double> t) const {
 }
 
 // Anchor places, in the order they are used. One anchor: a line along x. Two:
-// a plane. The third is raised, so three span all three dimensions.
+// a plane. Raised (3D), the third is higher, so three span all three dimensions.
 static const Vec3 ANCHOR_SPOTS[] = {{4.0, 0.0, 1.0}, {4.0, 3.0, 1.0}, {0.0, 3.0, 2.2},
                                     {2.0, 4.5, 1.6}, {5.5, 1.5, 1.0}, {-1.5, 1.5, 2.0}};
 
 std::vector<SimBoard> default_layout(std::optional<int> n, int seed, std::optional<int> anchors,
-                                     std::optional<int> tags) {
+                                     std::optional<int> tags, bool raised) {
     if (!anchors || !tags) {
         if (!n || *n < 3) throw std::invalid_argument("simulate at least 3 boards (hub, anchor, tag)");
         tags = std::max(1, (*n - 1) / 2);
@@ -66,6 +66,7 @@ std::vector<SimBoard> default_layout(std::optional<int> n, int seed, std::option
             b.pos = {0.0, 0.0, 1.0};
         } else if (b.role == "anchor") {
             b.pos = ANCHOR_SPOTS[(i - 1) % 6];
+            if (!raised) b.pos[2] = 1.0;
         } else {
             int k = i - na - 1;
             double w = 0.6 + 0.1 * i;
@@ -73,7 +74,7 @@ std::vector<SimBoard> default_layout(std::optional<int> n, int seed, std::option
                 b.pos = {1.2 + 0.9 * k, 0.0, 1.0};
                 b.motion = std::array<double, 5>{2.0, 0.0, 1.2 + 0.2 * (i % 3), 0.0, w};
             } else {
-                b.pos = {1.2 + 0.9 * k, 1.0 + 0.6 * (k % 2), na == 2 ? 1.0 : 1.3};
+                b.pos = {1.2 + 0.9 * k, 1.0 + 0.6 * (k % 2), raised && na > 2 ? 1.3 : 1.0};
                 double rad = 0.8 + 0.2 * (i % 3);
                 b.motion = std::array<double, 5>{2.0, 1.5, rad, rad, w};
             }

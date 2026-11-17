@@ -18,6 +18,7 @@
 
 #include <array>
 #include <compare>
+#include <functional>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -190,5 +191,34 @@ struct LayoutOptions {
 // Throws SolveError.
 LayoutResult solve_layout(const std::vector<LayoutLink>& links, const std::vector<Node>& order,
                           const std::map<Node, double>& heights, const LayoutOptions& opt = {});
+
+// ---- the hub and anchors lying flat, from their distances alone ----
+
+struct PlaneLink {
+    double mean = 0;  // measured distance (m), delay-corrected
+    double var = 0;   // its variance (m^2)
+};
+
+struct PlaneResult {
+    std::map<int, Vec3> pos;          // z = 0 for every board
+    std::map<Pair, double> residual;  // measured - fitted distance (m)
+    std::map<int, double> sigma;      // rough position uncertainty per board (m)
+    std::vector<std::string> notes;   // warnings, in words (board addresses as %04x)
+    double rms = 0;
+    int links = 0;
+    int unknowns = 0;
+    int spare() const { return links - unknowns; }
+};
+
+// Positions of boards that all lie in one plane, from the distance between
+// every pair. order[0] (the hub) is the origin; order[1] lies on +x;
+// order[2] is on the +y side (side -1: -y), not necessarily on the y axis.
+// Each further board is placed from its distances to two boards already
+// placed, the mirror image chosen by its distances to the others, and then
+// all positions are refined together by robust weighted least squares.
+// Throws SolveError when a board cannot be placed (a missing pair).
+// `name` turns an address into the board's name for the notes.
+PlaneResult solve_plane(const std::map<Pair, PlaneLink>& links, const std::vector<int>& order, int side = 1,
+                        const std::function<std::string(int)>& name = {});
 
 }  // namespace ist

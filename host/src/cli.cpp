@@ -119,7 +119,8 @@ std::vector<Opt> global_opts() {
         {{"--port"}, Kind::Value, "PORT", "the hub's USB serial port (default: find it)", false,
          [](Args& a, const std::string& v) { a.port = v; }},
         {{"--sim"}, Kind::Value, "N",
-         "no hardware: simulate N boards, or ANCHORS,TAGS (1,1 is 1D; 2,1 is 2D; 3,1 is 3D)", false,
+         "no hardware: simulate N boards, or ANCHORS,TAGS (1,1 is 1D; 2,1 is 2D), all flat; add ,3d for "
+         "anchors at different heights (3,1,3d is 3D)", false,
          [](Args& a, const std::string& v) { a.sim = v; }},
         {{"-v", "--verbose"}, Kind::Flag, "", "show every line sent to and received from the hub", false,
          [](Args& a, const std::string&) { a.verbose = true; }},
@@ -197,6 +198,9 @@ std::vector<Cmd> build_commands() {
                                 "tape-measured distance, e.g. hub-anchor=2.000 (repeat)"));
         b.opts.push_back(float_opt("--prior-sigma", &Args::prior_sigma, "PRIOR_SIGMA",
                                    "trust in the factory delay, as range in metres (default 0.05)"));
+        b.opts.push_back(flag("--self", &Args::self_cal,
+                              "no tape: solve the delays and the bench layout together (needs many boards; "
+                              "a tape layout is far better)"));
         b.opts.push_back(dim_opt());
         b.opts.push_back(int_opt("--side", &Args::side, "{1,-1}", "", {1, -1}, true));
         b.opts.push_back(flag("--dry-run", &Args::dry_run, "solve but store nothing"));
@@ -205,18 +209,32 @@ std::vector<Cmd> build_commands() {
     }
     {
         Cmd f{"field", {"layout"}, "field calibration mode: where the hub and anchors are", ranging_opts(), {}};
+        f.opts.push_back({{"--layout"}, Kind::Value, "{flat,3d}",
+                          "flat (default): the hub and anchors lie in one plane, e.g. flat on a floor or "
+                          "table; 3d: anchors at different heights",
+                          false, [](Args& a, const std::string& v) {
+                              choose<std::string>(v, {"flat", "3d"}, v);
+                              a.layout = v;
+                          }});
+        f.opts.push_back({{"--x-anchor"}, Kind::Value, "NAME",
+                          "the anchor that sets the +x axis (default: the lowest address)", false,
+                          [](Args& a, const std::string& v) { a.x_anchor = v; }});
+        f.opts.push_back({{"--y-anchor"}, Kind::Value, "NAME",
+                          "the anchor that sets the y direction: anywhere off the x axis, on the +y side "
+                          "(--side -1: the -y side). Default: the next anchor by address",
+                          false, [](Args& a, const std::string& v) { a.y_anchor = v; }});
+        f.opts.push_back(int_opt("--side", &Args::side, "{1,-1}",
+                                 "1: the y anchor is on the +y side (default); -1: on the -y side", {1, -1}));
         f.opts.push_back(dim_opt());
         f.opts.push_back(multi("--order", &Args::order, "ANCHOR",
-                               "which anchors define the axes: first on +x, second on the +y side, "
-                               "third above (default: by address)"));
-        f.opts.push_back(append("--z", &Args::z, "NAME=M", "measured height of a board (repeat)"));
+                               "the anchors that set the axes, in order: +x, the y side, (3d) above. "
+                               "--x-anchor and --y-anchor are the same for the first two"));
+        f.opts.push_back(append("--z", &Args::z, "NAME=M", "3d: measured height of a board (repeat)"));
         f.opts.push_back(float_opt("--tag-z", &Args::tag_z, "TAG_Z",
-                                   "tag height in metres (2D: fixed; 3D: starting value)"));
+                                   "tag height in metres above the hub (2D: fixed; 3D: starting value)"));
         f.opts.push_back(append("--dist", &Args::dist, "A-B=M", "tape-measured distance to hold in the fit (repeat)"));
-        f.opts.push_back(int_opt("--side", &Args::side, "{1,-1}",
-                                 "mirror convention: second anchor on +y (default) or -y", {1, -1}));
         f.opts.push_back(int_opt("--up", &Args::up, "{1,-1}",
-                                 "3D mirror convention: third anchor above (default) or below", {1, -1}));
+                                 "3d: the third anchor is above (default) or below the others", {1, -1}));
         f.opts.push_back(flag("--fixed-only", &Args::fixed_only, "range and use only the hub and anchors"));
         f.opts.push_back(flag("--tags-on-line", &Args::tags_on_line,
                               "1D: the tags stand on the hub-anchor line, so use their ranges"));
@@ -275,6 +293,16 @@ std::vector<Cmd> build_commands() {
               [](Args& x) { x.seconds = 10; }};
         a.opts.push_back(append("--pos", &Args::pos, "NAME=X[,Y[,Z]]", "as for bench"));
         a.opts.push_back(append("--dist", &Args::dist, "A-B=M", "as for bench"));
+        a.opts.push_back({{"--layout"}, Kind::Value, "{flat,3d}", "as for field", false,
+                          [](Args& x, const std::string& v) {
+                              choose<std::string>(v, {"flat", "3d"}, v);
+                              x.layout = v;
+                          }});
+        a.opts.push_back({{"--x-anchor"}, Kind::Value, "NAME", "as for field", false,
+                          [](Args& x, const std::string& v) { x.x_anchor = v; }});
+        a.opts.push_back({{"--y-anchor"}, Kind::Value, "NAME", "as for field", false,
+                          [](Args& x, const std::string& v) { x.y_anchor = v; }});
+        a.opts.push_back(int_opt("--side", &Args::side, "{1,-1}", "as for field", {1, -1}));
         a.opts.push_back(dim_opt());
         a.opts.push_back(float_opt("--seconds", &Args::seconds, "SECONDS", "tracking time (default 10)"));
         c.push_back(a);

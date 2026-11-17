@@ -27,9 +27,10 @@ struct Rig {
     std::unique_ptr<Session> s;
 };
 
-Rig session(const fs::path& dir, int anchors, int tags, const std::string& cmd = "test", int seed = 1) {
+Rig session(const fs::path& dir, int anchors, int tags, const std::string& cmd = "test", int seed = 1,
+            bool raised = false) {
     Rig r;
-    r.hub = std::make_shared<SimHub>(default_layout(std::nullopt, seed, anchors, tags), seed + 1);
+    r.hub = std::make_shared<SimHub>(default_layout(std::nullopt, seed, anchors, tags, raised), seed + 1);
     r.s = std::make_unique<Session>(std::make_shared<SimLink>(r.hub), dir, cmd);
     return r;
 }
@@ -114,11 +115,13 @@ std::vector<fs::path> dirs_ending(const fs::path& dir, const std::string& suffix
 TEST(scan_identifies_and_reports_the_dimension) {
     TempDir tmp;
     Capture cap;
-    for (auto [anchors, text] : std::vector<std::pair<int, std::string>>{{1, "1D"}, {2, "2D"}, {3, "3D"}, {5, "3D"}}) {
+    for (auto [anchors, text] : std::vector<std::pair<int, std::string>>{{1, "1D"}, {2, "2D"}, {3, "2D"}, {5, "2D"}}) {
         auto r = session(tmp / std::to_string(anchors), anchors, 1);
         r.s->identify();
         CHECK(r.s->roster.size() == static_cast<size_t>(anchors + 2));
-        CHECK(contains(cap.out(), "tracking in " + text));
+        auto o = cap.out();
+        CHECK(contains(o, "tracking in " + text) && contains(o, "with the boards flat"));
+        CHECK(contains(o, "in 3D with anchors at different heights") == (anchors >= 3));
         CHECK(pick_dim(*r.s, 0) == std::min(anchors, 3));
         CHECK((r.s->hub_mode() ==
                std::vector<std::string>{"idle", std::to_string(std::min(anchors, 3)), std::to_string(anchors), "1"}));
@@ -194,11 +197,22 @@ TEST(bench_calibration_from_positions_along_a_tape) {
     for (auto& b : r.hub->boards) CHECK_MSG(std::abs((b.true_delay - b.delay) * M_PER_DTU) < 0.015, b.role);
 }
 
-TEST(bench_without_tape_attempts_and_warns) {
+TEST(bench_without_tape_says_what_to_measure) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 2, 1);
+    CHECK_THROWS(cmd_bench(*r.s, args("bench")), Abort, "--pos hub=0");
+    for (auto& b : r.hub->boards) CHECK(b.delay == ANT_DELAY_NOMINAL);
+}
+
+TEST(bench_self_calibration_attempts_and_warns) {
     TempDir tmp;
     Capture cap;
     auto r = session(tmp, 1, 1);
-    cmd_bench(*r.s, args("bench", [](Args& a) { a.dry_run = true; }));
+    cmd_bench(*r.s, args("bench", [](Args& a) {
+                  a.dry_run = true;
+                  a.self_cal = true;
+              }));
     auto e = cap.err();
     CHECK(contains(e, "links for") && contains(e, "prior"));
     for (auto& b : r.hub->boards) CHECK(b.delay == ANT_DELAY_NOMINAL);  // --dry-run stores nothing
@@ -218,10 +232,14 @@ TEST(bench_clear_goes_back_to_uncalibrated) {
 
 static void field_calibration_and_tracking(int anchors, int tags, int dim) {
     TempDir tmp;
-    auto r = session(tmp, anchors, tags);
+    bool raised = dim == 3;  // anchors at different heights; otherwise all flat
+    auto r = session(tmp, anchors, tags, "test", 1, raised);
     auto& s = *r.s;
     bench_with_tape(s, *r.hub);
-    auto pos = cmd_field(s, args("field", [](Args& a) { a.rounds = 60; }));
+    auto pos = cmd_field(s, args("field", [&](Args& a) {
+                             a.rounds = 60;
+                             if (raised) a.layout = "3d";
+                         }));
     for (auto b : s.fixed()) {
         CHECK_MSG(dist(pos[b->name], truth(*r.hub, r.hub->board(b->addr))) < 0.06, b->name);
         CHECK(b->has_pos);  // stored on the board
@@ -241,6 +259,7 @@ static void field_calibration_and_tracking(int anchors, int tags, int dim) {
 
 TEST(field_calibration_and_tracking_1d) { field_calibration_and_tracking(1, 1, 1); }
 TEST(field_calibration_and_tracking_2d) { field_calibration_and_tracking(2, 2, 2); }
+TEST(field_calibration_and_tracking_3_flat_anchors) { field_calibration_and_tracking(3, 2, 2); }
 TEST(field_calibration_and_tracking_3d) { field_calibration_and_tracking(3, 2, 3); }
 TEST(field_calibration_and_tracking_4_anchors) { field_calibration_and_tracking(4, 1, 3); }
 
@@ -260,22 +279,18 @@ TEST(one_dimension_ignores_a_tag_beside_the_line) {
     for (auto& row : rows) CHECK(row.pos[1] == 0 && row.pos[2] == 0);
 }
 
-TEST(forced_lower_dimension_with_boards_in_one_plane) {
+TEST(flat_layout_is_the_default_for_boards_in_one_plane) {
     TempDir tmp;
     Capture cap;
-    auto r = session(tmp, 3, 1);
-    r.hub->boards[3].pos = {0.0, 3.0, 1.0};  // third anchor level with the others
-    r.hub->boards[4].pos = {1.2, 1.0, 1.0};
+    auto r = session(tmp, 3, 1);  // all flat
     bench_with_tape(*r.s, *r.hub);
     cmd_field(*r.s, args("field", [](Args& a) {
                   a.rounds = 40;
+                  a.layout = "3d";
                   a.dry_run = true;
               }));
-    CHECK(contains(cap.err(), "in one plane"));
-    auto pos = cmd_field(*r.s, args("field", [](Args& a) {
-                             a.rounds = 40;
-                             a.dim = 2;
-                         }));
+    CHECK(contains(cap.err(), "in one plane"));  // 3d on flat boards: z is undetermined
+    auto pos = cmd_field(*r.s, args("field", [](Args& a) { a.rounds = 40; }));
     CHECK(load_layout(*r.s)->at("dim").as_int() == 2);
     for (auto b : r.s->fixed()) CHECK(dist_dim(pos[b->name], r.hub->board(b->addr).pos, 2) < 0.05);
     auto rows = cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 3; }));
@@ -295,6 +310,60 @@ TEST(field_order_picks_the_axes) {
                          }));
     CHECK(std::abs(pos["anchor2"][1]) < 1e-9 && std::abs(pos["anchor2"][0] - 5.0) < 0.05);
     CHECK(pos["anchor1"][1] > 0);
+}
+
+// The setup the field step is built for: hub and three anchors flat on the
+// floor, the operator picks the x anchor and says on which side the y anchor is.
+TEST(field_flat_with_chosen_x_and_y_anchors) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 3, 1);
+    auto& hb = r.hub->boards;
+    // hub at (0,0); anchors anywhere on the floor, none on an axis.
+    hb[0].pos = {0.0, 0.0, 0.0};
+    hb[1].pos = {1.0, 3.5, 0.0};   // anchor1
+    hb[2].pos = {4.5, 0.6, 0.0};   // anchor2: the one picked for +x
+    hb[3].pos = {3.0, -2.5, 0.0};  // anchor3
+    hb[4].pos = {2.0, 1.0, 0.0};
+    hb[4].motion.reset();
+    bench_with_tape(*r.s, *r.hub);
+    // Rotate the truth into the frame: anchor2 on +x.
+    double th = std::atan2(0.6, 4.5);
+    auto frame = [&](const Vec3& p) {
+        return Vec3{p[0] * std::cos(th) + p[1] * std::sin(th), -p[0] * std::sin(th) + p[1] * std::cos(th), 0.0};
+    };
+    // anchor3 is to the right of the hub->anchor2 line: the -y side.
+    auto pos = cmd_field(*r.s, args("field", [](Args& a) {
+                             a.rounds = 60;
+                             a.x_anchor = "anchor2";
+                             a.y_anchor = "anchor3";
+                             a.side = -1;
+                         }));
+    for (int i = 1; i <= 3; ++i) {
+        auto name = std::format("anchor{}", i);
+        CHECK_MSG(dist(pos[name], frame(hb[static_cast<size_t>(i)].pos)) < 0.05, name);
+    }
+    auto o = cap.out();
+    CHECK(contains(o, "anchor2 on +x, anchor3 on the -y side, all flat"));
+    CHECK(contains(o, "layout (m)"));  // every pair, measured against the layout
+    auto lay = load_layout(*r.s);
+    CHECK(lay->at("layout").as_string() == "flat" && lay->at("dim").as_int() == 2);
+    CHECK(lay->at("x_anchor").as_string() == "anchor2" && lay->at("y_anchor").as_string() == "anchor3");
+    // The tag check lands where the tag is.
+    CHECK(contains(o, "tag stood at"));
+    // Wrong side given: the mirror image, anchor1 and anchor3 swap sides.
+    auto m = cmd_field(*r.s, args("field", [](Args& a) {
+                           a.rounds = 30;
+                           a.x_anchor = "anchor2";
+                           a.y_anchor = "anchor3";
+                           a.dry_run = true;
+                       }));
+    CHECK(m["anchor3"][1] > 0 && m["anchor1"][1] < 0);
+    CHECK_THROWS(cmd_field(*r.s, args("field", [](Args& a) {
+                     a.x_anchor = "anchor2";
+                     a.y_anchor = "anchor2";
+                 })),
+                 Abort, "both the x axis and the y side");
 }
 
 // ---- tracking with and without calibration ----
@@ -469,7 +538,7 @@ TEST(console_runs_commands_on_one_connection) {
     });
     auto [o, e] = cap.read();
     CHECK(contains(o, "tracking in 1D") && contains(o, "@M idle 1 1 1"));
-    CHECK(contains(o, "bench calibration mode") && contains(o, "field calibration in 1D"));
+    CHECK(contains(o, "bench calibration mode") && contains(o, "field calibration (flat layout, tracking in 1D"));
     CHECK(contains(o, "uncorrected") && contains(o, "@D field"));
     CHECK(contains(o, "unknown command") && contains(o, "hub mode: idle"));
     CHECK(contains(e, "unrecognized arguments: --bogus"));
@@ -487,6 +556,9 @@ TEST(cli_all_sim) {
         CHECK_MSG(cli({"--sim", spec, "--fast", "--out", tmp.path().string(), "all", "--rounds", "20", "--seconds", "2"}) == 0,
                   spec);
     }
+    TempDir tmp;
+    CHECK(cli({"--sim", "3,1,3d", "--fast", "--out", tmp.path().string(), "all", "--layout", "3d", "--rounds", "20",
+               "--seconds", "2"}) == 0);
 }
 
 TEST(cli_old_command_names_and_errors) {
@@ -497,7 +569,8 @@ TEST(cli_old_command_names_and_errors) {
         v.insert(v.end(), more.begin(), more.end());
         return v;
     };
-    CHECK(cli(with({"delay", "--rounds", "10", "--dry-run"})) == 0);
+    CHECK(cli(with({"delay", "--rounds", "10", "--dry-run", "--self"})) == 0);
+    CHECK(cli(with({"bench", "--rounds", "10"})) == 1);  // no tape
     CHECK(cli(with({"layout", "--rounds", "10", "--dry-run"})) == 0);
     CHECK(cli(with({"status"})) == 0);
     CHECK(cli(with({"field", "--dim", "3"})) == 1);

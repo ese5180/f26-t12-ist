@@ -266,7 +266,8 @@ App::App(GuiOptions opts) : opts_(std::move(opts)) {
         if (link_kind_ == 2) sim_ = opts_.link->target;
         ctl_->connect(*opts_.link);
         if (opts_.demo) {
-            run("field --rounds 20");
+            bool raised = opts_.link->kind == LinkSpec::Kind::Sim && opts_.link->target.find("3d") != std::string::npos;
+            run(raised ? "field --rounds 20 --layout 3d" : "field --rounds 20");
             run("track");
             demo_queued_ = true;
         }
@@ -405,7 +406,8 @@ void App::toolbar(const Snapshot& s) {
         ImGui::InputTextWithHint("##sim", "anchors,tags", &sim_);
         if (ImGui::BeginItemTooltip()) {
             ImGui::TextUnformatted("No hardware: a simulated hub with ANCHORS,TAGS boards.\n"
-                                   "1,1 tracks along a line, 2,1 in a plane, 3,1 in space.");
+                                   "All boards flat: 1,1 tracks along a line, 2,1 and 3,1 in a plane.\n"
+                                   "3,1,3d raises the third anchor, to track in space.");
             ImGui::EndTooltip();
         }
     }
@@ -670,22 +672,26 @@ void App::controls(const Snapshot& s) {
 
     // ---- bench ----
     if (section("Bench calibration (antenna delays)", false)) {
-        ImGui::TextWrapped("Lay the boards out with clear line of sight and enter where each stands, in metres "
-                           "(e.g. along a tape). Boards left unticked keep their factory delay.");
+        ImGui::TextWrapped(
+            "Once per set of boards, before the field step.\n"
+            "1. Lay a tape measure on the floor or a long table; the hub goes flat at the 0 mark.\n"
+            "2. Put the other boards flat at marks about 1 m apart, every other one 0.5 m to the left of the "
+            "tape, so that no board lies between two others.\n"
+            "3. All boards the same way up, as they will lie in the field.\n"
+            "4. Tick every board and enter its mark (along) and its offset to the left (0 or 0.5).\n"
+            "5. Run. The table it prints should show 'after' within about 2 cm of 'tape'.");
         if (all.empty()) ImGui::TextDisabled("scan first");
-        if (!all.empty() && ImGui::BeginTable("bench", 5, ImGuiTableFlags_SizingStretchProp)) {
+        if (!all.empty() && ImGui::BeginTable("bench", 3, ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("board", ImGuiTableColumnFlags_WidthStretch, 1.6f);
-            ImGui::TableSetupColumn("x", ImGuiTableColumnFlags_WidthStretch, 1);
-            ImGui::TableSetupColumn("y", ImGuiTableColumnFlags_WidthStretch, 1);
-            ImGui::TableSetupColumn("z", ImGuiTableColumnFlags_WidthStretch, 1);
-            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 0);
+            ImGui::TableSetupColumn("along (m)", ImGuiTableColumnFlags_WidthStretch, 1);
+            ImGui::TableSetupColumn("left (m)", ImGuiTableColumnFlags_WidthStretch, 1);
             ImGui::TableHeadersRow();
             for (auto b : all) {
                 ImGui::PushID(b->name.c_str());
                 auto& e = bench_pos_[b->name];
                 ImGui::TableNextColumn();
                 ImGui::Checkbox(label_of(b).c_str(), &e.first);
-                for (int i = 0; i < 3; ++i) {
+                for (int i = 0; i < 2; ++i) {
                     ImGui::TableNextColumn();
                     ImGui::BeginDisabled(!e.first);
                     ImGui::SetNextItemWidth(-1);
@@ -694,23 +700,25 @@ void App::controls(const Snapshot& s) {
                     ImGui::PopID();
                     ImGui::EndDisabled();
                 }
-                ImGui::TableNextColumn();
                 ImGui::PopID();
             }
             ImGui::EndTable();
         }
+        int ticked = 0;
+        for (auto b : all) ticked += bench_pos_[b->name].first ? 1 : 0;
+        if (!all.empty() && ticked < 3)
+            ImGui::TextColored({1.0f, 0.75f, 0.3f, 1.0f}, "Tick at least 3 boards (all of them is best).");
         ImGui::SetNextItemWidth(S(110));
         ImGui::InputInt("rounds##bench", &bench_rounds_, 10);
         bench_rounds_ = std::clamp(bench_rounds_, 1, 1000);
         ImGui::Checkbox("dry run (store nothing)##bench", &bench_dry_);
         ImGui::SetNextItemWidth(-1);
         ImGui::InputTextWithHint("##benchx", "more options, e.g. --dist hub-anchor=2.000", &bench_extra_);
-        if (button("Run bench calibration", ready, {full, 0})) {
+        if (button("Run bench calibration", ready && (ticked >= 2 || !trim(bench_extra_).empty()), {full, 0})) {
             std::string l = std::format("bench --rounds {}", bench_rounds_);
             for (auto b : all) {
                 auto& e = bench_pos_[b->name];
-                if (e.first)
-                    l += std::format(" --pos {}={},{},{}", b->name, num(e.second[0]), num(e.second[1]), num(e.second[2]));
+                if (e.first) l += std::format(" --pos {}={},{}", b->name, num(e.second[0]), num(e.second[1]));
             }
             if (bench_dry_) l += " --dry-run";
             if (!trim(bench_extra_).empty()) l += " " + trim(bench_extra_);
@@ -732,24 +740,75 @@ void App::controls(const Snapshot& s) {
 
     // ---- field ----
     if (section("Field calibration (anchor positions)", false)) {
-        ImGui::TextWrapped("The hub and anchors range each other to find where they stand: hub at the origin, "
-                           "first anchor on +x, second on the +y side, third above.");
+        ImGui::TextWrapped(
+            "Put the hub and anchors where they will stay. The hub is the origin. Pick the anchor that sets "
+            "the +x direction, and a second anchor anywhere off that line that sets which way +y is. Every "
+            "pair of boards ranges the others; the layout follows from those distances alone.");
+        ImGui::RadioButton("flat (all in one plane)", &field_layout_, 0);
+        ImGui::SameLine();
+        ImGui::RadioButton("3D (different heights)", &field_layout_, 1);
+        help_marker("Flat: the hub and anchors lie on the floor, a table or one level; tags are tracked in 2D. "
+                    "3D: anchors at different heights (three or more anchors), tags tracked in 3D.");
+        // Default picks: the first two anchors by address.
+        auto known = [&](const std::string& n) {
+            for (auto b : anchors)
+                if (b->name == n) return true;
+            return false;
+        };
+        if (!known(field_x_)) field_x_ = anchors.empty() ? "" : anchors[0]->name;
+        if (!known(field_y_) || field_y_ == field_x_) {
+            field_y_.clear();
+            for (auto b : anchors)
+                if (b->name != field_x_) {
+                    field_y_ = b->name;
+                    break;
+                }
+        }
+        auto pick = [&](const char* label, std::string& v, const std::string& other) {
+            const Board* cur = nullptr;
+            for (auto b : anchors)
+                if (b->name == v) cur = b;
+            ImGui::SetNextItemWidth(S(170));
+            if (ImGui::BeginCombo(label, cur ? label_of(cur).c_str() : "-")) {
+                for (auto b : anchors) {
+                    if (b->name == other) continue;
+                    if (ImGui::Selectable(label_of(b).c_str(), b->name == v)) v = b->name;
+                }
+                ImGui::EndCombo();
+            }
+        };
+        if (anchors.empty()) ImGui::TextDisabled("scan first");
+        pick("anchor on +x", field_x_, "");
+        if (field_y_ == field_x_) field_y_.clear();
+        if (anchors.size() >= 2) {
+            pick("y anchor", field_y_, field_x_);
+            help_marker("Any anchor off the hub-to-x-anchor line; it does not have to be on the y axis. The farther "
+                        "from that line, the better the y direction is defined.");
+            ImGui::TextUnformatted("the y anchor is:");
+            ImGui::SameLine();
+            ImGui::RadioButton("+y (left)", &field_side_, 0);
+            ImGui::SameLine();
+            ImGui::RadioButton("-y (right)", &field_side_, 1);
+            help_marker("Stand at the hub facing the x anchor: +y is to your left, -y to your right.");
+        }
         ImGui::SetNextItemWidth(S(110));
         ImGui::InputInt("rounds##field", &field_rounds_, 10);
         field_rounds_ = std::clamp(field_rounds_, 1, 1000);
-        ImGui::Checkbox("second anchor on the -y side", &field_flip_y_);
-        ImGui::Checkbox("third anchor below (3D)", &field_flip_z_);
-        ImGui::Checkbox("fixed boards only (leave the tags out)", &field_fixed_only_);
-        ImGui::Checkbox("measured heights", &field_heights_);
-        help_marker("Heights of the fixed boards in metres (--z). In 3D, heights for every fixed board give a "
-                    "level, floor-aligned frame.");
-        if (field_heights_) {
-            if (fixed.empty()) ImGui::TextDisabled("scan first");
-            for (auto b : fixed) {
-                ImGui::PushID(b->name.c_str());
-                ImGui::SetNextItemWidth(S(110));
-                ImGui::InputFloat(label_of(b).c_str(), &field_z_[b->name], 0.1f, 0.5f, "%.3f");
-                ImGui::PopID();
+        ImGui::Checkbox("fixed boards only (no tag check)", &field_fixed_only_);
+        help_marker("Tags do not move the layout; a still tag in range gets a 'stood at' position as a check.");
+        if (field_layout_ == 1) {
+            ImGui::Checkbox("third anchor below the others", &field_flip_z_);
+            ImGui::Checkbox("measured heights", &field_heights_);
+            help_marker("Heights of the fixed boards in metres (--z). Heights for every fixed board give a level, "
+                        "floor-aligned frame.");
+            if (field_heights_) {
+                if (fixed.empty()) ImGui::TextDisabled("scan first");
+                for (auto b : fixed) {
+                    ImGui::PushID(b->name.c_str());
+                    ImGui::SetNextItemWidth(S(110));
+                    ImGui::InputFloat(label_of(b).c_str(), &field_z_[b->name], 0.1f, 0.5f, "%.3f");
+                    ImGui::PopID();
+                }
             }
         }
         ImGui::Checkbox("dry run (store nothing)##field", &field_dry_);
@@ -757,11 +816,16 @@ void App::controls(const Snapshot& s) {
         ImGui::InputTextWithHint("##fieldx", "more options, e.g. --dist hub-anchor1=4.0", &field_extra_);
         if (button("Run field calibration", ready, {full, 0})) {
             std::string l = std::format("field --rounds {}", field_rounds_);
-            if (field_flip_y_) l += " --side -1";
-            if (field_flip_z_) l += " --up -1";
+            if (field_layout_ == 1) l += " --layout 3d";
+            if (!field_x_.empty()) l += " --x-anchor " + field_x_;
+            if (!field_y_.empty()) l += " --y-anchor " + field_y_;
+            if (field_side_ == 1) l += " --side -1";
             if (field_fixed_only_) l += " --fixed-only";
-            if (field_heights_)
-                for (auto b : fixed) l += std::format(" --z {}={}", b->name, num(field_z_[b->name]));
+            if (field_layout_ == 1) {
+                if (field_flip_z_) l += " --up -1";
+                if (field_heights_)
+                    for (auto b : fixed) l += std::format(" --z {}={}", b->name, num(field_z_[b->name]));
+            }
             if (field_dry_) l += " --dry-run";
             if (!trim(field_extra_).empty()) l += " " + trim(field_extra_);
             run(l);
