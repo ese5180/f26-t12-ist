@@ -64,12 +64,12 @@ We have communicated with:
 
 ### Software Requirements Specification
 
-| ID     | Requirement                                                                                                                                                                                                                                         |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SRS-01 | The local application shall publish at least 10 distinct position updates per second per tag, including device ID, measurement timestamp, and stage coordinates. Exception (MOT-09): while the hub's motion gating is on, a still tag may report once per second, returning to 10 per second within one second of moving. |
-| SRS-02 | The operator interface shall display each tag's assigned label and current position on a calibrated stage map.                                                                                                                                      |
+| ID     | Requirement                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SRS-01 | The local application shall publish at least 10 distinct position updates per second per tag, including device ID, measurement timestamp, and stage coordinates. Exception (MOT-09): while the hub's motion gating is on, a still tag may report once per second, returning to 10 per second within one second of moving.                                                                                      |
+| SRS-02 | The operator interface shall display each tag's assigned label and current position on a calibrated stage map.                                                                                                                                                                                                                                                                                                 |
 | SRS-03 | The application shall mark a tag's position as stale within 100 ms after its measurement age exceeds 500 ms and exclude stale positions from any automated-control output. Exception (MOT-09): while the hub's motion gating is on and the tag's last report flags it as still, the limit is the still polling period plus 500 ms (1.5 s by default); a motion report from the tag ends the exception at once. |
-| SRS-04 | The system shall report each embedded device's ID, firmware version, and uptime to the selected device-management platform at least once every 60 seconds while internet access is available, without requiring internet access for local tracking. |
+| SRS-04 | The system shall report each embedded device's ID, firmware version, and uptime to the selected device-management platform at least once every 60 seconds while internet access is available, without requiring internet access for local tracking.                                                                                                                                                            |
 
 (3.5.1) Draw and describe your bootloading process. Answer the following questions:
 
@@ -152,3 +152,94 @@ Everything is under `CONFIG_TWR_MOTION` (`dwm1001_twr/Kconfig`, on for tags and 
 - `trk_miss()` stays silent for the slots a still tag agreed to skip (`skip_left`), so a gated tag produces no false misses.
 
 **Shared:** [`dwm1001_twr/src/uwb_radio.h`](dwm1001_twr/src/uwb_radio.h) defines the frame type `UWB_MOTION` and the `UWB_MF_*` / `UWB_RESP_GATE` flags; `uwb_sleep()` / `uwb_wake()` in `uwb_radio.c` drive the DW1000-awake marker, and `uwb_radio_init()` wakes a DW1000 left asleep by a reboot. `fleet/src/fleet_management.c` reports `uwb_moving` and `motion_events` in the Memfault heartbeat.
+
+## 3.8 Concept Refinement
+
+Let’s take your IoT Venture concept further and explore more implementation details and product pricing.
+
+### Concept Review & Refresh
+
+Read through your Concept Development submission.
+
+(3.8.1) Update your concept as needed in the following sections (if no changes, paste your prior work):
+
+### Description
+
+Our product, is a wireless positioning system designed to help theater staff accurately place stage props and set pieces. Our system will track the positions of stage props and provide the real time positioning through a graphical interface.  This will help the people to locate the tagged stage props in real time, minimize the impact of the visible floor markings on the stage and reduce the setup time. Our system is formed by the multiple DWM1001 devices. Four DWM1001 devices will be used as the anchors, and they will be fixed around the stage to provide positioning references. One DWM1001 device will be used as UWB listener, and it will collects positioning data for display. The multiple DWM1001 devices will be used as tags, and it will be attached to stage props for positioning.
+
+### Product Function
+
+Our product will provide a way to track props on a stage:
+
+- Anchors: Four fixed anchors around the stage to provide positioning references.
+- Tags: Attached to stage props for positioning.
+- UWB Listener: Collects positioning data for displa
+- User Interface: Show the current position of the piece relative to ideal on a bluetooth device.
+- Multiple APIs: OSC (Open Sound Control), PSN (PosiStageNet), Art-Net, sACN (ANSI E1.31), Custom Integrations (Available Upon Request)
+
+### Target Market & Demographics
+
+Our target user is technical designers for theater. The purchasers would be producers/production managers in theaters.
+Our product will be deployed in theaters or other performance spaces.
+The earned income of broadway + non-profit theaters in the US in 2026 is 3.75 billion ([Statista](https://www.statista.com/topics/1299/theatre-and-broadway))
+I expect that we can capture only a small part of the market, maybe 1% or less. Many small theaters would not want to invest in a system like this, and many larger theaters would use a different system. The goal is to create a system that will not break the bank, but still be useful for smaller theaters.
+There are a decent number of competitors in the space, such as [BlackTrax](https://cast-soft.com/blacktrax/), [Martin Audio](https://martin-audio.com/products/electronics/stagetracker-ii), and [Follow Me](https://follow-me.com/).
+
+### Stakeholders
+
+We have communicated with:
+
+- Kyle Amick, Director of Production, Temple University School of Theater, Film and Media Arts
+- Megan Lampron, Assistant Production Manager, Walnut Street Theater
+
+### System-Level Diagrams
+
+![1790560825286](image/README/1790560825286.png)![1790560840461](image/README/1790560840461.png)
+
+### Security Requirements Specification
+
+| ID     | Requirement                                                               |
+| ------ | ------------------------------------------------------------------------- |
+| SEC-01 | User data shall not be easily tracked from transactions.                  |
+| SEC-02 | User identifiable data collect shall not be tampered with or intercepted. |
+| SEC-03 | Messages from tampered systems shall be ignored.                          |
+| SEC-04 | All key information shall be stored in a secure hardware region.          |
+
+### Hardware Requirements Specification
+
+| ID     | Requirement                                                                                                                                                |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HRS-01 | Any wireless link should operate in an environment heavily congested by cell phones (Avoid WiFi, Bluetooth, and cellular bands).                           |
+| HRS-02 | Any wireless link should not transmit on any frequencies commonly used by wireless microphones, such as 470-608 MHz, 614-616 MHz, and 653-657 MHz.         |
+| HRS-03 | The tracking hardware shall support simultaneous operation of at least four uniquely identified mobile tags throughout the defined 15 m by 15 m test area. |
+| HRS-04 | The installed tracking system shall achieve horizontal position error of at most 1 ft for at least 95% of samples.                                         |
+| HRS-05 | Each mobile tag shall operate for at least four hours on one battery set or charge.                                                                        |
+| HRS-06 | The system shall work in a dark/blackout environment.                                                                                                      |
+| HRS-07 | Any external on-the-fly control should follow the DMX512 specification.                                                                                    |
+
+### Software Requirements Specification
+
+| ID     | Requirement                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SRS-01 | The local application shall publish at least 10 distinct position updates per second per tag, including device ID, measurement timestamp, and stage coordinates. Exception (MOT-09): while the hub's motion gating is on, a still tag may report once per second, returning to 10 per second within one second of moving.                                                                                      |
+| SRS-02 | The operator interface shall display each tag's assigned label and current position on a calibrated stage map.                                                                                                                                                                                                                                                                                                 |
+| SRS-03 | The application shall mark a tag's position as stale within 100 ms after its measurement age exceeds 500 ms and exclude stale positions from any automated-control output. Exception (MOT-09): while the hub's motion gating is on and the tag's last report flags it as still, the limit is the still polling period plus 500 ms (1.5 s by default); a motion report from the tag ends the exception at once. |
+| SRS-04 | The system shall report each embedded device's ID, firmware version, and uptime to the selected device-management platform at least once every 60 seconds while internet access is available, without requiring internet access for local tracking.                                                                                                                                                            |
+
+### Power Budget
+
+(3.8.2) Create a rough power budget for your end device.
+
+[https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
+
+(3.8.3) Create a detailed Bill of Materials for the physical elements of your product.
+
+[https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
+
+(3.8.4) Estimate the software costs of operation in your product.
+
+[https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
+
+(3.8.5) Complete your product’s financial model, including a pricing strategy and sale price.
+
+[https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
