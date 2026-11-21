@@ -194,7 +194,7 @@ We have communicated with:
 
 ### System-Level Diagrams
 
-![1790560825286](image/README/1790560825286.png)![1790560840461](image/README/1790560840461.png)
+![1795231418553](image/README/1795231418553.png)![1795231421385](image/README/1795231421385.png)
 
 ### Security Requirements Specification
 

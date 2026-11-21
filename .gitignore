@@ -81,3 +81,6 @@ host/build/
 # Written by tools/make_nrfcloud_csv.ps1 (board hardware IDs)
 nrfcloud_devices.csv
 .pytest_cache/
+
+# Ignore firmware directory
+/firmware/
