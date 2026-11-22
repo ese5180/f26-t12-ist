@@ -916,3 +916,391 @@ TEST(console_printouts_use_the_users_device_names) {
     CHECK(pos.count("anchor1"));  // the saved layout keeps the roster names
     CHECK(load_layout(*r.s)->at("boards").contains("anchor1"));
 }
+
+// ---- target placement: guidance in the track loop, record mode, capture ----
+
+namespace {
+
+// A simulated link that remembers every guide line it is sent, and when
+// (the hub's time).
+struct SentLink : SimLink {
+    using SimLink::SimLink;
+    std::vector<std::pair<double, std::string>> guides;
+
+protected:
+    void do_send(const std::string& cmd) override {
+        if (cmd.starts_with("guide ")) guides.emplace_back(hub->t, cmd);
+        SimLink::do_send(cmd);
+    }
+};
+
+// Two anchors and `tags` still tags, with exact antenna delays and no range
+// failures, so the tracked position is the true one to a couple of centimetres.
+struct Guided {
+    std::shared_ptr<SimHub> hub;
+    std::shared_ptr<SentLink> link;
+    std::unique_ptr<Session> s;
+    int tag = 0;
+    std::string hwid;
+    std::vector<std::string> anchors;  // --anchor name=x,y at the true positions
+
+    Vec3 where() const { return truth(*hub, hub->board(tag)); }
+    void aim(double x, double y, double tol = 0.05, const std::string& scene = "act1") const {
+        Target t;
+        t.hwid = hwid;
+        t.name = "tag";
+        t.x = x;
+        t.y = y;
+        t.tolerance = tol;
+        s->scenes.set_target(scene, t);
+        s->scenes.select(scene);
+    }
+    void run(double seconds) const {
+        cmd_track(*s, args("track", [&](Args& a) {
+                      a.seconds = seconds;
+                      a.anchor = anchors;
+                  }));
+    }
+};
+
+Guided guided(const fs::path& dir, int tags = 1) {
+    Guided g;
+    g.hub = std::make_shared<SimHub>(default_layout(std::nullopt, 1, 2, tags, false), 2);
+    g.hub->fail_rate = 0;
+    g.hub->outlier_rate = 0;
+    for (auto& b : g.hub->boards) {
+        b.motion.reset();
+        b.true_delay = b.delay;
+    }
+    g.link = std::make_shared<SentLink>(g.hub);
+    g.s = std::make_unique<Session>(g.link, dir, "test");
+    g.s->identify(3, true);
+    g.tag = g.s->tags()[0]->addr;
+    g.hwid = g.s->tags()[0]->hwid;
+    for (auto a : g.s->anchors()) {
+        Vec3 p = truth(*g.hub, g.hub->board(a->addr));
+        g.anchors.push_back(std::format("{}={:.3f},{:.3f}", a->name, p[0], p[1]));
+    }
+    return g;
+}
+
+// Calls `f(cycle)` as each of the tag's cycles is reported, before the host
+// has handled it (so guide_of still shows what the previous cycle sent).
+void each_cycle(Guided& g, const std::function<void(int)>& f) {
+    int tag = g.tag;
+    g.s->on_message = [tag, f](const Message& m) {
+        auto k = as_simple(m, 'K');
+        if (k && k->fields.size() >= 2 && to_int(k->fields[1], 16) == tag) f(to_int(k->fields[0]));
+    };
+}
+
+void write_text(const fs::path& p, const std::string& text) { std::ofstream(p, std::ios::binary) << text; }
+
+bool near_eq(double a, double b, double tol = 1e-6) { return std::abs(a - b) < tol; }
+
+int x_level(int byte) { return (byte >> 2) & 3; }  // led1_green: push upstage (+x)
+
+}  // namespace
+
+TEST(track_sends_guidance_for_a_tag_with_a_target) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    Vec3 p = g.where();
+    g.aim(p[0] + 1.5, p[1]);  // 1.5 m upstage of the tag
+    std::vector<int> bytes;   // what the tag was last told, each cycle
+    each_cycle(g, [&](int c) {
+        if (c < 30) g.hub->board(g.tag).pos[0] += 0.05;  // walked there over three seconds
+        if (auto b = g.hub->guide_of(g.tag)) bytes.push_back(*b);
+    });
+    g.run(6);
+    CHECK(bytes.size() > 40);
+    // The error is target minus fix: upstage, so led1_green and never led0_red.
+    CHECK(x_level(bytes.front()) == 1 && (bytes.front() & 0x03) == 0);
+    // Slow when far, then medium, then fast as the tag closes in, then dark.
+    auto first = [&](auto pred) {
+        for (size_t i = 0; i < bytes.size(); ++i)
+            if (pred(bytes[i])) return static_cast<int>(i);
+        return 1 << 20;
+    };
+    int slow = first([](int b) { return x_level(b) == 1 && !(b & 3); });
+    int medium = first([](int b) { return x_level(b) == 2 && !(b & 3); });
+    int fast = first([](int b) { return x_level(b) == 3 && !(b & 3); });
+    int dark = first([](int b) { return b == 0x00; });
+    CHECK_MSG(slow < medium && medium < fast && fast < dark, std::format("{} {} {} {}", slow, medium, fast, dark));
+    CHECK(bytes.back() == 0x00);
+    CHECK(first([](int b) { return b == 0xFF || b == 0xFE; }) == 1 << 20);
+}
+
+TEST(track_sends_lost_byte_when_the_fix_is_untrusted) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    Vec3 p = g.where();
+    g.aim(p[0] + 2, p[1]);
+    std::map<int, int> at;  // the byte the tag had been given by the start of cycle c
+    each_cycle(g, [&](int c) {
+        if (c == 20) g.hub->fail_rate = 1.0;  // every range lost: the filter still guesses a position
+        if (c == 40) g.hub->fail_rate = 0.0;
+        if (auto b = g.hub->guide_of(g.tag)) at[c] = *b;
+    });
+    g.run(6);
+    for (int c = 5; c <= 18; ++c) CHECK_MSG(at.at(c) != 0xFF, std::to_string(c));
+    for (int c = 24; c <= 39; ++c) CHECK_MSG(at.at(c) == 0xFF, std::to_string(c));
+    for (int c = 45; c <= 58; ++c) CHECK_MSG(at.at(c) != 0xFF, std::to_string(c));
+    // The test of trust itself: no accepted range, or older than SRS-03 allows.
+    CHECK(!fix_trusted(TagFix{{}, 1.0, 0}, 1.0, 0.5));
+    CHECK(fix_trusted(TagFix{{}, 1.0, 2}, 1.4, 0.5));
+    CHECK(!fix_trusted(TagFix{{}, 1.0, 2}, 1.6, 0.5));
+    // The window is longer for a still, gated tag (its polling period plus 0.5 s).
+    CHECK(near_eq(g.s->fix_stale_after(g.tag), 0.5));
+    g.s->hub_gating[g.tag] = true;
+    g.s->hub_moving[g.tag] = false;
+    CHECK(near_eq(g.s->fix_stale_after(g.tag), 1.5));
+    g.s->hub_moving[g.tag] = true;
+    CHECK(near_eq(g.s->fix_stale_after(g.tag), 0.5));
+
+    // Losing the fix also loses the hysteresis: a tag that was dark on its mark
+    // and comes back 1.24 tolerances off must be told so, not left dark by the
+    // band it was in before the gap.
+    auto h = guided(tmp / "gap");
+    h.hub->noise = 0;
+    Vec3 q = h.where();
+    h.aim(q[0], q[1]);
+    std::map<int, int> seen;
+    each_cycle(h, [&](int c) {
+        if (c == 20) h.hub->fail_rate = 1.0;
+        if (c == 25) h.hub->board(h.tag).pos[0] -= 0.062;  // nudged while nobody could see it
+        if (c == 40) h.hub->fail_rate = 0.0;
+        if (auto b = h.hub->guide_of(h.tag)) seen[c] = *b;
+    });
+    cmd_track(*h.s, args("track", [&](Args& a) {
+                  a.seconds = 6;
+                  a.anchor = h.anchors;
+                  a.no_ekf = true;  // the fix itself, with none while the ranges are lost
+              }));
+    for (int c = 8; c <= 18; ++c) CHECK_MSG(seen.at(c) == 0x00, std::to_string(c));
+    for (int c = 24; c <= 39; ++c) CHECK_MSG(seen.at(c) == 0xFF, std::to_string(c));
+    CHECK(seen.at(44) == 0x0C);  // upstage, fast
+}
+
+TEST(track_snap_off_sends_zero_twice_then_stops) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    Vec3 p = g.where();
+    g.aim(p[0] + 3, p[1] + 2);  // far, so a zero is never the byte of a tag on its mark
+    size_t cleared = 0, back = 0, deselected = 0;
+    each_cycle(g, [&](int c) {
+        if (c == 20) {
+            cleared = g.link->guides.size();
+            g.s->scenes.clear_target("act1", g.hwid);
+        }
+        if (c == 35) {
+            back = g.link->guides.size();
+            g.aim(p[0] + 3, p[1] + 2);
+        }
+        if (c == 50) {
+            deselected = g.link->guides.size();
+            g.s->scenes.select("");
+        }
+    });
+    g.run(8);
+    auto& sent = g.link->guides;
+    auto zero = [&](size_t i) { return sent[i].second.ends_with(" 00"); };
+    CHECK(cleared > 0 && back == cleared + 2 && deselected > back);
+    CHECK(zero(cleared) && zero(cleared + 1));  // exactly two, then silence until a target is back
+    for (size_t i = back; i < deselected; ++i) CHECK(!zero(i));
+    CHECK(sent.size() == deselected + 2);  // deselected: two zeros, and nothing after
+    CHECK(zero(deselected) && zero(deselected + 1));
+}
+
+TEST(track_keepalive_at_least_every_second) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    Vec3 p = g.where();
+    g.aim(p[0] + 3, p[1] + 2);  // held still, far off the mark: the byte never changes
+    g.run(5);
+    auto& sent = g.link->guides;
+    CHECK(sent.size() >= 4);   // at least one a second ...
+    CHECK(sent.size() <= 12);  // ... but not one a cycle
+    for (size_t i = 1; i < sent.size(); ++i)
+        CHECK_MSG(sent[i].first - sent[i - 1].first <= 1.05, std::format("{} -> {}", sent[i - 1].first, sent[i].first));
+}
+
+TEST(track_turns_gating_off_for_an_off_mark_tag) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    cmd_devices(g.s->devices, g.s->roster, PARSER.parse({"devices", "--gating", "tag=on"}));
+    g.hub->board(g.tag).gated = true;  // it comes up gated, as devices.json asks
+    Vec3 p = g.where();
+    g.aim(p[0] + 2, p[1]);
+    std::map<int, bool> gated;
+    each_cycle(g, [&](int c) {
+        gated[c] = g.hub->board(g.tag).gated;
+        if (c == 30) g.aim(p[0], p[1], 0.2);      // moved onto its mark
+        if (c == 60) g.aim(p[0] + 2, p[1], 0.2);  // and knocked off it again
+    });
+    g.run(9);
+    for (int c = 8; c <= 29; ++c) CHECK_MSG(!gated.at(c), std::to_string(c));  // placing: the full 10 Hz
+    for (int c = 45; c <= 59; ++c) CHECK_MSG(gated.at(c), std::to_string(c));   // on the mark: devices.json again
+    for (int c = 75; c <= 88; ++c) CHECK_MSG(!gated.at(c), std::to_string(c));  // off it: full rate again
+
+    // A dark axis stays dark through the band between the tolerance and 1.5 of
+    // it, so a tag 1.24 tolerances off can still be sent 0x00. It is not on its
+    // mark, and still needs the full rate.
+    auto h = guided(tmp / "band");
+    h.hub->noise = 0;
+    cmd_devices(h.s->devices, h.s->roster, PARSER.parse({"devices", "--gating", "tag=on"}));
+    Vec3 q = h.where();
+    h.aim(q[0], q[1]);
+    std::map<int, bool> gated2;
+    std::map<int, int> seen;
+    each_cycle(h, [&](int c) {
+        if (c == 0) h.hub->board(h.tag).gated = true;
+        if (c == 30) h.hub->board(h.tag).pos[0] -= 0.062;
+        gated2[c] = h.hub->board(h.tag).gated;
+        if (auto b = h.hub->guide_of(h.tag)) seen[c] = *b;
+    });
+    cmd_track(*h.s, args("track", [&](Args& a) {
+                  a.seconds = 8;
+                  a.anchor = h.anchors;
+                  a.no_ekf = true;
+              }));
+    CHECK(gated2.at(25));                                                           // on its mark: devices.json
+    for (int c = 36; c <= 79; ++c) CHECK_MSG(seen.at(c) == 0x00, std::to_string(c));  // dark in the band ...
+    for (int c = 45; c <= 79; ++c) CHECK_MSG(!gated2.at(c), std::to_string(c));      // ... but placing
+}
+
+TEST(capture_in_record_mode_writes_the_fix) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    Vec3 p = g.where();
+    g.aim(9, 9, 0.1);  // somewhere else, with a tolerance of its own
+    g.s->mark_mode = MarkMode::Record;
+    each_cycle(g, [&](int c) {
+        if (c == 5) g.hub->press_button(g.tag);
+    });
+    g.run(3);
+    auto t = g.s->scenes.target_for("act1", g.hwid);
+    CHECK(t && std::abs(t->x - p[0]) < 0.06 && std::abs(t->y - p[1]) < 0.06);
+    CHECK(t && near_eq(t->tolerance, 0.1));  // a tolerance already set is kept
+    int marked = 0;
+    for (auto& [at, line] : g.link->guides) marked += line.ends_with(" fe");
+    CHECK(marked == 3);  // a single packet can be dropped
+    CHECK(contains(cap.out(), "mark recorded"));
+    // It is on disk, not only in memory.
+    SceneStore again;
+    again.load(tmp / "scenes.json");
+    auto t2 = again.target_for("act1", g.hwid);
+    CHECK(t2 && near_eq(t2->x, t->x));
+}
+
+TEST(capture_in_track_mode_changes_nothing) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    g.aim(9, 9, 0.1);
+    CHECK(g.s->mark_mode == MarkMode::Track);  // the default
+    each_cycle(g, [&](int c) {
+        if (c == 5) g.hub->press_button(g.tag);
+    });
+    g.run(3);
+    auto t = g.s->scenes.target_for("act1", g.hwid);
+    CHECK(t && near_eq(t->x, 9) && near_eq(t->y, 9) && near_eq(t->tolerance, 0.1));
+    std::string out = cap.out();
+    auto at = out.find("ignored");
+    CHECK(at != std::string::npos && out.find("ignored", at + 1) == std::string::npos);  // one line, once
+    CHECK(!contains(out, "mark recorded"));
+    for (auto& [when, line] : g.link->guides) CHECK(!line.ends_with(" fe"));
+}
+
+TEST(capture_refused_without_scene_or_fix) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    Session& s = *g.s;
+    auto refused = [&](const std::string& why) {
+        bool wrote = capture_mark(s, g.tag);
+        std::string err = cap.err();
+        auto t = s.scenes.target_for("act1", g.hwid);
+        return !wrote && contains(err, why) && (!t || near_eq(t->x, 9));
+    };
+    CHECK(refused("no scene is selected"));
+    g.aim(9, 9);
+    CHECK(refused("no current position"));  // nothing tracked yet
+    s.track_t = 2.0;
+    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 2.0, 0};  // a guess: every range rejected
+    CHECK(refused("no accepted range"));
+    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 1.0, 2};  // a second old
+    CHECK(refused("stale"));
+    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 1.8, 2};
+    CHECK(capture_mark(s, g.tag));
+    auto t = s.scenes.target_for("act1", g.hwid);
+    CHECK(t && near_eq(t->x, 1.0) && near_eq(t->y, 1.0));
+}
+
+TEST(capture_stamps_an_unstamped_file) {
+    TempDir tmp;
+    Capture cap;
+    // The frame in use: the field calibration's layout, and the hub's calibration id.
+    write_text(tmp / "layout.json", R"({"dim":2,"time":"2026-11-22 12:00:00","rms_m":0.021,"boards":{}})");
+    auto hub = std::make_shared<SimHub>(default_layout(std::nullopt, 1, 2, 1, false), 2);
+    hub->hub().cal_id = 20261116;
+    Session s(std::make_shared<SimLink>(hub), tmp, "test");
+    s.identify(3, true);
+    int tag = s.tags()[0]->addr;
+    std::string hwid = s.tags()[0]->hwid;
+    Target t;
+    t.hwid = hwid;
+    t.name = "tag";
+    t.x = 9;
+    t.y = 9;
+    s.scenes.set_target("act1", t);  // a hand-written file: targets, no frame
+    s.scenes.select("act1");
+    CHECK(!s.scenes.frame());
+    s.track_t = 1.0;
+    s.last_fix[tag] = TagFix{{1.0, 1.0, 0.0}, 1.0, 2};
+    CHECK(capture_mark(s, tag));
+    auto f = s.scenes.frame();
+    CHECK(f && f->cal_id == 20261116 && f->layout_time == "2026-11-22 12:00:00" && near_eq(f->rms_m, 0.021));
+    // Later captures leave the stamp alone, even if the layout has since changed.
+    write_text(tmp / "layout.json", R"({"dim":2,"time":"2026-12-01 09:00:00","rms_m":0.5,"boards":{}})");
+    CHECK(capture_mark(s, tag));
+    CHECK(s.scenes.frame()->layout_time == "2026-11-22 12:00:00");
+    SceneStore again;
+    again.load(tmp / "scenes.json");
+    CHECK(again.frame() && again.frame()->cal_id == 20261116);
+}
+
+TEST(no_field_calibration_gives_every_tag_the_lost_byte) {
+    TempDir tmp;
+    Capture cap;
+    auto hub = std::make_shared<SimHub>(default_layout(std::nullopt, 1, 1, 2, false), 2);
+    auto link = std::make_shared<SentLink>(hub);
+    Session s(link, tmp, "test");
+    s.identify(3, true);
+    for (auto t : s.tags()) {
+        Target tg;
+        tg.hwid = t->hwid;
+        tg.name = t->name;
+        tg.x = 1;
+        tg.y = 1;
+        s.scenes.set_target("act1", tg);
+    }
+    s.scenes.select("act1");
+    std::map<int, int> last;
+    s.on_message = [&](const Message& m) {
+        if (!as_simple(m, 'K')) return;
+        for (auto t : s.tags())
+            if (auto b = hub->guide_of(t->addr)) last[t->addr] = *b;
+    };
+    cmd_track(s, args("track", [](Args& a) { a.seconds = 2; }));  // no positions for the fixed boards
+    CHECK(last.size() == 2);
+    for (auto& [addr, b] : last) CHECK(b == 0xFF);
+    for (auto& [when, line] : link->guides) CHECK(line.ends_with(" ff"));
+    CHECK(link->guides.size() >= 2);
+}

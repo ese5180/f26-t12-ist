@@ -25,6 +25,7 @@
 #include "json.hpp"
 #include "link.hpp"
 #include "protocol.hpp"
+#include "scenes.hpp"
 #include "solve.hpp"
 #include "upload.hpp"
 #include "util.hpp"
@@ -78,6 +79,29 @@ struct TrackEvent {
     std::string method;
 };
 
+// Whether a tag's marks (its button) are recorded into the selected scene. The
+// mode is the host's alone: nothing about it reaches the firmware, so a tag
+// cannot be tricked into recording by a lost link.
+enum class MarkMode { Track, Record };
+
+// A tag's latest position fix while tracking: where, when (tracking time, s)
+// and from how many accepted ranges.
+struct TagFix {
+    Vec3 pos{};
+    double t = 0;
+    int n = 0;
+};
+
+// SRS-03: how old a tag's fix may get (0.5 s; while the hub reports gating on
+// and the tag still, its polling period plus 0.5 s). The same numbers as
+// Snapshot::stale_after in the window.
+constexpr double FIX_STALE_S = 0.5, FIX_STILL_PERIOD_S = 1.0;
+
+// A fix to steer or record by: from at least one accepted range (the filter
+// still produces a position when every range was rejected, as when a flat
+// being pushed blocks an anchor) and no older than `stale_after`.
+bool fix_trusted(const TagFix& f, double now, double stale_after);
+
 Done is_done(char kind, const char* first = nullptr);
 
 // A link, the roster and the output folder.
@@ -104,6 +128,17 @@ public:
     std::map<int, AnchorLp> anchor_lp;
     std::map<int, bool> tag_lp;  // @Y <tag> sleep <0|1>: its DW1000 sleeps between polls
     LpWant lp_want;
+    // Target placement. The scenes (cal_out/scenes.json) and the mode, which
+    // is Track until asked otherwise. Session thread only.
+    SceneStore scenes;
+    MarkMode mark_mode = MarkMode::Track;
+    // While tracking: each tag's latest fix, the tracking time of the latest
+    // cycle, and the cycles of "mark recorded" (GUIDE_MARKED) still to send.
+    std::map<int, TagFix> last_fix;
+    double track_t = 0;
+    std::map<int, int> marked_left;
+    // How old the tag's fix may get before it is stale (see FIX_STALE_S).
+    double fix_stale_after(int addr) const;
     void note_motion(const Message& m);
     void note_lp(const Message& m);
 
@@ -194,6 +229,15 @@ void cmd_ota(const Args& a);
 std::optional<DelayResult> cmd_bench(Session& s, const Args& a);
 std::map<std::string, Vec3> cmd_field(Session& s, const Args& a);
 std::vector<TrackRow> cmd_track(Session& s, const Args& a);
+
+// Records where a tag stands now as its target in the selected scene (the
+// tag's button in record mode, the window's Capture): refused, with the reason
+// on the console, with no scene selected, no current fix, or a fix that is not
+// trustworthy. Returns whether it was written. The first capture into a file
+// without a frame stamps it. Sends "mark recorded" (GUIDE_MARKED) for three
+// cycles. Session thread only; works in either mark mode (the mode decides
+// what a tag's button does, not what a deliberate capture does).
+bool capture_mark(Session& s, int addr);
 int stream(Session& s, const std::optional<std::string>& cmd, double seconds = 0.0,
            double quiet_after = 2.0);
 

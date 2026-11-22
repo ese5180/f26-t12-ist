@@ -77,6 +77,7 @@ Session::Session(std::shared_ptr<Link> l, fs::path o, const std::string& command
     begin(command);
     load_roster();
     devices.load(out / "devices.json");
+    scenes.load(out / "scenes.json", &devices);
     set_verbose(v);
 }
 
@@ -1313,6 +1314,7 @@ struct Estimate {
     Vec3 pos;
     std::string method;
     double rms, off;
+    int n = 0;  // ranges accepted into this estimate; 0: the position is only the filter's guess
 };
 
 // Positions of one tag from its ranges, cycle by cycle.
@@ -1328,29 +1330,28 @@ public:
             k.predict(dt);
             double off = NaN;
             std::string method;
+            int used = 0;
             if (dim_ == 1) {
                 auto fx = fix_position(anchors, ranges, 1);
-                int used = 0;
                 if (fx) {
                     off = fx->off;
                     used = k.update_axis(0, fx->pos[0], fx->gain * RANGE_SIGMA * RANGE_SIGMA) ? 1 : 0;
                 }
                 method = std::format("ekf {}/1", used);
             } else {
-                int used = 0;
                 for (size_t i = 0; i < anchors.size(); ++i) used += k.update(anchors[i], ranges[i], z_) ? 1 : 0;
                 method = std::format("ekf {}/{}", used, ranges.size());
             }
             Vec3 pos = k.position(z_);
             if (k.rejected > 6) ekf_.reset();  // lost: start again from a fresh fix
             prev_ = pos;
-            return Estimate{pos, method, NaN, off};
+            return Estimate{pos, method, NaN, off, used};
         }
         auto fx = fix_position(anchors, ranges, dim_, z_, prev_);
         if (!fx) return std::nullopt;
         if (use_ekf_) ekf_.emplace(std::vector<double>(fx->pos.begin(), fx->pos.end()), dim_, 2.0, RANGE_SIGMA);
         prev_ = fx->pos;
-        return Estimate{fx->pos, "fix", fx->rms, dim_ == 1 ? fx->off : NaN};
+        return Estimate{fx->pos, "fix", fx->rms, dim_ == 1 ? fx->off : NaN, fx->n};
     }
 
 private:
@@ -1374,7 +1375,157 @@ double dist_dim(const Vec3& a, const Vec3& b, int dim) {
     return std::sqrt(s);
 }
 
+// What the track loop tells each tag's LEDs (the hub's `guide` command), one
+// byte per tag cycle, from the selected scene's target for that tag.
+//
+// The error is the push vector, target minus fix, so the lit LED is the way to
+// push. A byte goes out when it changes and after 1.0 s whatever happens (the
+// tag goes dark after 2.5 s of silence). A fix that cannot be trusted gets
+// GUIDE_LOST instead: the filter keeps producing a position even when every
+// range was rejected, as when the flat being pushed blocks an anchor, so this
+// is the safety property of the feature. Losing the target (cleared, scene
+// deselected) sends 0x00 for two cycles and then nothing: the tag's 2.5 s
+// timeout is a safety net for a lost link, not how guidance normally ends.
+class GuideRun {
+public:
+    // The target of the selected scene for this tag, if there is one.
+    static std::optional<Target> target(Session& s, int tag) {
+        auto scene = s.scenes.selected();
+        if (!scene) return std::nullopt;
+        for (auto& b : s.roster)
+            if (b.addr == tag) return b.hwid.empty() ? std::nullopt : s.scenes.target_for(*scene, b.hwid);
+        return std::nullopt;
+    }
+
+    // Placement needs the full 10 Hz: true while the tag has a target and is
+    // not on it (or has no trusted position, so nobody knows). A tag on its
+    // mark keeps whatever devices.json wants.
+    bool placing(Session& s, int tag) const {
+        if (!target(s, tag)) return false;
+        auto it = off_mark_.find(tag);
+        return it == off_mark_.end() || it->second;
+    }
+
+    // One tag's turn. `own`: the tag's own cycle just ended (a fresh fix, or
+    // none); otherwise another tag's cycle did, and this tag only hears
+    // something if its fix has since gone stale.
+    void step(Session& s, int tag, double t_now, int dim, bool own) {
+        auto tgt = target(s, tag);
+        if (!tgt) {
+            off_mark_.erase(tag);
+            axis_.erase(tag);
+            if (had_.erase(tag)) snap_[tag] = 2;
+            if (!own) return;
+            auto sn = snap_.find(tag);
+            if (sn != snap_.end() && sn->second > 0) {
+                --sn->second;
+                send(s, tag, 0x00, t_now);
+            } else {
+                last_.erase(tag);
+                sent_.erase(tag);
+            }
+            return;
+        }
+        had_.insert(tag);
+        snap_.erase(tag);
+        auto fx = s.last_fix.find(tag);
+        bool trusted = fx != s.last_fix.end() && fix_trusted(fx->second, t_now, s.fix_stale_after(tag));
+        if (!own && trusted) return;
+        uint8_t byte;
+        if (!trusted) {
+            axis_[tag] = AxisState{};  // no stale hysteresis across a gap in the fix
+            off_mark_[tag] = true;
+            byte = GUIDE_LOST;
+        } else {
+            double tol = clamp_tolerance(tgt->tolerance);
+            const Vec3& p = fx->second.pos;
+            double ex = tgt->x - p[0];                         // target minus fix
+            double ey = dim >= 2 ? tgt->y - p[1] : 0.0;  // one dimension cannot see y
+            byte = guide_byte(ex, ey, tol, axis_[tag]);
+            off_mark_[tag] = !on_mark(ex, ey, tol);  // not "byte == 0": a dark axis stays dark in the band
+        }
+        bool force = false;  // a packet can be dropped and the hub keeps only the latest byte
+        if (own)
+            if (auto m = s.marked_left.find(tag); m != s.marked_left.end() && m->second > 0) {
+                --m->second;
+                byte = GUIDE_MARKED;
+                force = true;
+            }
+        auto last = last_.find(tag);
+        if (!force && last != last_.end() && last->second == byte && t_now - sent_[tag] < 1.0 - 1e-6) return;
+        send(s, tag, byte, t_now);
+    }
+
+private:
+    void send(Session& s, int tag, uint8_t byte, double t_now) {
+        last_[tag] = byte;
+        sent_[tag] = t_now;
+        try {
+            s.link->send(std::format("guide {:04x} {:02x}", tag, byte));
+        } catch (const LinkError&) {
+        }
+    }
+    std::map<int, double> sent_;      // tracking time of the last byte sent
+    std::map<int, uint8_t> last_;     // the last byte sent
+    std::map<int, AxisState> axis_;   // hysteresis, reset whenever the fix is lost
+    std::map<int, bool> off_mark_;    // from the last cycle's on_mark
+    std::map<int, int> snap_;         // 0x00 cycles still owed after the target went
+    std::set<int> had_;               // tags that had a target last cycle
+};
+
 }  // namespace
+
+bool fix_trusted(const TagFix& f, double now, double stale_after) { return f.n > 0 && now - f.t <= stale_after; }
+
+double Session::fix_stale_after(int addr) const {
+    auto g = hub_gating.find(addr);
+    auto mv = hub_moving.find(addr);
+    bool still_gated = g != hub_gating.end() && g->second && mv != hub_moving.end() && !mv->second;
+    return still_gated ? FIX_STILL_PERIOD_S + FIX_STALE_S : FIX_STALE_S;
+}
+
+// The frame the targets are coordinates in: the field calibration's layout and
+// the antenna delays it was made with.
+static FrameStamp current_frame(Session& s) {
+    FrameStamp f;
+    for (auto& b : s.roster)
+        if (b.role == "hub") f.cal_id = b.cal_id;
+    if (auto lay = load_layout(s)) {
+        if (lay->contains("time")) f.layout_time = lay->at("time").as_string();
+        if (lay->contains("rms_m")) f.rms_m = lay->at("rms_m").as_double();
+    }
+    return f;
+}
+
+bool capture_mark(Session& s, int addr) {
+    std::string who = s.name(addr);
+    auto refuse = [&](const std::string& why) {
+        warn(std::format("{}: mark not recorded: {}", who, why));
+        return false;
+    };
+    auto scene = s.scenes.selected();
+    if (!scene) return refuse("no scene is selected");
+    if (!s.scenes.loaded()) return refuse("the scenes file could not be read, so nothing can be saved to it");
+    std::string hwid;
+    for (auto& b : s.roster)
+        if (b.addr == addr) hwid = b.hwid;
+    if (hwid.empty()) return refuse("the board has no hardware ID yet");
+    auto fx = s.last_fix.find(addr);
+    if (fx == s.last_fix.end())
+        return refuse("no current position for it (tracking, with positions for the fixed boards, gives one)");
+    if (!fix_trusted(fx->second, s.track_t, s.fix_stale_after(addr)))
+        return refuse(fx->second.n > 0 ? "its position is stale" : "its position rests on no accepted range");
+    Target t = s.scenes.target_for(*scene, hwid).value_or(Target{});  // keeps a tolerance already set
+    t.hwid = hwid;
+    t.name = who;
+    t.x = fx->second.pos[0];
+    t.y = fx->second.pos[1];
+    if (!s.scenes.frame()) s.scenes.stamp(current_frame(s));
+    s.scenes.set_target(*scene, t);
+    s.marked_left[addr] = 3;
+    say(std::format("{}: mark recorded in scene '{}' at x {:.3f}  y {:.3f} m", who, *scene, t.x, t.y));
+    return true;
+}
 
 FixedPositions fixed_positions(Session& s, const std::vector<std::string>& manual, bool quiet) {
     return anchor_positions(s, parse_named(s, manual, "--anchor"), quiet);
@@ -1459,6 +1610,9 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     }
     std::map<int, std::vector<Range>> pending;
     for (auto t : tags) pending[t->addr];
+    s.last_fix.clear();
+    s.marked_left.clear();
+    GuideRun guide;
     std::map<int, double> last_print, last_push;
     std::vector<TrackRow> rows;
     fs::path csv_path = s.run_dir / "track.csv";
@@ -1485,10 +1639,14 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
         return false;
     };
     auto apply_gating = [&](int tag, double t_track) {
-        bool want = wanted_gating(tag);
+        bool devices_want = wanted_gating(tag);
+        // Placing a piece needs the full 10 Hz, so a tag with a target it is
+        // off goes ungated; once on its mark devices.json decides again (and
+        // if the piece is knocked, the accelerometer puts it back to full rate).
+        bool want = devices_want && !guide.placing(s, tag);
         auto it = s.hub_gating.find(tag);
         if (it == s.hub_gating.end()) {
-            if (want && gating_warned.insert(tag).second)
+            if (devices_want && gating_warned.insert(tag).second)
                 warn(std::format("{}: motion gating wanted, but the hub reports no motion detection for it "
                                  "(no accelerometer, or firmware without it): not applied",
                                  s.name(tag)));
@@ -1552,6 +1710,17 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
                                                 : "receiving all the time"));
             return;
         }
+        if (auto x = as_simple(m, 'X'); x && x->fields.size() >= 3 && x->fields[1] == "mark") {
+            // The tag's button. Only record mode listens; the mode is the host's alone.
+            int tag = to_int(x->fields[0], 16);
+            if (!pending.count(tag) || x->fields[2] != "1") return;
+            if (s.mark_mode == MarkMode::Record)
+                capture_mark(s, tag);
+            else
+                say(std::format("  {}: button pressed in track mode: ignored, nothing recorded (record mode captures marks)",
+                                s.name(tag)));
+            return;
+        }
         if (auto x = as_simple(m, 'X'); x && x->fields.size() >= 3 && x->fields[1] == "gating") {
             int tag = to_int(x->fields[0], 16);
             if (pending.count(tag))
@@ -1575,6 +1744,7 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
         int cycle = to_int(k->fields[0]);
         int tag = to_int(k->fields[1], 16);
         if (!pending.count(tag)) return;
+        s.track_t = cycle * period;
         apply_gating(tag, cycle * period);
         apply_lp(cycle * period);
         std::vector<Range> rs = std::move(pending[tag]);
@@ -1589,7 +1759,18 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
         ev.tag = tag;
         ev.t = t_now;
         for (auto& r : rs) ev.ranges.emplace_back(r.resp, r.m());
+        // Guidance: this tag's byte, and a word for any tag whose fix has gone stale.
+        auto guide_cycle = [&](const Estimate* e) {
+            if (e)
+                s.last_fix[tag] = TagFix{e->pos, t_now, e->n};
+            else
+                s.last_fix.erase(tag);  // no fix this cycle: untrusted, and no stale hysteresis
+            guide.step(s, tag, t_now, dim, true);
+            for (auto t : tags)
+                if (t->addr != tag) guide.step(s, t->addr, t_now, dim, false);
+        };
         if (!dim) {
+            guide_cycle(nullptr);
             if (s.on_track) s.on_track(ev);
             if (show && !rs.empty()) {
                 last_print[tag] = t_now;
@@ -1624,6 +1805,10 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
             if (ev.method.empty() || v == "on") ev.method = e.method;
         }
         if (s.on_track) s.on_track(ev);
+        const Estimate* guided = est.empty() ? nullptr : &est[0].second;
+        for (auto& [v, e] : est)
+            if (v == "on") guided = &e;
+        guide_cycle(guided);
         if (est.empty()) return;
         auto find_est = [&](const std::string& v) -> const Estimate* {
             for (auto& [k2, e] : est)
@@ -1658,6 +1843,7 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     };
 
     auto finish = [&] {
+        s.last_fix.clear();  // nothing to capture once tracking is over
         f.close();
         write_ranges(s, all_ranges, "track_ranges.csv");
         if (s.on_track) {
