@@ -400,6 +400,8 @@ Generator<std::string> SimHub::cmd_ring(std::vector<std::string> args) {
 
 Generator<std::string> SimHub::track(int rounds, std::vector<SimBoard*> tags,
                                      std::vector<SimBoard*> anchors) {
+    // A tag drops a press made before the session; it cannot land in a later scene.
+    for (auto& b : boards) b.pressed = false;
     co_yield std::format("@A {} {}", period_ms, anchors.size());
     // Anchor low power: the anchors that answer the hub's schedule, then a
     // re-sync (with their counters) every lp_sync_ms of tracking time.

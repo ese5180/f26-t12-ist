@@ -182,10 +182,24 @@ TEST(sim_button_press_emits_mark_line) {
         if (b.role == "anchor") anchor = std::format("{:04x}", b.addr);
     std::string track = std::format("track 3 {:04x} {}", tag, anchor);
     CHECK(count_lines(drain(hub, track), mark) == 0);
+    // Press once tracking is under way (after the session's first line).
+    std::vector<std::string> out;
+    auto g = hub.handle(track);
+    out.push_back(*g.next());
     hub.press_button(tag);
-    auto out = drain(hub, track);
+    while (auto l = g.next()) out.push_back(*l);
     CHECK(count_lines(out, mark) == 1);
     CHECK(count_lines(drain(hub, track), mark) == 0);
+}
+
+TEST(sim_press_before_tracking_is_not_delivered) {
+    auto [hub, tag] = scanned_hub();
+    std::string mark = std::format("@X {:04x} mark 1", tag);
+    std::string anchor;
+    for (auto& b : hub.boards)
+        if (b.role == "anchor") anchor = std::format("{:04x}", b.addr);
+    hub.press_button(tag);  // idle: the session start clears it
+    CHECK(count_lines(drain(hub, std::format("track 3 {:04x} {}", tag, anchor)), mark) == 0);
 }
 
 TEST(sim_link_takes_guide_while_a_mode_runs) {
