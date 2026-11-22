@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ist - tag LED guidance schemes</title>
+<style>
+  :root{
+    --bg:#0b0d10; --panel:#14181d; --line:#262c34; --ink:#e6e9ee; --dim:#8b95a3;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:15px/1.5 "Segoe UI",system-ui,sans-serif;padding:28px 32px 60px}
+  h1{font-size:21px;margin:0 0 4px}
+  h2{font-size:16px;margin:0 0 2px}
+  p.sub{color:var(--dim);margin:0 0 22px;max-width:70ch}
+  .controls{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+            padding:16px 20px;margin-bottom:26px;display:flex;flex-wrap:wrap;
+            gap:22px 34px;align-items:center}
+  .ctl{display:flex;flex-direction:column;gap:4px;min-width:190px}
+  .ctl label{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}
+  .ctl .val{font-variant-numeric:tabular-nums;color:var(--ink);font-size:13px}
+  input[type=range]{width:190px;accent-color:#5aa9e6}
+  button{background:#1e2630;color:var(--ink);border:1px solid var(--line);
+         border-radius:7px;padding:8px 14px;font-size:14px;cursor:pointer}
+  button.on{background:#2a4a63;border-color:#3d7aa8}
+  .stage{display:flex;gap:22px;flex-wrap:wrap}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+        padding:18px 20px 20px;flex:1 1 320px;min-width:320px;max-width:420px}
+  .board{display:flex;gap:18px;align-items:center;margin:16px 0 14px}
+  .leds{display:flex;flex-direction:column;gap:13px;padding:14px 12px;
+        background:#07090b;border:1px solid #1d2229;border-radius:8px}
+  .led{width:24px;height:24px;border-radius:50%;background:#1a1d21;
+       border:1px solid #2a2f36;transition:none}
+  .legend{font-size:12.5px;color:var(--dim)}
+  .legend div{margin-bottom:5px;display:flex;gap:7px;align-items:center}
+  .dot{width:10px;height:10px;border-radius:50%;flex:none}
+  .says{min-height:42px;font-size:13.5px;color:#b9c3d0;margin-bottom:10px}
+  .says b{color:#fff}
+  ul{margin:8px 0 0;padding-left:18px;font-size:13px;color:var(--dim)}
+  li{margin-bottom:3px}
+  .plus{color:#79c08a}
+  .minus{color:#d68a8a}
+  .tag{display:inline-block;font-size:11px;letter-spacing:.06em;text-transform:uppercase;
+       color:#8fb4d6;border:1px solid #2d4457;border-radius:4px;padding:1px 6px;margin-left:7px}
+  .note{margin-top:26px;color:var(--dim);font-size:13px;max-width:78ch}
+</style>
+</head>
+<body>
+
+<h1>Tag LED guidance - three schemes</h1>
+<p class="sub">The four LEDs as they sit on the DWM1001-DEV: a column of four, mounted on
+the back of the flat, seen by whoever is pushing it. <b>All dark = on the mark</b> in every
+scheme. Drag the error sliders, or press <b>Walk the prop in</b> to see a real approach.</p>
+
+<div class="controls">
+  <div class="ctl">
+    <label>Error along x (upstage +)</label>
+    <input type="range" id="ex" min="-2.5" max="2.5" step="0.01" value="1.4">
+    <span class="val" id="exv"></span>
+  </div>
+  <div class="ctl">
+    <label>Error along y (stage left +)</label>
+    <input type="range" id="ey" min="-2.5" max="2.5" step="0.01" value="-0.9">
+    <span class="val" id="eyv"></span>
+  </div>
+  <div class="ctl">
+    <label>On-target tolerance</label>
+    <input type="range" id="tol" min="0.03" max="0.40" step="0.01" value="0.10">
+    <span class="val" id="tolv"></span>
+  </div>
+  <div class="ctl" style="min-width:auto">
+    <label>&nbsp;</label>
+    <button id="walk">Walk the prop in</button>
+  </div>
+  <div class="ctl" style="min-width:auto">
+    <label>&nbsp;</label>
+    <button id="noise">Add UWB noise (+-3 cm)</button>
+  </div>
+  <div class="ctl" style="min-width:auto">
+    <label>Distance to mark</label>
+    <span class="val" id="dist" style="font-size:19px"></span>
+  </div>
+</div>
+
+<div class="stage">
+
+  <div class="card">
+    <h2>A. Countdown bar <span class="tag">distance only</span></h2>
+    <div class="says" id="sayA"></div>
+    <div class="board">
+      <div class="leds" id="ledsA"></div>
+      <div class="legend">
+        <div><span class="dot" style="background:#e04b4b"></span>P0.14 red</div>
+        <div><span class="dot" style="background:#5ad67d"></span>P0.30 green</div>
+        <div><span class="dot" style="background:#e04b4b"></span>P0.22 red</div>
+        <div><span class="dot" style="background:#4f9bf5"></span>P0.31 blue</div>
+      </div>
+    </div>
+    <p style="font-size:13.5px;margin:0;color:#b9c3d0">
+      How many LEDs are lit counts down as you close in: four at 2 m, one in the last
+      30 cm, none on the mark. They also blink faster the nearer you get.</p>
+    <ul>
+      <li class="plus">Unmistakable: fewer lights = closer. Nothing to learn.</li>
+      <li class="plus">Readable at a glance across the stage.</li>
+      <li class="minus">Says nothing about <i>which way</i> to push.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>B. Hot / cold <span class="tag">distance + trend</span></h2>
+    <div class="says" id="sayB"></div>
+    <div class="board">
+      <div class="leds" id="ledsB"></div>
+      <div class="legend">
+        <div><span class="dot" style="background:#e04b4b"></span>unused</div>
+        <div><span class="dot" style="background:#5ad67d"></span>green: getting closer</div>
+        <div><span class="dot" style="background:#e04b4b"></span>red: getting further</div>
+        <div><span class="dot" style="background:#4f9bf5"></span>blue: how far (bar)</div>
+      </div>
+    </div>
+    <p style="font-size:13.5px;margin:0;color:#b9c3d0">
+      Green pulses while the gap is shrinking, red while it is growing, and the pulse
+      rate rises as you close in. Push, watch the colour, keep pushing the way that
+      stays green.</p>
+    <ul>
+      <li class="plus">Gives direction without the tag knowing which way it faces.</li>
+      <li class="plus">Works however the board is taped to the flat.</li>
+      <li class="minus">You have to move to learn anything - no help standing still.</li>
+      <li class="minus">Needs a settled trend, so it lags ~0.3 s behind the push.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>C. Axis pad <span class="tag">true direction</span></h2>
+    <div class="says" id="sayC"></div>
+    <div class="board">
+      <div class="leds" id="ledsC"></div>
+      <div class="legend">
+        <div><span class="dot" style="background:#e04b4b"></span>red: push downstage</div>
+        <div><span class="dot" style="background:#5ad67d"></span>green: push upstage</div>
+        <div><span class="dot" style="background:#e04b4b"></span>red: push stage right</div>
+        <div><span class="dot" style="background:#4f9bf5"></span>blue: push stage left</div>
+      </div>
+    </div>
+    <p style="font-size:13.5px;margin:0;color:#b9c3d0">
+      Top pair is the x axis, bottom pair the y axis. The lit LED is the way to push;
+      it blinks faster the further off that axis is, and goes out when that axis is
+      within tolerance. Both out = on the mark.</p>
+    <ul>
+      <li class="plus">Tells you which way to push while standing still.</li>
+      <li class="plus">Zero one axis, then the other.</li>
+      <li class="minus">The crew must learn the stage axes and the colour code.</li>
+      <li class="minus">Two reds: the pairs only read by position in the column.</li>
+    </ul>
+  </div>
+
+</div>
+
+<p class="note">The column is drawn in the Zephyr alias order (led0 red P0.14, led1 green
+P0.30, led2 red P0.22, led3 blue P0.31). Which physical LED (D9..D12) each pin drives still
+needs a minute on the bench to confirm before any colour code is fixed.</p>
+
+<script>
+const COL = ['#e04b4b', '#5ad67d', '#e04b4b', '#4f9bf5'];
+
+function makeLeds(id){
+  const box = document.getElementById(id), els = [];
+  for (let i = 0; i < 4; i++){
+    const d = document.createElement('div');
+    d.className = 'led';
+    box.appendChild(d); els.push(d);
+  }
+  return els;
+}
+const A = makeLeds('ledsA'), B = makeLeds('ledsB'), C = makeLeds('ledsC');
+
+function set(el, i, on, bright){
+  if (!on){ el.style.background = '#1a1d21'; el.style.boxShadow = 'none'; return; }
+  const c = COL[i];
+  el.style.background = c;
+  el.style.boxShadow = '0 0 ' + (10 + 14 * (bright || 1)) + 'px ' + c;
+}
+
+const ex = document.getElementById('ex'), ey = document.getElementById('ey'),
+      tol = document.getElementById('tol');
+let walking = false, noisy = false, vx = 0, vy = 0;
+document.getElementById('walk').onclick = e => {
+  walking = !walking; e.target.classList.toggle('on', walking);
+  e.target.textContent = walking ? 'Stop' : 'Walk the prop in';
+  if (walking && Math.hypot(+ex.value, +ey.value) < 0.4){ ex.value = 1.8; ey.value = -1.2; }
+};
+document.getElementById('noise').onclick = e => {
+  noisy = !noisy; e.target.classList.toggle('on', noisy);
+};
+
+// smoothed distance, for the trend in scheme B
+let dPrev = null, trend = 0, tLast = performance.now();
+
+function frame(now){
+  const dt = Math.min(0.1, (now - tLast) / 1000); tLast = now;
+
+  if (walking){
+    // a hand-pushed approach: aim roughly at the mark, overshoot a little, wander
+    const x = +ex.value, y = +ey.value, d = Math.hypot(x, y);
+    if (d < 0.04){ walking = false;
+      const b = document.getElementById('walk');
+      b.classList.remove('on'); b.textContent = 'Walk the prop in';
+    } else {
+      const speed = Math.max(0.18, Math.min(0.75, d * 0.9));
+      vx += ((-x / d) * speed - vx) * 2.2 * dt + (Math.random() - 0.5) * 0.5 * dt;
+      vy += ((-y / d) * speed - vy) * 2.2 * dt + (Math.random() - 0.5) * 0.5 * dt;
+      ex.value = (x + vx * dt).toFixed(3);
+      ey.value = (y + vy * dt).toFixed(3);
+    }
+  }
+
+  const n = () => noisy ? (Math.random() + Math.random() + Math.random() - 1.5) * 0.03 : 0;
+  const x = +ex.value + n(), y = +ey.value + n();
+  const d = Math.hypot(x, y), T = +tol.value;
+
+  document.getElementById('exv').textContent = (x >= 0 ? '+' : '') + x.toFixed(2) + ' m';
+  document.getElementById('eyv').textContent = (y >= 0 ? '+' : '') + y.toFixed(2) + ' m';
+  document.getElementById('tolv').textContent = '+-' + (T * 100).toFixed(0) + ' cm';
+  document.getElementById('dist').textContent = d.toFixed(2) + ' m';
+
+  // blink phase: period 900 ms far -> 110 ms on the doorstep
+  const period = Math.max(0.11, Math.min(0.9, 0.11 + (d - T) * 0.42));
+  const ph = (now / 1000 % period) / period;
+  const blink = ph < 0.5;
+  const onMark = d <= T;
+
+  // ---- A: countdown bar ----
+  let lit = 0;
+  if (!onMark) lit = d > 2 ? 4 : d > 1 ? 3 : d > 0.4 ? 2 : 1;
+  for (let i = 0; i < 4; i++){
+    // the bar empties from the bottom up
+    const isLit = i >= 4 - lit;
+    set(A[i], i, isLit && (lit > 2 || blink), 1);
+  }
+  document.getElementById('sayA').innerHTML = onMark
+    ? '<b>Dark.</b> On the mark - stop pushing.'
+    : lit + ' lit, blinking every ' + Math.round(period * 1000) + ' ms.';
+
+  // ---- B: hot / cold ----
+  if (dPrev === null) dPrev = d;
+  const rate = (dPrev - d) / Math.max(dt, 1e-3);     // m/s closing (+) or opening (-)
+  trend += (rate - trend) * Math.min(1, dt * 4);     // ~0.3 s smoothing
+  dPrev = d;
+  const moving = Math.abs(trend) > 0.06;
+  const closing = trend > 0;
+  for (let i = 0; i < 4; i++) set(B[i], i, false);
+  if (!onMark){
+    if (moving) set(B[closing ? 1 : 2], closing ? 1 : 2, blink, 1);
+    // blue bar at the bottom: a slow "still far" heartbeat when nobody is pushing
+    else set(B[3], 3, (now / 1000 % 1.4) < 0.12, 0.6);
+  }
+  document.getElementById('sayB').innerHTML = onMark
+    ? '<b>Dark.</b> On the mark - stop pushing.'
+    : moving
+      ? (closing ? '<b style="color:#5ad67d">Green</b> - closing, keep going this way.'
+                 : '<b style="color:#e04b4b">Red</b> - you are pushing away from it.')
+      : 'Still. A slow blue heartbeat says "not there yet".';
+
+  // ---- C: axis pad ----
+  const px = (ax) => Math.max(0.11, Math.min(0.9, 0.11 + (Math.abs(ax) - T) * 0.42));
+  const bx = ((now / 1000 % px(x)) / px(x)) < 0.5;
+  const by = ((now / 1000 % px(y)) / px(y)) < 0.5;
+  for (let i = 0; i < 4; i++) set(C[i], i, false);
+  if (Math.abs(x) > T) set(C[x < 0 ? 1 : 0], x < 0 ? 1 : 0, bx, 1);
+  if (Math.abs(y) > T) set(C[y < 0 ? 3 : 2], y < 0 ? 3 : 2, by, 1);
+  document.getElementById('sayC').innerHTML = onMark
+    ? '<b>Dark.</b> On the mark - stop pushing.'
+    : 'Push ' + (Math.abs(x) > T ? (x < 0 ? '<b>upstage</b>' : '<b>downstage</b>') : '')
+      + (Math.abs(x) > T && Math.abs(y) > T ? ' and ' : '')
+      + (Math.abs(y) > T ? (y < 0 ? '<b>stage left</b>' : '<b>stage right</b>') : '') + '.';
+
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
