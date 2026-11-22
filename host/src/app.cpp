@@ -1512,7 +1512,6 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     // Before the hub is touched: an unknown scene stops the run here.
     if (!args.scene.empty()) s.scenes.select(args.scene);
     s.guide_enabled = !args.no_guide;
-    if (args.record) s.mark_mode = MarkMode::Record;  // otherwise the mode stays as the console left it
     identify_briefly(s);
     std::vector<Board*> tags;
     if (!args.tags.empty())
@@ -1521,6 +1520,19 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
         tags = s.tags();
     if (tags.empty()) throw Abort("no tag identified");
     if (s.anchors().empty()) throw Abort("no anchor identified: one hub, one anchor and one tag are the minimum");
+    // --record belongs to this run: armed only now that it is going ahead, and put back on every way out
+    // (Ctrl+C, an error, the end). Only the console's `record on|off` changes the mode between runs.
+    struct ModeScope {
+        Session& s;
+        std::optional<MarkMode> before;
+        ~ModeScope() {
+            if (before) s.mark_mode = *before;
+        }
+    } mode_scope{s, std::nullopt};
+    if (args.record) {
+        mode_scope.before = s.mark_mode;
+        s.mark_mode = MarkMode::Record;
+    }
     auto manual = parse_named(s, args.anchor, "--anchor");
     Places pl = anchor_positions(s, manual);
     int n_placed = static_cast<int>(pl.on.size());
@@ -2190,7 +2202,8 @@ static const char* CONSOLE_HELP = R"(Commands of this program (each takes the op
                        --gating TAG=on|off sets motion gating (applied by track)
   scenes [...]         where each tag should stand, per scene; --new, --select,
                        --capture TAG=X,Y, --clear TAG, --tolerance TAG=M, --rename, --delete
-  record on|off        whether a tag's button records its mark (off: track mode, the default)
+  record on|off        whether a tag's button records its mark during the next track
+                       (not a running one; off: track mode, the default)
   verbose on|off       show every line to and from the hub
   help, quit
 
@@ -2246,8 +2259,9 @@ bool console_line(Session& s, const Parser& parser, const std::string& typed) {
         }
         if (!arg.empty()) s.mark_mode = arg == "on" ? MarkMode::Record : MarkMode::Track;
         say(s.mark_mode == MarkMode::Record
-                ? "record mode: a tag's button records its mark into the selected scene"
-                : "track mode: a tag's button is ignored; tags are guided to their marks");
+                ? "record mode from the next `track` on: a tag's button records its mark into the selected scene "
+                  "(a running track keeps the mode it started in)"
+                : "track mode from the next `track` on: a tag's button is ignored; tags are guided to their marks");
         return true;
     }
     if (word == "verbose") {
@@ -2272,7 +2286,7 @@ bool console_line(Session& s, const Parser& parser, const std::string& typed) {
                 return true;
             }
             if (sub.command == "scenes") {
-                cmd_scenes(s.scenes, s.devices, sub);
+                cmd_scenes(s.scenes, s.devices, s.roster, sub);
                 return true;
             }
             if (sub.command == "ota") {
@@ -2295,6 +2309,21 @@ bool console_line(Session& s, const Parser& parser, const std::string& typed) {
         s.stop_hub();
     }
     return true;
+}
+
+// A wall-clock time as local "YYYY-MM-DD HH:MM:SS"; "-" for none.
+static std::string clock_text(double t) {
+    if (t <= 0) return "-";
+    std::time_t tt = static_cast<std::time_t>(t);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &tt);
+#else
+    localtime_r(&tt, &tm);
+#endif
+    char buf[32];
+    std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tm);
+    return buf;
 }
 
 void cmd_devices(DeviceRegistry& reg, const std::vector<Board>& roster, const Args& a) {
@@ -2348,19 +2377,7 @@ void cmd_devices(DeviceRegistry& reg, const std::vector<Board>& roster, const Ar
                     "hardware id", "power", "in roster", "last seen", "scans", "firmware", "gating"));
     for (auto& r : recs) {
         bool live = std::any_of(roster.begin(), roster.end(), [&](auto& b) { return b.hwid == r.hwid; });
-        std::string when = "-";
-        if (r.last_seen > 0) {
-            std::time_t tt = static_cast<std::time_t>(r.last_seen);
-            std::tm tm{};
-#ifdef _WIN32
-            localtime_s(&tm, &tt);
-#else
-            localtime_r(&tt, &tm);
-#endif
-            char buf[32];
-            std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tm);
-            when = buf;
-        }
+        std::string when = clock_text(r.last_seen);
         say(std::format("  {:<16} {:<7} {:04x}  {:<17} {:<9} {:<8} {:<19} {:>5}  {:<9} {}", r.display(), r.role,
                         r.addr, r.hwid, power_name(r.power()), live ? "yes" : "no", when, r.scans,
                         r.version.empty() ? "-" : r.version, r.role == "tag" ? (r.gating ? "on" : "off") : "-"));
@@ -2370,17 +2387,33 @@ void cmd_devices(DeviceRegistry& reg, const std::vector<Board>& roster, const Ar
 // A tag named on the command line, as its hardware ID. The name goes into the
 // message: the store refuses an empty ID without saying which tag, and
 // clear_target would quietly do nothing.
-static std::string scene_tag(const DeviceRegistry& reg, const std::string& opt, const std::string& key) {
+static std::string scene_tag(const SceneStore& store, const DeviceRegistry& reg, const std::string& opt,
+                             const std::string& key) {
     std::string hw;
     try {
         hw = reg.resolve(key, {});
     } catch (const Abort& e) {
+        // A device the list has forgotten (or never knew) can still have a target in the selected scene:
+        // accept its hardware ID or the name it carries there, so a hand-edited entry can be removed.
+        if (auto sc = store.selected()) {
+            std::string k = lower(trim(key));
+            for (auto& sn : store.snapshot())
+                if (sn.name == *sc)
+                    for (auto& g : sn.targets)
+                        if (!g.hwid.empty() && (lower(g.hwid) == k || lower(g.name) == k)) return g.hwid;
+        }
         throw Abort(std::format("{} '{}': {}", opt, key, e.what()));
     }
     auto r = reg.find(hw);
     if (hw.empty() || !r) throw Abort(std::format("{} '{}': no such device (see `istcal devices`)", opt, key));
     if (r->role != "tag") throw Abort(std::format("{} '{}': a {} has no mark, only a tag does", opt, key, r->role));
     return hw;
+}
+
+// The tag as the user knows it: its name in the device list, else the one the scene file carries.
+static std::string scene_who(const DeviceRegistry& reg, const std::string& hw, const std::string& fallback) {
+    auto r = reg.find(hw);
+    return r ? r->display() : fallback.empty() ? hw : fallback;
 }
 
 // KEY=VALUE; the key trimmed, the value as typed.
@@ -2400,7 +2433,7 @@ static double scene_number(const std::string& opt, const std::string& item, cons
     return v;
 }
 
-void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const Args& a) {
+void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const std::vector<Board>& roster, const Args& a) {
     bool changing = !a.new_scene.empty() || !a.rename_scene.empty() || !a.delete_scene.empty() ||
                     a.select_scene || !a.capture.empty() || !a.clear_tag.empty() || !a.tolerance.empty();
     if (changing && !store.loaded())
@@ -2435,23 +2468,24 @@ void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const Args& a) {
         if (eq == std::string::npos || comma == std::string::npos)
             throw Abort(std::format("--capture '{}': expected TAG=X,Y in metres, e.g. tag1=2.5,-1", item));
         std::string key = trim(item.substr(0, eq));
-        std::string hw = scene_tag(reg, "--capture", key);
+        std::string hw = scene_tag(store, reg, "--capture", key);
         double x = scene_number("--capture", item, trim(item.substr(eq + 1, comma - eq - 1)));
         double y = scene_number("--capture", item, trim(item.substr(comma + 1)));
         std::string scene = need_scene("--capture");
         Target t = store.target_for(scene, hw).value_or(Target{});  // keeps a tolerance already set
         t.hwid = hw;
-        t.name = reg.find(hw)->display();
+        t.name = scene_who(reg, hw, t.name);
         t.x = x;
         t.y = y;
         store.set_target(scene, t);
         say(std::format("{}: mark in scene '{}' at x {:.3f}  y {:.3f} m", t.name, scene, x, y));
     }
     for (auto& key : a.clear_tag) {
-        std::string hw = scene_tag(reg, "--clear", key);
+        std::string hw = scene_tag(store, reg, "--clear", key);
         std::string scene = need_scene("--clear");
-        std::string who = reg.find(hw)->display();
-        if (!store.target_for(scene, hw)) {
+        auto had = store.target_for(scene, hw);
+        std::string who = scene_who(reg, hw, had ? had->name : "");
+        if (!had) {
             say(std::format("{}: no target in scene '{}', nothing to clear", who, scene));
             continue;
         }
@@ -2461,10 +2495,10 @@ void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const Args& a) {
     for (auto& item : a.tolerance) {
         auto [key, val] = scene_pair("--tolerance", item, "TAG=M, e.g. tag1=0.1");
         double m = scene_number("--tolerance", item, val);
-        std::string hw = scene_tag(reg, "--tolerance", key);
+        std::string hw = scene_tag(store, reg, "--tolerance", key);
         std::string scene = need_scene("--tolerance");
         auto t = store.target_for(scene, hw);
-        std::string who = reg.find(hw)->display();
+        std::string who = scene_who(reg, hw, t ? t->name : "");
         if (!t) throw Abort(std::format("--tolerance '{}': {} has no target in scene '{}': --capture it first", item, who, scene));
         t->tolerance = clamp_tolerance(m);
         store.set_target(scene, *t);
@@ -2487,9 +2521,16 @@ void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const Args& a) {
             std::optional<DeviceRecord> rec;
             if (!t.hwid.empty()) rec = reg.find(t.hwid);
             std::string who = rec ? rec->display() : t.name.empty() ? "?" : t.name;
+            // Live only when the hub's roster has it: a board identified once and switched off since is not.
+            bool live = !t.hwid.empty() && std::any_of(roster.begin(), roster.end(),
+                                                       [&](const Board& b) { return b.hwid == t.hwid; });
+            std::string status = t.hwid.empty() ? "name matches no device"
+                                 : live         ? "seen"
+                                 : rec && rec->last_seen > 0
+                                     ? std::format("not seen (last {})", clock_text(rec->last_seen))
+                                     : "never seen";
             say(std::format("      {:<16} {:<17} {:>8.3f} {:>8.3f} {:>6.3f}  {}", who, t.hwid.empty() ? "-" : t.hwid, t.x,
-                            t.y, t.tolerance,
-                            t.hwid.empty() ? "name matches no device" : rec ? "seen" : "not seen"));
+                            t.y, t.tolerance, status));
         }
     }
     if (sel) say(std::format("selected: '{}' (what `track` guides to)", *sel));
@@ -2593,7 +2634,7 @@ void dispatch(Session& s, const Args& a, const Parser& parser) {
     } else if (c == "devices") {
         cmd_devices(s.devices, s.roster, a);
     } else if (c == "scenes") {
-        cmd_scenes(s.scenes, s.devices, a);
+        cmd_scenes(s.scenes, s.devices, s.roster, a);
     } else if (c == "all") {
         say("== bench calibration ==");
         if (a.pos.empty() && a.dist.empty()) {
@@ -2674,7 +2715,16 @@ int run_main(const std::vector<std::string>& argv) {
             reg.load(fs::path(args.out) / "devices.json");
             SceneStore store;
             store.load(fs::path(args.out) / "scenes.json", &reg);
-            cmd_scenes(store, reg, args);
+            std::vector<Board> roster;
+            fs::path rp = fs::path(args.out) / "roster.json";
+            if (fs::exists(rp)) {
+                try {
+                    Json j = Json::parse(read_text(rp));
+                    for (auto& d : j.elements()) roster.push_back(Board::from_json(d));
+                } catch (const std::exception&) {
+                }
+            }
+            cmd_scenes(store, reg, roster, args);
         } catch (const Abort& e) {
             error_line(e.what());
             return 1;

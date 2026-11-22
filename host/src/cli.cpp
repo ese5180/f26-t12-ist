@@ -283,7 +283,8 @@ std::vector<Cmd> build_commands() {
                    "--tolerance act on; \"\" selects none", false,
                    [](Args& a, const std::string& v) { a.select_scene = v; }},
                   append("--capture", &Args::capture, "TAG=X,Y",
-                         "record the tag's mark at this position, in metres, in the selected scene (repeat)"),
+                         "record the tag's mark at this position, in metres, in the selected scene; a position given by "
+                         "hand carries no calibration frame stamp (repeat)"),
                   append("--clear", &Args::clear_tag, "TAG", "remove the tag's mark from the selected scene (repeat)"),
                   append("--tolerance", &Args::tolerance, "TAG=M",
                          "how close, in metres, counts as on the mark (default 0.05, at least 0.01) (repeat)")},

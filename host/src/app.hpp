@@ -291,9 +291,11 @@ bool console_line(Session& s, const Parser& parser, const std::string& line);
 // --tolerance TAG=M change them, and the scenes are then listed. A tag is
 // named as everywhere (name, address, hardware ID) and resolved here, so a
 // name that matches nothing is refused with the tag in the message. A target
-// whose tag the device list has never seen lists as "not seen" and stays in
-// the file.
-void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const Args& a);
+// whose tag is not in the roster lists as "not seen (last <time>)", or "never
+// seen" when the device list has no record of it, and stays in the file. A tag
+// the list has forgotten can still be cleared or retuned by the hardware ID or
+// name its target carries in the selected scene.
+void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const std::vector<Board>& roster, const Args& a);
 
 // `devices`: the boards ever identified; --name and --forget change the list.
 void cmd_devices(DeviceRegistry& reg, const std::vector<Board>& roster, const Args& a);

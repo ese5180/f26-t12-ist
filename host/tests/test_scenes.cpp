@@ -583,8 +583,13 @@ TEST(scenes_command_reports_a_target_whose_tag_is_absent) {
     auto [out, err] = cap.read();
     CHECK_MSG(err.empty(), err);
     std::string absent = line_with(out, gone), present = line_with(out, seen);
-    CHECK_MSG(contains(absent, "not seen") && contains(absent, "3.000"), out);
-    CHECK_MSG(!present.empty() && !contains(present, "not seen"), out);
+    CHECK_MSG(contains(absent, "never seen") && contains(absent, "3.000"), out);
+    CHECK_MSG(!present.empty() && !contains(present, "seen)") && !contains(present, "never seen"), out);
+    // A tag identified once and not in the roster now is not seen either, with when it last was.
+    fs::remove(tmp / "roster.json");
+    CHECK(run_main({"--out", o, "scenes"}) == 0);
+    std::string off = line_with(cap.out(), seen);
+    CHECK_MSG(contains(off, "not seen (last 20"), off);
     // Changing something else keeps it in the file.
     CHECK(run_main({"--out", o, "scenes", "--new", "act2"}) == 0);
     CHECK(run_main({"--out", o, "scenes", "--tolerance", "tag=0.1"}) == 0);
@@ -630,7 +635,69 @@ TEST(track_scene_and_record_flags_parse) {
     t.record = true;
     t.no_guide = true;
     t.seconds = 1;
+    std::optional<MarkMode> during;
+    s->on_track = [&](const TrackEvent& e) {
+        if (e.kind == TrackEvent::Kind::Start) during = s->mark_mode;
+    };
     cmd_track(*s, t);
     CHECK(s->scenes.selected() == std::optional<std::string>("act1"));
-    CHECK(s->mark_mode == MarkMode::Record && !s->guide_enabled);
+    CHECK(during == std::optional<MarkMode>(MarkMode::Record) && !s->guide_enabled);
+    // --record belongs to that run: the next plain `track` is back in track mode.
+    CHECK(s->mark_mode == MarkMode::Track);
+    during.reset();
+    cmd_track(*s, PARSER.parse({"track", "--seconds", "1"}));
+    CHECK(during == std::optional<MarkMode>(MarkMode::Track) && s->mark_mode == MarkMode::Track);
+    // Only the console's `record on` arms the mode between runs, and a plain run leaves it be.
+    CHECK(console_line(*s, PARSER, "record on"));
+    cmd_track(*s, PARSER.parse({"track", "--seconds", "1"}));
+    CHECK(s->mark_mode == MarkMode::Record);
+    // A run that never starts leaves the mode as it found it: refused before it is armed...
+    s->mark_mode = MarkMode::Track;
+    CHECK_THROWS(cmd_track(*s, PARSER.parse({"track", "--record", "--tags", "nobody"})), Abort, "nobody");
+    CHECK(s->mark_mode == MarkMode::Track);
+    // ...and refused after it is (an anchor position for a board that does not exist).
+    CHECK_THROWS(cmd_track(*s, PARSER.parse({"track", "--record", "--anchor", "nobody=1"})), Abort, "nobody");
+    CHECK(s->mark_mode == MarkMode::Track);
+}
+
+TEST(scenes_command_reply_says_record_applies_to_the_next_track) {
+    TempDir tmp;
+    Capture cap;
+    auto s = sim_session(tmp, 1, 1);
+    CHECK(console_line(*s, PARSER, "record on"));
+    CHECK(contains(cap.out(), "next `track`"));
+    CHECK(console_line(*s, PARSER, "help"));
+    CHECK(contains(line_with(cap.out(), "record on|off"), "next track"));
+}
+
+TEST(scenes_command_clears_and_retunes_a_target_whose_device_is_unknown) {
+    TempDir tmp;
+    Capture cap;
+    const std::string gone = "dead000000000009";
+    {
+        SceneStore st;
+        st.load(tmp / "scenes.json");
+        st.set_target("act1", target(gone, "prop", 3.0, 4.0));
+        st.set_target("act1", target("dead00000000000a", "chair", 1.0, 1.0));
+        st.select("act1");
+    }
+    std::string o = tmp.path().string();
+    auto reload = [&] {
+        auto st = std::make_unique<SceneStore>();
+        st->load(tmp / "scenes.json");
+        return st;
+    };
+    // By the hardware ID in the file, and by the name it carries; no devices.json at all.
+    CHECK(run_main({"--out", o, "scenes", "--tolerance", gone + "=0.2"}) == 0);
+    CHECK(reload()->target_for("act1", gone)->tolerance == 0.2);
+    CHECK(run_main({"--out", o, "scenes", "--tolerance", "prop=0.3"}) == 0);
+    CHECK(reload()->target_for("act1", gone)->tolerance == 0.3);
+    CHECK(run_main({"--out", o, "scenes", "--clear", "prop"}) == 0);
+    CHECK(!reload()->target_for("act1", gone));
+    CHECK(run_main({"--out", o, "scenes", "--clear", "dead00000000000a"}) == 0);
+    CHECK(reload()->scenes()[0].targets.empty());
+    // A key that is neither a device nor in the scene is still refused, by name.
+    cap.read();
+    CHECK(run_main({"--out", o, "scenes", "--clear", "ghost"}) == 1);
+    CHECK(contains(cap.err(), "ghost"));
 }
