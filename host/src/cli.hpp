@@ -42,6 +42,12 @@ struct Args {
     bool self_cal = false;              // bench: no tape, delays and layout together
     std::optional<std::string> cmd;
     std::vector<std::string> name, forget, gating;  // devices
+    // track: the scene to guide to, record mode from the start, no LED guidance
+    std::string scene;
+    bool record = false, no_guide = false;
+    // scenes
+    std::vector<std::string> new_scene, rename_scene, delete_scene, capture, clear_tag, tolerance;
+    std::optional<std::string> select_scene;  // "" deselects
     std::string anchor_lp;   // track, lowpower: "on", "off" or "" (leave the hub's setting)
     std::string tag_lp;      // track, lowpower: the same for the tags
     int anchor_sync_ms = 0;  // track, lowpower: re-sync interval, 0: leave it

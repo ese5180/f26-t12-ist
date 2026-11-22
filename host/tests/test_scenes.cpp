@@ -3,9 +3,11 @@
 #include <fstream>
 #include <sstream>
 
+#include "app.hpp"
 #include "check.hpp"
 #include "devices.hpp"
 #include "scenes.hpp"
+#include "sim.hpp"
 
 using namespace ist;
 using check::Capture;
@@ -49,6 +51,21 @@ void add_two_tags(DeviceRegistry& r) {
     b.name = "tag2";
     r.seen({a, b}, 1.0, "simulator");
     r.set_label("bbbb000000000002", "rostrum");
+}
+
+const Parser PARSER;
+
+std::unique_ptr<Session> sim_session(const fs::path& dir, int anchors, int tags, int seed = 1) {
+    auto hub = std::make_shared<SimHub>(default_layout(std::nullopt, seed, anchors, tags), seed + 1);
+    return std::make_unique<Session>(std::make_shared<SimLink>(hub), dir, "test");
+}
+
+// The line of `text` that mentions `what` ("" when none does).
+std::string line_with(const std::string& text, const std::string& what) {
+    std::istringstream in(text);
+    for (std::string l; std::getline(in, l);)
+        if (contains(l, what)) return l;
+    return "";
 }
 
 }  // namespace
@@ -431,4 +448,189 @@ TEST(guide_rate_thresholds_scale_with_the_tolerance) {
     CHECK(led(guide_byte(2.0, 0, 0.25, b), 1) == MEDIUM);
     AxisState c;
     CHECK(led(guide_byte(8.0, 0, 0.25, c), 1) == SLOW);
+}
+
+TEST(scenes_command_lists_creates_selects_and_clears) {
+    TempDir tmp;
+    Capture cap;
+    {
+        auto s = sim_session(tmp, 1, 2);
+        s->identify(3, true);
+    }
+    cap.read();
+    std::string o = tmp.path().string();
+    auto run = [&](std::vector<std::string> a) {
+        a.insert(a.begin(), {"--out", o, "scenes"});
+        return run_main(a);
+    };
+    auto reload = [&] {
+        auto st = std::make_unique<SceneStore>();
+        st->load(tmp / "scenes.json");
+        return st;
+    };
+    std::string hw1;
+    {
+        DeviceRegistry reg;
+        reg.load(tmp / "devices.json");
+        std::vector<Board> none;
+        hw1 = reg.resolve("tag1", none);
+    }
+
+    CHECK(run({"--new", "act1", "--select", "act1"}) == 0);
+    CHECK(reload()->selected() == std::optional<std::string>("act1"));
+    // A mark by hand: the offline sibling of the tag's button.
+    CHECK(run({"--capture", "tag1=1.5,2"}) == 0);
+    auto [out1, err1] = cap.read();
+    CHECK_MSG(contains(out1, "act1") && contains(out1, "1.500") && contains(out1, "2.000"), out1 + err1);
+    auto t = reload()->target_for("act1", hw1);
+    CHECK(t && t->x == 1.5 && t->y == 2.0 && t->tolerance == DEFAULT_TOLERANCE_M);
+    CHECK(run({"--tolerance", "tag1=0.2"}) == 0);
+    t = reload()->target_for("act1", hw1);
+    CHECK(t && t->x == 1.5 && t->tolerance == 0.2);
+    // Below the floor is raised to it, as everywhere.
+    CHECK(run({"--tolerance", "tag1=0.001"}) == 0);
+    CHECK(reload()->target_for("act1", hw1)->tolerance == MIN_TOLERANCE_M);
+    // A second tag in the same scene; the first is untouched.
+    CHECK(run({"--capture", "tag2=-1,0.5"}) == 0);
+    CHECK(reload()->scenes()[0].targets.size() == 2);
+
+    CHECK(run({"--rename", "act1=opening"}) == 0);
+    {
+        auto st = reload();
+        CHECK(st->scenes().size() == 1 && st->scenes()[0].name == "opening");
+        CHECK(st->selected() == std::optional<std::string>("opening"));  // the selection follows the name
+        CHECK(st->scenes()[0].targets.size() == 2);
+    }
+    CHECK(run({"--clear", "tag1"}) == 0);
+    CHECK(!reload()->target_for("opening", hw1) && reload()->scenes()[0].targets.size() == 1);
+    CHECK(run({"--delete", "opening"}) == 0);
+    {
+        auto st = reload();
+        CHECK(st->scenes().empty() && !st->selected());
+    }
+
+    // Each mistake is refused, naming what was got wrong.
+    cap.read();
+    CHECK(run({"--capture", "tag1=1,2"}) == 1);  // no scene selected
+    CHECK(contains(cap.err(), "no scene is selected"));
+    CHECK(run({"--new", "act1", "--new", "act1"}) == 1);
+    {
+        std::string e = cap.err();
+        CHECK_MSG(contains(e, "'act1'") && contains(e, "already"), e);
+    }
+    CHECK(run({"--select", "nope"}) == 1);
+    CHECK(contains(cap.err(), "no scene named 'nope'"));
+    CHECK(run({"--delete", "nope"}) == 1);
+    CHECK(contains(cap.err(), "no scene named 'nope'"));
+    CHECK(run({"--rename", "act1"}) == 1);
+    CHECK(contains(cap.err(), "--rename 'act1'"));
+    CHECK(run({"--select", "act1", "--capture", "nobody=1,2"}) == 1);  // resolved before the store is touched
+    CHECK(contains(cap.err(), "nobody"));
+    CHECK(run({"--clear", "nobody"}) == 1);  // not a silent no-op
+    CHECK(contains(cap.err(), "nobody"));
+    CHECK(run({"--capture", "tag1"}) == 1);
+    {
+        std::string e = cap.err();
+        CHECK_MSG(contains(e, "--capture 'tag1'") && contains(e, "TAG=X,Y"), e);
+    }
+    CHECK(run({"--tolerance", "tag1=wide"}) == 1);
+    CHECK(contains(cap.err(), "--tolerance 'tag1=wide'"));
+    CHECK(run({"--tolerance", "tag1=0.1"}) == 1);  // a tag with no mark in this scene
+    {
+        std::string e = cap.err();
+        CHECK_MSG(contains(e, "tag1") && contains(e, "no target"), e);
+    }
+    CHECK(reload()->scenes()[0].targets.empty());
+}
+
+TEST(scenes_command_works_without_a_hub) {
+    TempDir tmp;
+    Capture cap;
+    std::string o = tmp.path().string();
+    // No link, no devices.json, no roster.json: the same as `devices`.
+    CHECK(run_main({"--out", o, "scenes"}) == 0);
+    CHECK_MSG(contains(cap.out(), "no scenes"), cap.out() + cap.err());
+    CHECK(run_main({"--out", o, "scenes", "--new", "act1", "--select", "act1"}) == 0);
+    CHECK(contains(cap.out(), "act1") && cap.err().empty());
+    // The console lists them too, on a link.
+    auto s = sim_session(tmp, 1, 1);
+    CHECK(console_line(*s, PARSER, "scenes"));
+    CHECK(contains(cap.out(), "act1"));
+}
+
+TEST(scenes_command_reports_a_target_whose_tag_is_absent) {
+    TempDir tmp;
+    Capture cap;
+    {
+        auto s = sim_session(tmp, 1, 1);
+        s->identify(3, true);
+    }
+    DeviceRegistry reg;
+    reg.load(tmp / "devices.json");
+    std::vector<Board> none;
+    std::string seen = reg.resolve("tag", none);
+    const std::string gone = "dead000000000009";
+    {
+        SceneStore st;
+        st.load(tmp / "scenes.json");
+        st.set_target("act1", target(seen, "tag", 1.0, 2.0));
+        st.set_target("act1", target(gone, "prop", 3.0, 4.0));  // a prop not on stage yet
+        st.select("act1");
+    }
+    cap.read();
+    std::string o = tmp.path().string();
+    CHECK(run_main({"--out", o, "scenes"}) == 0);
+    auto [out, err] = cap.read();
+    CHECK_MSG(err.empty(), err);
+    std::string absent = line_with(out, gone), present = line_with(out, seen);
+    CHECK_MSG(contains(absent, "not seen") && contains(absent, "3.000"), out);
+    CHECK_MSG(!present.empty() && !contains(present, "not seen"), out);
+    // Changing something else keeps it in the file.
+    CHECK(run_main({"--out", o, "scenes", "--new", "act2"}) == 0);
+    CHECK(run_main({"--out", o, "scenes", "--tolerance", "tag=0.1"}) == 0);
+    SceneStore again;
+    again.load(tmp / "scenes.json");
+    auto p = again.target_for("act1", gone);
+    CHECK(p && p->name == "prop" && p->x == 3.0 && p->y == 4.0);
+    CHECK(again.scenes().size() == 2);
+}
+
+TEST(track_scene_and_record_flags_parse) {
+    TempDir tmp;
+    Capture cap;
+    Args d = PARSER.parse({"track"});
+    CHECK(d.scene.empty() && !d.record && !d.no_guide);  // track mode, guiding, is the default
+    Args a = PARSER.parse({"track", "--scene", "act 1", "--record", "--no-guide"});
+    CHECK(a.scene == "act 1" && a.record && a.no_guide);
+    CHECK(contains(PARSER.help("track"), "--scene") && contains(PARSER.help("track"), "--record") &&
+          contains(PARSER.help("track"), "--no-guide"));
+    Args n = PARSER.parse({"scenes", "--new", "a", "--select", "a", "--capture", "t=1,2", "--clear", "t",
+                           "--tolerance", "t=0.1", "--rename", "a=b", "--delete", "b"});
+    CHECK(n.command == "scenes" && n.new_scene.size() == 1 && n.select_scene == "a" && n.capture.size() == 1 &&
+          n.clear_tag.size() == 1 && n.tolerance.size() == 1 && n.rename_scene.size() == 1 &&
+          n.delete_scene.size() == 1);
+
+    // The console switches the mode; anything else is refused and leaves it.
+    auto s = sim_session(tmp, 1, 1);
+    CHECK(s->mark_mode == MarkMode::Track);
+    CHECK(console_line(*s, PARSER, "record on"));
+    CHECK(s->mark_mode == MarkMode::Record && contains(cap.out(), "record mode"));
+    CHECK(console_line(*s, PARSER, "record maybe"));
+    CHECK(s->mark_mode == MarkMode::Record && contains(cap.err(), "record on|off"));
+    CHECK(console_line(*s, PARSER, "record off"));
+    CHECK(s->mark_mode == MarkMode::Track);
+
+    // The run takes them: an unknown scene stops it before tracking; --record starts in record mode.
+    s->identify(3, true);
+    Args t = PARSER.defaults("track");
+    t.scene = "nope";
+    CHECK_THROWS(cmd_track(*s, t), Abort, "no scene named 'nope'");
+    s->scenes.set_target("act1", target("aaaa000000000001", "x", 0, 0));
+    t.scene = "act1";
+    t.record = true;
+    t.no_guide = true;
+    t.seconds = 1;
+    cmd_track(*s, t);
+    CHECK(s->scenes.selected() == std::optional<std::string>("act1"));
+    CHECK(s->mark_mode == MarkMode::Record && !s->guide_enabled);
 }

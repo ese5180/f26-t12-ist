@@ -135,6 +135,7 @@ public:
     // is Track until asked otherwise. Session thread only.
     SceneStore scenes;
     MarkMode mark_mode = MarkMode::Track;
+    bool guide_enabled = true;  // track --no-guide turns the LED guidance off for the run
     // While tracking: each tag's latest fix, the tracking time of the latest
     // cycle, and the cycles of "mark recorded" (GUIDE_MARKED) still to send.
     std::map<int, TagFix> last_fix;
@@ -284,6 +285,15 @@ using InputFn = std::function<std::optional<std::string>(const std::string& prom
 void cmd_console(Session& s, const Args& a, const Parser& parser, InputFn input = {});
 // One console line, as typed at `ist>`; false when it asks to leave.
 bool console_line(Session& s, const Parser& parser, const std::string& line);
+
+// `scenes`: the per-scene tag marks. Works on the files alone (no hub): --new,
+// --rename, --delete, --select, --capture TAG=X,Y, --clear TAG and
+// --tolerance TAG=M change them, and the scenes are then listed. A tag is
+// named as everywhere (name, address, hardware ID) and resolved here, so a
+// name that matches nothing is refused with the tag in the message. A target
+// whose tag the device list has never seen lists as "not seen" and stays in
+// the file.
+void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const Args& a);
 
 // `devices`: the boards ever identified; --name and --forget change the list.
 void cmd_devices(DeviceRegistry& reg, const std::vector<Board>& roster, const Args& a);

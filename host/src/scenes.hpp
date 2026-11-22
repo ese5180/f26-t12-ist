@@ -117,6 +117,12 @@ public:
     Scene* find(const std::string& scene);
     // A copy; nothing when there is none. A target with no hardware ID never matches.
     std::optional<Target> target_for(const std::string& scene, const std::string& hwid) const;
+    // Scene management. add_scene and rename_scene throw Abort for an empty or
+    // duplicate name, rename_scene and delete_scene for an unknown one. The
+    // selection follows a rename and is dropped with its scene.
+    void add_scene(const std::string& scene);
+    void rename_scene(const std::string& from, const std::string& to);
+    void delete_scene(const std::string& scene);
     // Adds the scene when new; replaces the tag's target when it has one.
     // Throws Abort for an empty hwid (it would overwrite an unresolved target).
     void set_target(const std::string& scene, const Target& t);

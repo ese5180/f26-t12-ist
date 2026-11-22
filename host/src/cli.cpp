@@ -147,6 +147,13 @@ std::vector<Cmd> build_commands() {
                        choose<std::string>(v, {"on", "off", "both"}, v);
                        a.cal = v;
                    }},
+                  {{"--scene"}, Kind::Value, "NAME",
+                   "guide each tag to its mark in this scene (see `scenes`): its LEDs show the way to push",
+                   false, [](Args& a, const std::string& v) { a.scene = v; }},
+                  flag("--record", &Args::record,
+                       "start in record mode: a tag's button records its mark into the scene "
+                       "(the console's `record on|off` switches it; the default is track mode)"),
+                  flag("--no-guide", &Args::no_guide, "do not light the tags' LEDs, whatever the scene holds"),
                   append("--anchor", &Args::anchor, "NAME=X[,Y[,Z]]",
                          "tape-measured position of a fixed board in metres, instead of the field "
                          "calibration (the hub is the origin unless given); repeat"),
@@ -267,6 +274,19 @@ std::vector<Cmd> build_commands() {
                   append("--gating", &Args::gating, "TAG=on|off",
                          "motion gating for a tag (or all=on|off for every tag): a still tag then polls "
                          "once a second. Applied by `track` each time the tag shows up (repeat)")},
+                 {}});
+    c.push_back({"scenes", {}, "where each tag should stand, per scene (no hub needed); no option: list them",
+                 {append("--new", &Args::new_scene, "SCENE", "add an empty scene (repeat)"),
+                  append("--rename", &Args::rename_scene, "OLD=NEW", "rename a scene (repeat)"),
+                  append("--delete", &Args::delete_scene, "SCENE", "delete a scene and its marks (repeat)"),
+                  {{"--select"}, Kind::Value, "SCENE", "the scene `track` guides to, and --capture, --clear and "
+                   "--tolerance act on; \"\" selects none", false,
+                   [](Args& a, const std::string& v) { a.select_scene = v; }},
+                  append("--capture", &Args::capture, "TAG=X,Y",
+                         "record the tag's mark at this position, in metres, in the selected scene (repeat)"),
+                  append("--clear", &Args::clear_tag, "TAG", "remove the tag's mark from the selected scene (repeat)"),
+                  append("--tolerance", &Args::tolerance, "TAG=M",
+                         "how close, in metres, counts as on the mark (default 0.05, at least 0.01) (repeat)")},
                  {}});
     c.push_back({"ota", {}, "firmware update over Bluetooth, as nRF Connect Device Manager does it",
                  {{{"--device"}, Kind::Value, "NAME",

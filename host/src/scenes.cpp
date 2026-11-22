@@ -215,6 +215,32 @@ void SceneStore::select(const std::string& scene) {
     save_();
 }
 
+void SceneStore::add_scene(const std::string& scene) {
+    std::lock_guard lk(mu_);
+    if (scene.empty()) throw Abort("a scene needs a name");
+    if (std::any_of(scenes_.begin(), scenes_.end(), [&](const Scene& s) { return s.name == scene; }))
+        throw Abort(std::format("a scene named '{}' already exists", scene));
+    scenes_.push_back({scene, {}});
+    save_();
+}
+void SceneStore::rename_scene(const std::string& from, const std::string& to) {
+    std::lock_guard lk(mu_);
+    auto s = std::find_if(scenes_.begin(), scenes_.end(), [&](const Scene& o) { return o.name == from; });
+    if (s == scenes_.end()) throw Abort(std::format("no scene named '{}'", from));
+    if (to.empty()) throw Abort("a scene needs a name");
+    if (to != from && std::any_of(scenes_.begin(), scenes_.end(), [&](const Scene& o) { return o.name == to; }))
+        throw Abort(std::format("a scene named '{}' already exists", to));
+    s->name = to;
+    if (selected_ == from) selected_ = to;
+    save_();
+}
+void SceneStore::delete_scene(const std::string& scene) {
+    std::lock_guard lk(mu_);
+    auto n = std::erase_if(scenes_, [&](const Scene& s) { return s.name == scene; });
+    if (!n) throw Abort(std::format("no scene named '{}'", scene));
+    if (selected_ == scene) selected_.reset();
+    save_();
+}
 Scene* SceneStore::find(const std::string& scene) {
     std::lock_guard lk(mu_);
     for (auto& s : scenes_)
