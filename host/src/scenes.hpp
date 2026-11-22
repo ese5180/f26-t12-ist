@@ -25,8 +25,10 @@ constexpr double MIN_TOLERANCE_M = 0.01;
 
 // Guidance: the LED byte sent to a tag (see guide_byte). The blink rate is
 // chosen by how far the axis still has to go; these are the thresholds.
-constexpr double GUIDE_SLOW_ABOVE_M = 1.0;   // farther than this: slow (1)
-constexpr double GUIDE_FAST_BELOW_M = 0.25;  // closer than this: fast (3); between: medium (2)
+// Multiples of the tolerance, so "fast" is always just outside the box (at the
+// default 0.05 m these are 1.0 m and 0.25 m).
+constexpr double GUIDE_SLOW_ABOVE_TOL = 20;  // farther than this many tolerances: slow (1)
+constexpr double GUIDE_FAST_BELOW_TOL = 5;   // closer than this: fast (3); between: medium (2)
 // An axis that has gone dark lights again only at this multiple of the tolerance.
 constexpr double GUIDE_RELIGHT_FACTOR = 1.5;
 
@@ -46,6 +48,7 @@ double clamp_tolerance(std::optional<double> t);
 // Whether each axis is currently lit; the hysteresis a tag carries between cycles.
 struct AxisState {
     bool lit_x = false, lit_y = false;
+    bool seeded = false;  // false until the first guide_byte call, which sets lit_* from the error
 };
 
 // "On the mark": a box, not a circle. Each axis is tested on its own against
@@ -62,7 +65,8 @@ bool on_mark(double err_x, double err_y, double tolerance);
 //   bits 6-7 led3_blue  push stage left  (y error positive)
 // An axis inside the tolerance is dark; 0x00 is on the mark. Hysteresis: a lit
 // axis goes dark below the tolerance and a dark one lights again only at 1.5x
-// it. `st` carries that between cycles; `tolerance` goes through clamp_tolerance.
+// it. `st` carries that between cycles; a fresh one is seeded on its first
+// call (lit exactly when outside the box), so dark always means on the mark; `tolerance` goes through clamp_tolerance.
 uint8_t guide_byte(double err_x, double err_y, double tolerance, AxisState& st);
 
 struct Target {

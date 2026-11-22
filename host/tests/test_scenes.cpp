@@ -353,11 +353,11 @@ TEST(guide_byte_rate_rises_as_it_closes) {
     };
     CHECK(rate_x(2.0) == SLOW);
     CHECK(rate_x(0.5) == MEDIUM);
-    CHECK(rate_x(0.08) == FAST);  // just outside (a first sighting lights at 1.5x)
-    CHECK(rate_y(2.0) == SLOW && rate_y(0.5) == MEDIUM && rate_y(0.08) == FAST);
+    CHECK(rate_x(0.06) == FAST);  // just outside the tolerance
+    CHECK(rate_y(2.0) == SLOW && rate_y(0.5) == MEDIUM && rate_y(0.06) == FAST);
     // Per axis independently: x far, y close.
     AxisState st;
-    uint8_t b = guide_byte(2.0, 0.08, 0.05, st);
+    uint8_t b = guide_byte(2.0, 0.06, 0.05, st);
     CHECK(led(b, 1) == SLOW && led(b, 3) == FAST);
 }
 
@@ -396,9 +396,39 @@ TEST(guide_byte_axes_are_independent) {
 
 static_assert(GUIDE_LOST == 0xFF && GUIDE_MARKED == 0xFE, "mirrors uwb_radio.h");
 
-TEST(on_mark_is_a_box_not_a_circle) {
+TEST(guide_on_mark_is_a_box_not_a_circle) {
     CHECK(on_mark(0.04, 0.04, 0.05));  // 0.057 m away, still on the mark
     CHECK(!on_mark(0.06, 0.0, 0.05));
     CHECK(!on_mark(0.0, 0.06, 0.05));
     CHECK(on_mark(-0.04, 0.04, 0.05));
+}
+
+TEST(guide_first_sighting_is_never_falsely_on_the_mark) {
+    // No history: outside the box lights, whatever the hysteresis band says.
+    AxisState a;
+    uint8_t b = guide_byte(0.06, 0, 0.05, a);
+    CHECK(led(b, 1) == FAST && a.lit_x && !a.lit_y);
+    AxisState c;
+    CHECK(guide_byte(0.04, 0, 0.05, c) == 0x00);
+    AxisState d;
+    CHECK(guide_byte(0, -0.06, 0.05, d) != 0 && d.lit_y);
+    // Exactly the tolerance is outside the box (0.25 is exact in binary).
+    CHECK(!on_mark(0.25, 0, 0.25));
+    AxisState e;
+    CHECK(guide_byte(0.25, 0, 0.25, e) != 0);
+    // Once lit it stays lit at the boundary; once dark it stays dark there.
+    CHECK(guide_byte(0.25, 0, 0.25, e) != 0);
+    AxisState f;
+    CHECK(guide_byte(0.1, 0, 0.25, f) == 0);
+    CHECK(guide_byte(0.25, 0, 0.25, f) == 0);
+}
+
+TEST(guide_rate_thresholds_scale_with_the_tolerance) {
+    // A 0.25 m tolerance: fast is still just outside the box, slow still far out.
+    AxisState a;
+    CHECK(led(guide_byte(0.30, 0, 0.25, a), 1) == FAST);
+    AxisState b;
+    CHECK(led(guide_byte(2.0, 0, 0.25, b), 1) == MEDIUM);
+    AxisState c;
+    CHECK(led(guide_byte(8.0, 0, 0.25, c), 1) == SLOW);
 }
