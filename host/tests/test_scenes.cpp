@@ -75,9 +75,9 @@ TEST(scenes_round_trip) {
     CHECK(again.selected() == std::optional<std::string>("act2"));
     CHECK(again.scenes()[0].name == "act1");
     CHECK(again.scenes()[0].targets.size() == 2);
-    const Target* ra = again.target_for("act1", "aaaa000000000001");
-    const Target* rb = again.target_for("act1", "bbbb000000000002");
-    const Target* rc = again.target_for("act2", "aaaa000000000001");
+    auto ra = again.target_for("act1", "aaaa000000000001");
+    auto rb = again.target_for("act1", "bbbb000000000002");
+    auto rc = again.target_for("act2", "aaaa000000000001");
     CHECK(ra && rb && rc);
     CHECK(ra->name == "tag1" && ra->x == 2.1 && ra->y == -1.35 && !ra->z && ra->tolerance == 0.05);
     CHECK(rb->name == "rostrum" && rb->x == 0.0 && rb->y == 3.4 && rb->z == std::optional<double>(0.5) &&
@@ -131,11 +131,11 @@ TEST(scenes_name_only_target_resolves_through_devices) {
     s.load(tmp / "scenes.json", &devs);
     CHECK(s.loaded());
     // "rostrum" is bbbb...2's label, "tag1" is aaaa...1's roster name.
-    const Target* r = s.target_for("act1", "bbbb000000000002");
+    auto r = s.target_for("act1", "bbbb000000000002");
     CHECK(r && r->x == 1.0 && r->y == 2.0 && r->name == "rostrum");
     // hwid wins over a disagreeing name: the third target is aaaa...1's, so it
     // replaces the name-resolved second one (a duplicate, warned about).
-    const Target* a = s.target_for("act1", "aaaa000000000001");
+    auto a = s.target_for("act1", "aaaa000000000001");
     CHECK(a && a->x == 5.0 && a->y == 6.0);
     // The unresolvable name is kept, not guided, and warned about.
     CHECK(s.find("act1")->targets.size() == 3);
@@ -198,8 +198,8 @@ TEST(scenes_bad_tolerance_is_clamped) {
         {"hwid": "dddd000000000004", "x": 0, "y": 0, "tolerance": 0.2}]}]})");
     SceneStore s;
     s.load(tmp / "scenes.json");
-    CHECK(s.target_for("s", "aaaa000000000001")->tolerance > 0);
-    CHECK(s.target_for("s", "bbbb000000000002")->tolerance > 0);
+    CHECK(s.target_for("s", "aaaa000000000001")->tolerance == 0.05);
+    CHECK(s.target_for("s", "bbbb000000000002")->tolerance == 0.05);
     CHECK(s.target_for("s", "cccc000000000003")->tolerance == 0.05);
     CHECK(s.target_for("s", "dddd000000000004")->tolerance == 0.2);
     CHECK(s.warnings().size() == 2);  // the two bad ones; absent and valid are silent
@@ -276,4 +276,38 @@ TEST(scenes_direction_labels_default_and_round_trip) {
     SceneStore plain;
     plain.load(tmp / "other.json");
     CHECK(plain.direction_labels() == defaults);
+}
+
+TEST(scenes_empty_hwid_never_touches_unresolved_targets) {
+    TempDir tmp;
+    Capture cap;
+    write_file(tmp / "scenes.json", R"({"version": 1, "scenes": [{"name": "s", "targets": [
+        {"name": "ghost1", "x": 1, "y": 1}, {"name": "ghost2", "x": 2, "y": 2},
+        {"hwid": "aaaa000000000001", "x": 3, "y": 3}]}]})");
+    SceneStore s;
+    s.load(tmp / "scenes.json");
+    cap.read();
+    s.clear_target("s", "");
+    CHECK(s.find("s")->targets.size() == 3);
+    bool threw = false;
+    try {
+        s.set_target("s", target("", "x", 9, 9));
+    } catch (const Abort&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK(s.find("s")->targets.size() == 3);
+    CHECK(s.find("s")->targets[0].x == 1.0 && s.find("s")->targets[1].x == 2.0);
+}
+
+TEST(scenes_snapshot_is_a_copy) {
+    TempDir tmp;
+    Capture cap;
+    SceneStore s;
+    s.load(tmp / "scenes.json");
+    s.set_target("a", target("aaaa000000000001", "tag1", 1, 1));
+    auto snap = s.snapshot();
+    s.set_target("a", target("bbbb000000000002", "tag2", 2, 2));
+    CHECK(snap.size() == 1 && snap[0].targets.size() == 1);
+    CHECK(s.snapshot()[0].targets.size() == 2);
 }

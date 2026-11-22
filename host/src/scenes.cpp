@@ -190,17 +190,23 @@ Scene* SceneStore::find(const std::string& scene) {
     return nullptr;
 }
 
-const Target* SceneStore::target_for(const std::string& scene, const std::string& hwid) const {
+std::optional<Target> SceneStore::target_for(const std::string& scene, const std::string& hwid) const {
     std::lock_guard lk(mu_);
-    if (hwid.empty()) return nullptr;
+    if (hwid.empty()) return std::nullopt;
     for (auto& s : scenes_)
         if (s.name == scene)
             for (auto& t : s.targets)
-                if (t.hwid == hwid) return &t;
-    return nullptr;
+                if (t.hwid == hwid) return t;
+    return std::nullopt;
+}
+
+std::vector<Scene> SceneStore::snapshot() const {
+    std::lock_guard lk(mu_);
+    return scenes_;
 }
 
 void SceneStore::set_target(const std::string& scene, const Target& t_) {
+    if (t_.hwid.empty()) throw Abort("a target needs a hardware ID");
     std::lock_guard lk(mu_);
     Target t = t_;
     t.tolerance = clamp_tolerance(t.tolerance);
@@ -218,6 +224,7 @@ void SceneStore::set_target(const std::string& scene, const Target& t_) {
 }
 
 void SceneStore::clear_target(const std::string& scene, const std::string& hwid) {
+    if (hwid.empty()) return;
     std::lock_guard lk(mu_);
     for (auto& s : scenes_)
         if (s.name == scene) std::erase_if(s.targets, [&](const Target& t) { return t.hwid == hwid; });

@@ -47,7 +47,12 @@ struct FrameStamp {
     double rms_m = 0;
 };
 
-// Safe to use from several threads. Mutating calls save.
+// Mutating calls save. Thread safety: every method takes the mutex, but only
+// those that return by value are safe to use while another thread mutates:
+// loaded, selected, target_for, snapshot, frame, frame_mismatch,
+// direction_labels, and the mutators themselves. The accessors that return a
+// reference or pointer into the store (scenes, warnings, find) are for the
+// session thread only; the GUI thread must use snapshot() instead.
 class SceneStore {
 public:
     // A missing file is an empty store. An unreadable one warns and leaves the
@@ -58,17 +63,22 @@ public:
     bool loaded() const;
     const std::filesystem::path& path() const { return path_; }
 
-    // What load found wrong (also printed as warnings).
+    // What load found wrong (also printed as warnings). Session thread only.
     const std::vector<std::string>& warnings() const { return warnings_; }
 
+    // Session thread only (a mutation can invalidate it); other threads: snapshot().
     const std::vector<Scene>& scenes() const { return scenes_; }
+    std::vector<Scene> snapshot() const;  // a copy, safe from any thread
     std::optional<std::string> selected() const;
     void select(const std::string& scene);  // "" deselects; throws Abort for an unknown scene
+    // A mutation helper, session thread only: the pointer dies with the next change.
     Scene* find(const std::string& scene);
-    // nullptr when there is none; a target with no hardware ID never matches.
-    const Target* target_for(const std::string& scene, const std::string& hwid) const;
+    // A copy; nothing when there is none. A target with no hardware ID never matches.
+    std::optional<Target> target_for(const std::string& scene, const std::string& hwid) const;
     // Adds the scene when new; replaces the tag's target when it has one.
+    // Throws Abort for an empty hwid (it would overwrite an unresolved target).
     void set_target(const std::string& scene, const Target& t);
+    // Does nothing for an empty hwid (the unresolved targets are not addressable).
     void clear_target(const std::string& scene, const std::string& hwid);
 
     std::optional<FrameStamp> frame() const;
