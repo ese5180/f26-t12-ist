@@ -1451,11 +1451,31 @@ void GuideRun::send(Session& s, int tag, uint8_t byte, double t_now) {
 
 bool fix_trusted(const TagFix& f, double now, double stale_after) { return f.n > 0 && now - f.t <= stale_after; }
 
-double Session::fix_stale_after(int addr) const {
-    auto g = hub_gating.find(addr);
-    auto mv = hub_moving.find(addr);
-    bool still_gated = g != hub_gating.end() && g->second && mv != hub_moving.end() && !mv->second;
+double fix_stale_limit(const std::map<int, bool>& gating, const std::map<int, bool>& moving, int addr) {
+    auto g = gating.find(addr);
+    auto mv = moving.find(addr);
+    bool still_gated = g != gating.end() && g->second && mv != moving.end() && !mv->second;
     return still_gated ? FIX_STILL_PERIOD_S + FIX_STALE_S : FIX_STALE_S;
+}
+
+double Session::fix_stale_after(int addr) const { return fix_stale_limit(hub_gating, hub_moving, addr); }
+
+void Session::request_capture(int addr) {
+    std::lock_guard lk(capture_mu_);
+    capture_q_.push_back(addr);
+}
+
+void Session::run_capture_requests() {
+    while (true) {
+        int addr;
+        {
+            std::lock_guard lk(capture_mu_);
+            if (capture_q_.empty()) return;
+            addr = capture_q_.front();
+            capture_q_.pop_front();
+        }
+        capture_mark(*this, addr);
+    }
 }
 
 // The frame the targets are coordinates in: the field calibration's layout and
@@ -1473,11 +1493,12 @@ static FrameStamp current_frame(Session& s) {
 
 bool capture_mark(Session& s, int addr) {
     std::string who = s.name(addr);
+    auto scene = s.scenes.selected();
     auto refuse = [&](const std::string& why) {
         warn(std::format("{}: mark not recorded: {}", who, why));
+        if (s.on_capture) s.on_capture(CaptureEvent{addr, false, who, scene.value_or(""), 0, 0, why});
         return false;
     };
-    auto scene = s.scenes.selected();
     if (!scene) return refuse("no scene is selected");
     if (!s.scenes.loaded()) return refuse("the scenes file could not be read, so nothing can be saved to it");
     std::string hwid;
@@ -1501,6 +1522,7 @@ bool capture_mark(Session& s, int addr) {
     s.scenes.set_target(*scene, t);
     s.marked_left[addr] = 3;
     say(std::format("{}: mark recorded in scene '{}' at x {:.3f}  y {:.3f} m", who, *scene, t.x, t.y));
+    if (s.on_capture) s.on_capture(CaptureEvent{addr, true, who, *scene, t.x, t.y, ""});
     return true;
 }
 
@@ -1699,6 +1721,7 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     };
 
     auto on_msg = [&](const Message& m) {
+        s.run_capture_requests();  // the window's Capture button, on this thread
         if (auto y = as_simple(m, 'Y'); y && y->fields.size() >= 3 && y->fields[0] == "lp") {
             if (s.hub_lp) say("  " + lp_text(*s.hub_lp));
             return;
@@ -1807,13 +1830,13 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
         }
         for (auto& [v, e] : est) {
             (v == "on" ? ev.pos : ev.pos_raw) = e.pos;
-            if (v == "on") ev.n = e.n;
             if (ev.method.empty() || v == "on") ev.method = e.method;
         }
-        if (s.on_track) s.on_track(ev);
         const Estimate* guided = est.empty() ? nullptr : &est[0].second;
         for (auto& [v, e] : est)
             if (v == "on") guided = &e;
+        if (guided) ev.n = guided->n;  // the fix the LEDs steer by, and the window ticks by
+        if (s.on_track) s.on_track(ev);
         guide_cycle(guided);
         if (est.empty()) return;
         auto find_est = [&](const std::string& v) -> const Estimate* {
@@ -1851,6 +1874,7 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     auto finish = [&] {
         s.last_fix.clear();  // nothing to capture once tracking is over
         s.track_dim = 0;
+        s.run_capture_requests();  // a press that came too late is refused, not left for later
         f.close();
         write_ranges(s, all_ranges, "track_ranges.csv");
         if (s.on_track) {

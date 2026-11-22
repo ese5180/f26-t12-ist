@@ -5,6 +5,7 @@
 #pragma once
 
 #include <condition_variable>
+#include <array>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -100,7 +101,36 @@ struct TagView {
     std::string method;
     double t = 0;      // tracking time of the last cycle
     double wall = 0;   // when it came in
+    // The position tracking steers and captures by: nothing when the last
+    // cycle gave none. Whether it can be trusted is Snapshot::fix_pos.
+    std::optional<TagFix> fix;
 };
+
+// Where one tag should stand in the selected scene, and whether it does.
+struct TargetView {
+    double x = 0, y = 0, tolerance = DEFAULT_TOLERANCE_M;
+    bool on_mark = false;  // the tag's own test (on_mark), from a trusted fix
+    bool seen = false;     // there is a trusted fix to measure by; otherwise nobody knows
+};
+
+// A captured point, drawn on the map for a few seconds.
+struct CapturePin {
+    double x = 0, y = 0, wall = 0;
+    std::string tag;
+};
+
+// What the last capture came to, for the window's banner.
+struct Banner {
+    std::string text;
+    bool ok = true;      // recorded; false: refused
+    double wall = 0;
+    unsigned seq = 0;    // changes with every capture, so the window can chime once
+};
+
+// The tick and the offset for one tag. `fix` is a trusted position (Snapshot::fix_pos)
+// or nothing. The error is target minus fix and the test is on_mark's box, as on the
+// tag; one dimension cannot see y.
+TargetView target_view(const Target& t, const std::optional<Vec3>& fix, int dim);
 
 struct Snapshot {
     bool connected = false;
@@ -124,11 +154,13 @@ struct Snapshot {
     std::map<int, AnchorLp> anchor_lp;
     std::optional<HubLp> hub_lp;  // the hub's low-power settings, once it has said
     std::map<int, bool> tag_lp;   // tracked tags: radio asleep between polls
-    // SRS-03: how old a tag's position may get before it is stale. 0.5 s;
-    // while the hub reports gating on and the tag still (MOT-09), the still
-    // polling period (CONFIG_TWR_MOTION_STILL_PERIOD_MS, 1 s) plus 0.5 s.
-    static constexpr double STALE_S = 0.5, STILL_PERIOD_S = 1.0;
+    // SRS-03: how old a tag's position may get before it is stale (the
+    // session's rule, fix_stale_limit: 0.5 s; 1.5 s for a still gated tag).
     double stale_after(int addr) const;
+    // The tag's position when it can be trusted (fix_trusted, as the LEDs and
+    // Capture judge it: from an accepted range, and not stale at `now`, the
+    // wall clock), else nothing.
+    std::optional<Vec3> fix_pos(int addr, double now) const;
 
     // Map: positions of the fixed boards and tags.
     int dim = 0;
@@ -139,6 +171,17 @@ struct Snapshot {
     std::map<int, TagView> tags;
     std::string last_error;
     fs::path run_dir;
+
+    // Scenes: the names, the selected one's marks by tag address (a tag in the
+    // roster with a target there), what the tag's button does, the capture pins
+    // and banner still on show, and the four direction labels.
+    std::vector<std::string> scene_names;
+    std::string selected_scene;
+    MarkMode mark_mode = MarkMode::Track;
+    std::map<int, TargetView> targets;
+    std::deque<CapturePin> pins;
+    std::optional<Banner> banner;
+    std::array<std::string, 4> direction_labels{"upstage", "downstage", "stage left", "stage right"};
 };
 
 class Controller {
@@ -177,12 +220,29 @@ public:
     // Ask the hub for its low-power settings (`lowpower`), if nothing runs.
     void query_low_power();
 
+    // ---- scenes. Each returns the error, if any. Safe while tracking runs: they
+    // change the scene store (which locks itself), never the session's own state.
+    std::optional<std::string> new_scene(const std::string& name);
+    std::optional<std::string> rename_scene(const std::string& from, const std::string& to);
+    std::optional<std::string> delete_scene(const std::string& name);
+    std::optional<std::string> select_scene(const std::string& name);  // "": none
+    std::optional<std::string> clear_target(int tag);
+    void set_direction_labels(const std::array<std::string, 4>& labels);
+    // What the tag's button does: record a mark, or not. Takes effect at once on
+    // a running track (the session's mode is atomic), and sticks across connects.
+    void set_mark_mode(MarkMode mode);
+    // Record where the tag stands as its mark, as its button does (and refused
+    // for the same reasons). Handed to the session thread: while tracking runs
+    // its loop does it, otherwise a job does. The result is a pin and a banner.
+    void capture(int tag);
+
     Snapshot snapshot() const;
     bool busy() const;
     // Waits until no command runs (tests); false on timeout.
     bool wait_idle(double timeout);
 
     size_t trail_length = 400;
+    double pin_lifetime = 6.0, banner_lifetime = 4.0;  // seconds on show
 
 private:
     void worker();
@@ -191,6 +251,8 @@ private:
     void update_layout_locked(Session& s);
     void teardown();
     DeviceRegistry& registry();
+    SceneStore& scene_store();  // the session's, or the file's while not connected; mu_ held
+    void banner_locked(std::string text, bool ok);
 
     fs::path out_;
     LogSink log_;
@@ -208,6 +270,9 @@ private:
     std::shared_ptr<Link> link_;
     std::unique_ptr<Session> session_;
     DeviceRegistry offline_;  // the device list while not connected
+    SceneStore offline_scenes_;
+    MarkMode mark_mode_ = MarkMode::Track;  // for the next session
+    unsigned banner_seq_ = 0;
     std::thread thread_;
 };
 

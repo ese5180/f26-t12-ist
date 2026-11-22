@@ -14,8 +14,10 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -96,14 +98,26 @@ struct TagFix {
 };
 
 // SRS-03: how old a tag's fix may get (0.5 s; while the hub reports gating on
-// and the tag still, its polling period plus 0.5 s). The same numbers as
-// Snapshot::stale_after in the window.
+// and the tag still, its polling period plus 0.5 s). The one definition: the
+// session (guidance, capture) and the window (Snapshot::stale_after) both call
+// it with the hub's @X reports, by tag address.
 constexpr double FIX_STALE_S = 0.5, FIX_STILL_PERIOD_S = 1.0;
+double fix_stale_limit(const std::map<int, bool>& gating, const std::map<int, bool>& moving, int addr);
 
 // A fix to steer or record by: from at least one accepted range (the filter
 // still produces a position when every range was rejected, as when a flat
 // being pushed blocks an anchor) and no older than `stale_after`.
 bool fix_trusted(const TagFix& f, double now, double stale_after);
+
+// What one capture came to, for a display: the written mark (ok, at x y) or
+// the refusal and why. Called on the session thread.
+struct CaptureEvent {
+    int tag = 0;
+    bool ok = false;
+    std::string who, scene;
+    double x = 0, y = 0;
+    std::string why;  // when refused
+};
 
 Done is_done(char kind, const char* first = nullptr);
 
@@ -134,7 +148,8 @@ public:
     // Target placement. The scenes (cal_out/scenes.json) and the mode, which
     // is Track until asked otherwise. Session thread only.
     SceneStore scenes;
-    MarkMode mark_mode = MarkMode::Track;
+    // Atomic: the window's Record/Track switch writes it while a track runs.
+    std::atomic<MarkMode> mark_mode{MarkMode::Track};
     bool guide_enabled = true;  // track --no-guide turns the LED guidance off for the run
     // While tracking: each tag's latest fix, the tracking time of the latest
     // cycle, and the cycles of "mark recorded" (GUIDE_MARKED) still to send.
@@ -144,6 +159,11 @@ public:
     std::map<int, int> marked_left;
     // How old the tag's fix may get before it is stale (see FIX_STALE_S).
     double fix_stale_after(int addr) const;
+    // The window's Capture button. Any thread asks; the session thread (the
+    // track loop, or run_capture_requests when nothing tracks) does it with
+    // capture_mark, which is session-thread-only.
+    void request_capture(int addr);
+    void run_capture_requests();
     void note_motion(const Message& m);
     void note_lp(const Message& m);
 
@@ -152,6 +172,8 @@ public:
     OnMsg on_message;
     std::function<void(const std::vector<Board>&)> on_roster;
     std::function<void(const TrackEvent&)> on_track;
+    // Every capture, written or refused, whoever asked (a tag's button, Capture).
+    std::function<void(const CaptureEvent&)> on_capture;
     // How `heartbeat` uploads Memfault chunks; empty: HTTPS through the
     // platform (a stand-in on the simulator).
     Uploader uploader;
@@ -183,6 +205,8 @@ public:
 
 private:
     std::ofstream log_;
+    std::mutex capture_mu_;
+    std::deque<int> capture_q_;
 };
 
 void assign_names(std::vector<Board>& boards);

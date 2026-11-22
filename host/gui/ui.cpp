@@ -11,6 +11,10 @@
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
 
+#ifdef _WIN32
+extern "C" __declspec(dllimport) int __stdcall MessageBeep(unsigned int type);
+#endif
+
 namespace ist::gui {
 
 namespace {
@@ -159,6 +163,20 @@ void help_marker(const char* text) {
         ImGui::EndTooltip();
     }
 }
+
+// The capture chime: the platform beep, and the only place that makes a sound,
+// so a build without one (GLFW) can leave it empty. A refusal sounds different.
+void chime(bool recorded) {
+#ifdef _WIN32
+    MessageBeep(recorded ? 0x40u /* MB_ICONASTERISK */ : 0x10u /* MB_ICONHAND */);
+#else
+    (void)recorded;
+#endif
+}
+
+const ImU32 C_TARGET = IM_COL32(64, 200, 220, 255);   // a mark's box, not yet reached
+const ImU32 C_ONMARK = IM_COL32(90, 220, 110, 255);   // ... with its tag on it
+const ImU32 C_PIN = IM_COL32(255, 90, 220, 255);      // a captured point: magenta, nothing else is
 
 bool section(const char* title, bool open = true) {
     return ImGui::CollapsingHeader(title, open ? ImGuiTreeNodeFlags_DefaultOpen : 0);
@@ -527,6 +545,8 @@ void App::controls(const Snapshot& s) {
         }
         ImGui::PopStyleColor(2);
     }
+
+    scenes(s);
 
     // ---- low power ----
     if (section("Low power")) {
@@ -981,6 +1001,7 @@ void App::draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Sna
         }
         for (auto& [a, t] : s.tags)
             for (auto& p : t.trail) pts.push_back(p);
+        for (auto& [a, tv] : s.targets) pts.push_back({tv.x, tv.y, 0});
         // at least a 4 m square around the origin
         for (double x : {-1.0, 3.0})
             for (double y : {-1.0, 3.0}) pts.push_back({x, y, 0});
@@ -1078,6 +1099,54 @@ void App::draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Sna
                 prev = cur;
             }
         }
+    }
+
+    // ---- the selected scene: each tag's mark as a tolerance box, and a line to it ----
+    // A box, not a ring: on the mark is a test per axis (on_mark), so a circle would
+    // disagree with the tag and the tick at the corners.
+    for (auto& [a, tv] : s.targets) {
+        bool live = tv.seen;
+        ImU32 col = tv.on_mark ? C_ONMARK : live ? C_TARGET : IM_COL32(130, 130, 130, 255);
+        double tol = tv.tolerance;
+        ImVec2 q[4] = {V(view_.to_screen(tv.x - tol, tv.y - tol, 0)), V(view_.to_screen(tv.x + tol, tv.y - tol, 0)),
+                       V(view_.to_screen(tv.x + tol, tv.y + tol, 0)), V(view_.to_screen(tv.x - tol, tv.y + tol, 0))};
+        ImVec2 c = V(view_.to_screen(tv.x, tv.y, 0));
+        auto t = s.tags.find(a);
+        if (t != s.tags.end() && t->second.pos && now() - t->second.wall < 3) {
+            const Vec3& p = *t->second.pos;
+            ImVec2 g = V(view_.to_screen(p[0], p[1], 0));  // the tag's place on the floor
+            dl->AddLine(g, c, with_alpha(col, 200), S(1.5f));
+            float len = std::hypot(c.x - g.x, c.y - g.y);
+            if (len > S(14)) {  // an arrow head at the box
+                float ux = (c.x - g.x) / len, uy = (c.y - g.y) / len;
+                ImVec2 base{c.x - ux * S(10), c.y - uy * S(10)};
+                dl->AddTriangleFilled(c, {base.x - uy * S(4), base.y + ux * S(4)}, {base.x + uy * S(4), base.y - ux * S(4)},
+                                      with_alpha(col, 220));
+            }
+        }
+        dl->AddConvexPolyFilled(q, 4, with_alpha(col, tv.on_mark ? 90 : 55));
+        dl->AddPolyline(q, 4, col, ImDrawFlags_Closed, S(2));
+        dl->AddLine({c.x - S(4), c.y}, {c.x + S(4), c.y}, col, S(1.5f));  // the centre, for a box too small to see
+        dl->AddLine({c.x, c.y - S(4)}, {c.x, c.y + S(4)}, col, S(1.5f));
+        if (show_labels_) dl->AddText({c.x + S(8), c.y + S(4)}, col, ("mark " + display_name(s, a)).c_str());
+    }
+
+    // ---- capture pins: a magenta map pin with a ripple, for a few seconds ----
+    for (auto& pin : s.pins) {
+        ImVec2 g = V(view_.to_screen(pin.x, pin.y, 0));
+        double age = now() - pin.wall;
+        ImVec2 head{g.x, g.y - S(26)};
+        float ripple = static_cast<float>(std::fmod(age, 1.5) / 1.5);
+        dl->AddEllipse(g, {S(8) + S(22) * ripple, (S(8) + S(22) * ripple) / 2}, with_alpha(C_PIN, static_cast<int>(220 * (1 - ripple))),
+                       0.0f, 0, S(2));
+        dl->AddLine(g, head, C_PIN, S(2.5f));
+        dl->AddCircleFilled(head, S(9), C_PIN);
+        dl->AddCircleFilled(head, S(3.5f), IM_COL32(255, 255, 255, 255));
+        std::string text = "captured " + pin.tag;
+        ImVec2 ts = ImGui::CalcTextSize(text.c_str());
+        dl->AddRectFilled({head.x + S(12), head.y - ts.y / 2 - S(1)}, {head.x + S(18) + ts.x, head.y + ts.y / 2 + S(1)},
+                          IM_COL32(60, 10, 50, 200), S(3));
+        dl->AddText({head.x + S(15), head.y - ts.y / 2}, C_PIN, text.c_str());
     }
 
     // ---- boards, far to near ----
@@ -1185,6 +1254,23 @@ void App::draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Sna
         entry(C_TAG, "tag", false);
         entry(C_OFF, "not heard", true);
     }
+    // The capture banner: large and high-contrast, for a few seconds, in another colour when refused.
+    if (s.banner) {
+        const Banner& b = *s.banner;
+        if (b.seq != chimed_) {
+            chimed_ = b.seq;
+            chime(b.ok);
+        }
+        ImFont* f = ImGui::GetFont();
+        float size = ImGui::GetFontSize() * 1.6f;
+        float maxw = hi.x - lo.x - S(190);
+        ImVec2 ts = f->CalcTextSizeA(size, maxw, maxw - S(24), b.text.c_str());
+        ImVec2 p{lo.x + S(12), lo.y + S(44)};
+        dl->AddRectFilled(p, {p.x + std::max(ts.x, S(120)) + S(24), p.y + ts.y + S(16)},
+                          b.ok ? IM_COL32(255, 235, 0, 255) : IM_COL32(210, 30, 30, 255), S(6));
+        dl->AddText(f, size, {p.x + S(12), p.y + S(8)}, b.ok ? IM_COL32(0, 0, 0, 255) : IM_COL32(255, 255, 255, 255),
+                    b.text.c_str(), nullptr, maxw - S(24));
+    }
     const char* msg = nullptr;
     if (!s.connected && marks.empty())
         msg = "Connect to the hub (top bar) to see the boards.";
@@ -1199,6 +1285,211 @@ void App::draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Sna
                           S(4));
         dl->AddText(p, IM_COL32(240, 220, 150, 255), msg);
     }
+}
+
+// --------------------------------------------------------------------------
+// scenes: where each tag should stand
+// --------------------------------------------------------------------------
+
+void App::scenes(const Snapshot& s) {
+    if (!section("Scenes")) return;
+    ImGui::PushID("scenes");
+    float full = ImGui::GetContentRegionAvail().x;
+    float gap = ImGui::GetStyle().ItemSpacing.x;
+    bool rec = s.mark_mode == MarkMode::Record;
+
+    // ---- the switch: Record is unmistakable, Track plain ----
+    auto segment = [&](const char* label, bool on, ImVec4 col) {
+        ImGui::PushStyleColor(ImGuiCol_Button, on ? col : ImVec4{0.17f, 0.18f, 0.21f, 1});
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? col : ImVec4{0.24f, 0.26f, 0.30f, 1});
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, col);
+        ImGui::PushStyleColor(ImGuiCol_Text, on ? ImVec4{1, 1, 1, 1} : ImVec4{0.62f, 0.62f, 0.62f, 1});
+        bool r = ImGui::Button(label, {(full - gap) / 2, S(36)});
+        ImGui::PopStyleColor(4);
+        return r;
+    };
+    if (segment("TRACK", !rec, {0.30f, 0.34f, 0.40f, 1}) && rec) ctl_->set_mark_mode(MarkMode::Track);
+    ImGui::SameLine();
+    if (segment("RECORD", rec, {0.86f, 0.10f, 0.10f, 1}) && !rec) ctl_->set_mark_mode(MarkMode::Record);
+    if (rec) {
+        // A solid red strip, blinking at its edge: visible from across the desk.
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        float h = S(50);
+        dl->AddRectFilled(p, {p.x + full, p.y + h}, IM_COL32(200, 20, 20, 255), S(4));
+        bool blink = std::fmod(now(), 1.0) < 0.5;
+        dl->AddRect(p, {p.x + full, p.y + h}, blink ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 160, 160, 255),
+                    S(4), 0, S(3));
+        ImFont* f = ImGui::GetFont();
+        dl->AddText(f, ImGui::GetFontSize() * 1.35f, {p.x + S(10), p.y + S(4)}, IM_COL32(255, 255, 255, 255),
+                    "RECORD ARMED");
+        dl->AddText({p.x + S(10), p.y + S(28)}, IM_COL32(255, 230, 230, 255), "a tag's button writes its mark");
+        ImGui::Dummy({full, h});
+        if (s.selected_scene.empty())
+            ImGui::TextColored(V_YELLOW, "No scene selected: nothing will be recorded.");
+    } else {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("Tracking: tags are guided to their marks. A tag's button does nothing.");
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::Spacing();
+
+    // ---- the scene list ----
+    if (ImGui::BeginListBox("##scenes", {full, S(86)})) {
+        if (ImGui::Selectable("(no scene)", s.selected_scene.empty()) && !s.selected_scene.empty())
+            scene_msg_ = ctl_->select_scene("").value_or("");
+        for (auto& n : s.scene_names)
+            if (ImGui::Selectable(n.c_str(), n == s.selected_scene) && n != s.selected_scene)
+                scene_msg_ = ctl_->select_scene(n).value_or("");
+        ImGui::EndListBox();
+    }
+    bool have = !s.selected_scene.empty();
+    float third = (full - 2 * gap) / 3;
+    if (ImGui::Button("New", {third, 0})) {
+        scene_buf_.clear();
+        ImGui::OpenPopup("new scene");
+    }
+    ImGui::SameLine();
+    if (button("Rename", have, {third, 0})) {
+        scene_buf_ = s.selected_scene;
+        ImGui::OpenPopup("rename scene");
+    }
+    ImGui::SameLine();
+    if (button("Delete", have, {third, 0})) ImGui::OpenPopup("delete scene?");
+    auto name_popup = [&](const char* id, const char* verb, auto&& apply) {
+        if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        bool enter = ImGui::InputTextWithHint("##name", "scene name, e.g. act 1", &scene_buf_,
+                                              ImGuiInputTextFlags_EnterReturnsTrue);
+        bool ok = !trim(scene_buf_).empty();
+        if (button(verb, ok) || (enter && ok)) {
+            scene_msg_ = apply(trim(scene_buf_)).value_or("");
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    };
+    name_popup("new scene", "Create", [&](const std::string& n) {
+        auto err = ctl_->new_scene(n);
+        return err ? err : ctl_->select_scene(n);
+    });
+    name_popup("rename scene", "Rename",
+               [&](const std::string& n) { return ctl_->rename_scene(s.selected_scene, n); });
+    if (ImGui::BeginPopupModal("delete scene?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Delete scene '%s' and all its marks?", s.selected_scene.c_str());
+        if (ImGui::Button("Delete")) {
+            scene_msg_ = ctl_->delete_scene(s.selected_scene).value_or("");
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (!scene_msg_.empty()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(V_RED, "%s", scene_msg_.c_str());
+        ImGui::PopTextWrapPos();
+    }
+
+    // ---- one row per tag ----
+    ImGui::Spacing();
+    std::vector<const Board*> tagsv;
+    for (auto& b : s.roster)
+        if (b.role == "tag") tagsv.push_back(&b);
+    std::sort(tagsv.begin(), tagsv.end(), [](auto a, auto b) { return a->addr < b->addr; });
+    if (tagsv.empty()) ImGui::TextDisabled("No tags identified yet.");
+    // The four labels name the way to push: +x, -x, +y, -y (the LEDs' order).
+    const auto& dl = s.direction_labels;
+    for (auto b : tagsv) {
+        ImGui::PushID(b->addr);
+        auto tv = s.targets.find(b->addr);
+        bool has = tv != s.targets.end();
+        // the tick: a check on the mark, a hollow ring while placing, a dash with no mark
+        {
+            ImDrawList* d = ImGui::GetWindowDrawList();
+            ImVec2 p = ImGui::GetCursorScreenPos();
+            float h = ImGui::GetTextLineHeight();
+            ImVec2 c{p.x + h * 0.5f, p.y + h * 0.55f};
+            if (has && tv->second.on_mark) {  // on_mark(), the tag's own box test: never a guide byte of 0
+                d->AddCircleFilled(c, h * 0.48f, C_ONMARK);
+                d->AddLine({c.x - h * 0.24f, c.y}, {c.x - h * 0.05f, c.y + h * 0.2f}, IM_COL32(10, 40, 10, 255), S(2.5f));
+                d->AddLine({c.x - h * 0.05f, c.y + h * 0.2f}, {c.x + h * 0.28f, c.y - h * 0.2f}, IM_COL32(10, 40, 10, 255), S(2.5f));
+            } else if (has) {
+                d->AddCircle(c, h * 0.45f, tv->second.seen ? C_TARGET : IM_COL32(130, 130, 130, 255), 0, S(2));
+            } else {
+                d->AddLine({c.x - h * 0.25f, c.y}, {c.x + h * 0.25f, c.y}, IM_COL32(130, 130, 130, 255), S(2));
+            }
+            ImGui::Dummy({h * 1.1f, h});
+            ImGui::SameLine();
+        }
+        ImGui::TextUnformatted(display_name(s, b->addr).c_str());
+        float bw = S(70);
+        ImGui::SameLine(full - 2 * bw - gap + ImGui::GetStyle().WindowPadding.x * 0.0f);
+        if (button("Capture", s.connected, {bw, 0})) ctl_->capture(b->addr);
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::TextUnformatted("Record where the tag stands now as its mark, as its button does in Record mode.");
+            ImGui::EndTooltip();
+        }
+        ImGui::SameLine();
+        if (button("Clear", has, {bw, 0})) scene_msg_ = ctl_->clear_target(b->addr).value_or("");
+        if (has) {
+            const TargetView& t = tv->second;
+            ImGui::TextDisabled("   mark x %.2f  y %.2f m  (+-%.0f cm)", t.x, t.y, t.tolerance * 100);
+            auto fix = s.fix_pos(b->addr, now());
+            if (!t.seen || !fix) {
+                ImGui::TextColored(V_GREY, "   no position to measure by");
+            } else if (t.on_mark) {
+                ImGui::TextColored(V_GREEN, "   on the mark");
+            } else {
+                double ex = t.x - (*fix)[0], ey = s.dim >= 2 ? t.y - (*fix)[1] : 0.0;
+                std::string push;
+                auto axis = [&](double e, const std::string& pos_label, const std::string& neg_label) {
+                    if (!push.empty()) push += ",  ";
+                    push += std::format("{} {:.2f} m", e >= 0 ? pos_label : neg_label, std::abs(e));
+                };
+                bool x_out = std::abs(ex) > t.tolerance, y_out = std::abs(ey) > t.tolerance;
+                if (x_out || !y_out) axis(ex, dl[0], dl[1]);
+                if (y_out || !x_out) axis(ey, dl[2], dl[3]);
+                ImGui::TextColored(V_YELLOW, "   push %s", push.c_str());
+            }
+        } else {
+            ImGui::TextDisabled("   no mark in this scene");
+        }
+        ImGui::PopID();
+    }
+
+    // ---- the four direction labels ----
+    if (ImGui::TreeNode("Direction labels")) {
+        if (!dir_active_) dir_buf_ = s.direction_labels;
+        const char* what[4] = {"+x (green LED)", "-x (red LED)", "+y (blue LED)", "-y (red LED)"};
+        bool any = false, commit = false;
+        for (int i = 0; i < 4; ++i) {
+            ImGui::PushID(i);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(what[i]);
+            ImGui::SameLine(S(120));
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputText("##label", &dir_buf_[static_cast<size_t>(i)]);
+            any |= ImGui::IsItemActive();
+            commit |= ImGui::IsItemDeactivatedAfterEdit();
+            ImGui::PopID();
+        }
+        dir_active_ = any;
+        if (commit) {
+            bool blank = false;
+            for (auto& l : dir_buf_) blank |= trim(l).empty();
+            if (blank) {
+                dir_active_ = false;  // an empty label names no direction: put the old ones back
+            } else {
+                for (auto& l : dir_buf_) l = trim(l);
+                ctl_->set_direction_labels(dir_buf_);
+            }
+        }
+        ImGui::TextDisabled("Stored in scenes.json. Used for the push hints here.");
+        ImGui::TreePop();
+    }
+    ImGui::PopID();
 }
 
 // --------------------------------------------------------------------------

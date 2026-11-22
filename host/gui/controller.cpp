@@ -172,6 +172,7 @@ Controller::Controller(fs::path out, bool capture_output) : out_(std::move(out))
     std::error_code ec;
     fs::create_directories(out_, ec);
     offline_.load(out_ / "devices.json");
+    offline_scenes_.load(out_ / "scenes.json", &offline_);
     if (capture_output) {
         prev_out_ = set_output(&out_stream_, &err_stream_);
         captured_ = true;
@@ -320,15 +321,41 @@ void Controller::attach(Session& s) {
                 v.method = ev.method;
                 if (ev.pos) v.pos = ev.pos;
                 if (ev.pos_raw) v.pos_raw = ev.pos_raw;
+                // The fix the LEDs steer by: the corrected position, else the uncorrected
+                // one, with the accepted-range count (no count, or none: untrusted).
+                auto fixed_at = ev.pos ? ev.pos : ev.pos_raw;
+                if (fixed_at && ev.n)
+                    v.fix = TagFix{*fixed_at, ev.t, *ev.n, v.wall};
+                else
+                    v.fix.reset();
                 if (auto p = ev.pos ? ev.pos : ev.pos_raw) {
                     v.trail.push_back(*p);
                     while (v.trail.size() > trail_length) v.trail.pop_front();
                 }
                 break;
             }
-            case TrackEvent::Kind::Stop: snap_.tracking = false; break;
+            case TrackEvent::Kind::Stop:
+                snap_.tracking = false;
+                for (auto& [a, t] : snap_.tags) t.fix.reset();  // nobody steers or captures after the run
+                break;
         }
     };
+    s.on_capture = [this](const CaptureEvent& ev) {
+        std::lock_guard lk(mu_);
+        if (ev.ok) {
+            snap_.pins.push_back({ev.x, ev.y, now(), ev.who});
+            while (snap_.pins.size() > 64) snap_.pins.pop_front();
+            banner_locked(std::format("MARK RECORDED   {}   x {:.2f}  y {:.2f} m   scene {}", ev.who, ev.x, ev.y,
+                                      ev.scene),
+                          true);
+        } else {
+            banner_locked(std::format("NOT RECORDED   {}: {}", ev.who, ev.why), false);
+        }
+    };
+}
+
+void Controller::banner_locked(std::string text, bool ok) {
+    snap_.banner = Banner{std::move(text), ok, now(), ++banner_seq_};
 }
 
 void Controller::update_layout_locked(Session& s) {
@@ -372,13 +399,16 @@ void Controller::teardown() {
         snap_.tracking = false;
         snap_.ble_address.clear();
         snap_.mode = {"?"};
+        if (s) mark_mode_ = s->mark_mode;
         offline_.load(out_ / "devices.json");
+        offline_scenes_.load(out_ / "scenes.json", &offline_);
         if (!was && !s) return;
     }
     if (s) {
         s->on_message = {};
         s->on_roster = {};
         s->on_track = {};
+        s->on_capture = {};
         s->close();
     }
     if (l) l->close();
@@ -417,6 +447,7 @@ void Controller::connect(const LinkSpec& spec) {
         attach(*s);
         {
             std::lock_guard lk(mu_);
+            s->mark_mode = mark_mode_;
             link_ = link;
             session_ = std::move(s);
             snap_.connected = true;
@@ -498,12 +529,30 @@ std::optional<std::string> Controller::rename(const std::string& hwid, const std
     return std::nullopt;
 }
 
-double Snapshot::stale_after(int addr) const {
-    auto g = gating.find(addr);
-    auto mv = moving.find(addr);
-    bool still_gated = g != gating.end() && g->second && mv != moving.end() && !mv->second;
-    return still_gated ? STILL_PERIOD_S + STALE_S : STALE_S;
+double Snapshot::stale_after(int addr) const { return fix_stale_limit(gating, moving, addr); }
+
+std::optional<Vec3> Snapshot::fix_pos(int addr, double now_wall) const {
+    auto t = tags.find(addr);
+    if (t == tags.end() || !t->second.fix) return std::nullopt;
+    const TagFix& f = *t->second.fix;
+    // The wall clock goes where the session's capture puts it: tracking time freezes when the hub goes quiet.
+    if (!fix_trusted(TagFix{f.pos, f.wall, f.n, f.wall}, now_wall, stale_after(addr))) return std::nullopt;
+    return f.pos;
 }
+
+TargetView target_view(const Target& t, const std::optional<Vec3>& fix, int dim) {
+    TargetView v;
+    v.x = t.x;
+    v.y = t.y;
+    v.tolerance = clamp_tolerance(t.tolerance);
+    if (!fix) return v;
+    v.seen = true;
+    double ex = t.x - (*fix)[0];  // target minus fix, as the LEDs see it
+    double ey = dim >= 2 ? t.y - (*fix)[1] : 0.0;
+    v.on_mark = on_mark(ex, ey, v.tolerance);
+    return v;
+}
+
 
 std::optional<std::string> Controller::set_gating(const std::string& hwid, bool on) {
     std::lock_guard lk(mu_);
@@ -548,11 +597,101 @@ std::optional<std::string> Controller::forget(const std::string& hwid) {
     return std::nullopt;
 }
 
+SceneStore& Controller::scene_store() { return session_ ? session_->scenes : offline_scenes_; }
+
+static std::optional<std::string> scene_error(const std::function<void()>& change) {
+    try {
+        change();
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> Controller::new_scene(const std::string& name) {
+    std::lock_guard lk(mu_);
+    return scene_error([&] { scene_store().add_scene(trim(name)); });
+}
+
+std::optional<std::string> Controller::rename_scene(const std::string& from, const std::string& to) {
+    std::lock_guard lk(mu_);
+    return scene_error([&] { scene_store().rename_scene(from, trim(to)); });
+}
+
+std::optional<std::string> Controller::delete_scene(const std::string& name) {
+    std::lock_guard lk(mu_);
+    return scene_error([&] { scene_store().delete_scene(name); });
+}
+
+std::optional<std::string> Controller::select_scene(const std::string& name) {
+    std::lock_guard lk(mu_);
+    return scene_error([&] { scene_store().select(name); });
+}
+
+std::optional<std::string> Controller::clear_target(int tag) {
+    std::lock_guard lk(mu_);
+    SceneStore& st = scene_store();
+    auto sel = st.selected();
+    if (!sel) return "no scene is selected";
+    for (auto& b : snap_.roster)
+        if (b.addr == tag && !b.hwid.empty()) return scene_error([&] { st.clear_target(*sel, b.hwid); });
+    return "that tag is not in the roster";
+}
+
+void Controller::set_direction_labels(const std::array<std::string, 4>& labels) {
+    std::lock_guard lk(mu_);
+    scene_store().set_direction_labels(labels);
+}
+
+void Controller::set_mark_mode(MarkMode mode) {
+    {
+        std::lock_guard lk(mu_);
+        mark_mode_ = mode;
+        if (session_) session_->mark_mode = mode;  // the track loop reads it at each button press
+    }
+    log_.add(LogLine::Kind::Out, mode == MarkMode::Record
+                                     ? "record mode: a tag's button records its mark into the selected scene"
+                                     : "track mode: a tag's button is ignored");
+}
+
+void Controller::capture(int tag) {
+    bool tracking;
+    {
+        std::lock_guard lk(mu_);
+        if (!session_) {
+            banner_locked("NOT RECORDED   connect to the hub first", false);
+            return;
+        }
+        session_->request_capture(tag);
+        tracking = snap_.tracking;
+    }
+    // A running track picks the request up at its next message; with none running a job does.
+    if (!tracking)
+        post("capture", [this] {
+            if (session_) session_->run_capture_requests();
+        });
+}
+
 Snapshot Controller::snapshot() const {
     std::lock_guard lk(mu_);
     Snapshot s = snap_;
     s.busy = running_ || !jobs_.empty();
     s.devices = (session_ ? session_->devices : offline_).records();
+    double t = now();
+    while (!s.pins.empty() && t - s.pins.front().wall > pin_lifetime) s.pins.pop_front();
+    if (s.banner && t - s.banner->wall > banner_lifetime) s.banner.reset();
+
+    const SceneStore& st = session_ ? session_->scenes : offline_scenes_;
+    s.mark_mode = session_ ? session_->mark_mode.load() : mark_mode_;
+    s.direction_labels = st.direction_labels();
+    auto sel = st.selected();
+    s.selected_scene = sel.value_or("");
+    for (auto& sc : st.snapshot()) s.scene_names.push_back(sc.name);
+    if (sel)
+        for (auto& b : s.roster) {
+            if (b.role != "tag" || b.hwid.empty()) continue;
+            if (auto tgt = st.target_for(*sel, b.hwid)) s.targets[b.addr] = target_view(*tgt, s.fix_pos(b.addr, t), s.dim);
+        }
     return s;
 }
 

@@ -41,6 +41,7 @@ private:
     // panels
     void toolbar(const Snapshot& s);
     void controls(const Snapshot& s);
+    void scenes(const Snapshot& s);  // the Scenes section of the left column
     void map(const Snapshot& s);
     void devices(const Snapshot& s);
     void tags(const Snapshot& s);
@@ -94,6 +95,13 @@ private:
     bool field_heights_ = false;
     std::map<std::string, float> field_z_;
     std::string field_extra_;
+
+    // scenes
+    std::string scene_buf_;       // the name being typed in the New / Rename popups
+    std::string scene_msg_;       // the last refusal, in red
+    std::array<std::string, 4> dir_buf_;  // the direction labels being edited
+    bool dir_active_ = false;     // one of them has the keyboard: do not overwrite it
+    unsigned chimed_ = 0;         // the banner (Banner::seq) already chimed for
 
     // ring and scan
     int ring_rounds_ = 50;

@@ -299,3 +299,182 @@ TEST(ota_worker_updates_simulated_boards) {
     w.cancel();
     CHECK(w.wait_idle(20) && w.view().result == "cancelled");
 }
+
+// ---- scenes: the window's panel and map ----
+
+namespace {
+
+// Calls `ok` until it holds, up to `timeout` seconds.
+template <class F>
+bool wait_for(F ok, double timeout = 20) {
+    double end = now() + timeout;
+    while (now() < end) {
+        if (ok()) return true;
+        sleep_s(0.02);
+    }
+    return ok();
+}
+
+// A calibrated simulator hub with one tag, tracking until the test ends.
+struct Tracking {
+    Controller c;
+    int tag = 0;
+    explicit Tracking(const fs::path& dir) : c(dir) {
+        c.connect(sim("2,1"));
+        c.wait_idle(30);
+        c.command("field --rounds 20");
+        c.wait_idle(60);
+        for (auto& d : c.snapshot().devices)
+            if (d.role == "tag") tag = d.addr;
+        c.command("track");
+    }
+    bool has_fix() {
+        return wait_for([&] { return c.snapshot().fix_pos(tag, now()).has_value(); });
+    }
+    ~Tracking() {
+        c.stop();
+        c.wait_idle(10);
+    }
+};
+
+}  // namespace
+
+TEST(gui_scene_selection_updates_the_snapshot) {
+    TempDir tmp;
+    Capture cap;
+    Tracking g(tmp.path());
+    CHECK(g.has_fix());
+    Snapshot s = g.c.snapshot();
+    CHECK(s.scene_names.empty() && s.selected_scene.empty() && s.targets.empty());
+    CHECK(!g.c.new_scene("act1") && !g.c.new_scene("act2"));
+    CHECK(g.c.new_scene("act1").has_value());  // a duplicate is refused, with the reason
+    CHECK(!g.c.select_scene("act1"));
+    g.c.capture(g.tag);
+    CHECK(wait_for([&] { return g.c.snapshot().targets.count(g.tag) > 0; }));
+    s = g.c.snapshot();
+    CHECK((s.scene_names == std::vector<std::string>{"act1", "act2"}) && s.selected_scene == "act1");
+    CHECK(s.targets.size() == 1 && s.targets.at(g.tag).tolerance > 0);
+    // Another scene has no marks: the set from the first does not linger.
+    CHECK(!g.c.select_scene("act2"));
+    s = g.c.snapshot();
+    CHECK(s.selected_scene == "act2" && s.targets.empty());
+    CHECK(!g.c.select_scene("act1"));
+    CHECK(g.c.snapshot().targets.size() == 1);
+    // Rename and delete follow the selection, and a scene that does not exist is refused.
+    CHECK(!g.c.rename_scene("act1", "prologue"));
+    s = g.c.snapshot();
+    CHECK(s.selected_scene == "prologue" && s.targets.size() == 1);
+    CHECK(g.c.select_scene("nowhere").has_value());
+    CHECK(!g.c.clear_target(g.tag));
+    CHECK(g.c.snapshot().targets.empty());
+    CHECK(!g.c.delete_scene("prologue"));
+    s = g.c.snapshot();
+    CHECK(s.selected_scene.empty() && s.scene_names == std::vector<std::string>{"act2"});
+    // The direction labels default to stage terms and round-trip through scenes.json.
+    CHECK((s.direction_labels == std::array<std::string, 4>{"upstage", "downstage", "stage left", "stage right"}));
+    g.c.set_direction_labels({"back", "front", "left", "right"});
+    CHECK(g.c.snapshot().direction_labels[0] == "back");
+    SceneStore again;
+    again.load(tmp / "scenes.json");
+    CHECK(again.direction_labels()[3] == "right");
+}
+
+TEST(gui_capture_drops_a_pin_and_raises_a_banner) {
+    TempDir tmp;
+    Capture cap;
+    Tracking g(tmp.path());
+    CHECK(g.has_fix());
+    // No scene is selected: refused, and the banner says so in its own colour.
+    g.c.capture(g.tag);
+    CHECK(wait_for([&] { return g.c.snapshot().banner.has_value(); }));
+    Snapshot s = g.c.snapshot();
+    CHECK(!s.banner->ok && contains(s.banner->text, "no scene") && s.pins.empty());
+    unsigned refused = s.banner->seq;
+    CHECK(!g.c.new_scene("act1") && !g.c.select_scene("act1"));
+    g.c.capture(g.tag);
+    CHECK(wait_for([&] { return g.c.snapshot().pins.size() == 1; }));
+    s = g.c.snapshot();
+    CHECK(s.banner && s.banner->ok && s.banner->seq != refused);
+    // The pin is where the mark went, and says whose it is.
+    auto& t = s.targets.at(g.tag);
+    CHECK(near(s.pins[0].x, t.x) && near(s.pins[0].y, t.y) && !s.pins[0].tag.empty());
+    CHECK(near(s.pins[0].wall, now(), 5));
+    CHECK(contains(log_text(g.c), "mark recorded"));
+}
+
+TEST(gui_pins_and_banners_expire) {
+    TempDir tmp;
+    Capture cap;
+    Tracking g(tmp.path());
+    g.c.pin_lifetime = 0.4;
+    g.c.banner_lifetime = 0.2;
+    CHECK(g.has_fix());
+    CHECK(!g.c.new_scene("act1") && !g.c.select_scene("act1"));
+    g.c.capture(g.tag);
+    CHECK(wait_for([&] { return !g.c.snapshot().pins.empty(); }, 5));
+    CHECK(g.c.snapshot().pins.size() == 1);
+    sleep_s(0.3);
+    Snapshot s = g.c.snapshot();
+    CHECK(!s.banner && s.pins.size() == 1);  // the banner goes first
+    sleep_s(0.4);
+    s = g.c.snapshot();
+    CHECK(!s.banner && s.pins.empty());
+    CHECK(s.targets.size() == 1);  // the mark itself stays
+}
+
+TEST(gui_mark_mode_switch_round_trips) {
+    TempDir tmp;
+    Capture cap;
+    Controller c(tmp.path());
+    CHECK(c.snapshot().mark_mode == MarkMode::Track);  // the default
+    c.set_mark_mode(MarkMode::Record);                  // also before connecting
+    CHECK(c.snapshot().mark_mode == MarkMode::Record);
+    c.connect(sim("1,1"));
+    CHECK(c.wait_idle(30));
+    CHECK(c.snapshot().mark_mode == MarkMode::Record);
+    // The session's own, which the console's `record` command changes too.
+    CHECK(c.command("record off"));
+    CHECK(c.wait_idle(10));
+    CHECK(c.snapshot().mark_mode == MarkMode::Track);
+    // Mid-run: the switch takes effect on the session that is tracking.
+    CHECK(c.command("track"));
+    CHECK(wait_for([&] { return c.snapshot().tracking; }));
+    c.set_mark_mode(MarkMode::Record);
+    CHECK(c.snapshot().mark_mode == MarkMode::Record && c.snapshot().tracking);
+    c.set_mark_mode(MarkMode::Track);
+    CHECK(c.snapshot().mark_mode == MarkMode::Track);
+    c.stop();
+    CHECK(c.wait_idle(10));
+    CHECK(c.snapshot().mark_mode == MarkMode::Track);
+}
+
+TEST(gui_on_mark_uses_the_box_test) {
+    Target t;
+    t.x = 1;
+    t.y = 1;
+    t.tolerance = 0.05;
+    // The corner of the box: 0.057 m away, and on the mark all the same.
+    auto in = target_view(t, Vec3{0.96, 0.96, 0}, 2);
+    CHECK(in.seen && in.on_mark && on_mark(0.04, 0.04, 0.05));
+    CHECK(std::hypot(0.04, 0.04) > 0.05);
+    CHECK(near(in.x, 1) && near(in.tolerance, 0.05));
+    CHECK(!target_view(t, Vec3{0.94, 0.96, 0}, 2).on_mark);
+    // No trusted fix: nobody knows. One dimension cannot see y.
+    auto none = target_view(t, std::nullopt, 2);
+    CHECK(!none.seen && !none.on_mark);
+    CHECK(target_view(t, Vec3{0.99, 5, 0}, 1).on_mark);
+    // A tolerance of nothing is the default, as for the tag.
+    t.tolerance = 0;
+    CHECK(near(target_view(t, Vec3{1, 1, 0}, 2).tolerance, DEFAULT_TOLERANCE_M));
+
+    // One trust predicate for the tick and the LEDs: a fix that rests on no accepted range,
+    // or is too old, never counts as a position, even though the filter still produces one.
+    Snapshot v;
+    double w = now();
+    v.tags[7].fix = TagFix{{1, 1, 0}, w, 2, w};
+    CHECK(v.fix_pos(7, w + 0.1));
+    CHECK(!v.fix_pos(7, w + 0.6));  // stale after 0.5 s
+    v.tags[7].fix = TagFix{{1, 1, 0}, w, 0, w};
+    CHECK(!v.fix_pos(7, w + 0.1));  // n == 0
+    CHECK(!v.fix_pos(8, w));        // no such tag
+}
