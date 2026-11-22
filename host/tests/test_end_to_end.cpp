@@ -1233,14 +1233,92 @@ TEST(capture_refused_without_scene_or_fix) {
     g.aim(9, 9);
     CHECK(refused("no current position"));  // nothing tracked yet
     s.track_t = 2.0;
-    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 2.0, 0};  // a guess: every range rejected
+    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 2.0, 0, now()};  // a guess: every range rejected
     CHECK(refused("no accepted range"));
-    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 1.0, 2};  // a second old
+    // The hub's cycle counter and the fix's stamp freeze together when the hub
+    // goes quiet, so their difference says nothing: the wall clock does.
+    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 2.0, 2, now() - 1.0};
     CHECK(refused("stale"));
-    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 1.8, 2};
+    // Marks are for two-dimensional guidance: a one-dimensional run has no y.
+    s.track_dim = 1;
+    s.last_fix[g.tag] = TagFix{{1.0, 0.0, 0.0}, 2.0, 2, now()};
+    CHECK(refused("one-dimensional"));
+    s.track_dim = 2;
+    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 2.0, 2, now()};
     CHECK(capture_mark(s, g.tag));
     auto t = s.scenes.target_for("act1", g.hwid);
     CHECK(t && near_eq(t->x, 1.0) && near_eq(t->y, 1.0));
+}
+
+TEST(capture_burst_does_not_outlive_its_target) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    Vec3 p = g.where();
+    g.aim(9, 9, 0.1);
+    g.s->mark_mode = MarkMode::Record;
+    each_cycle(g, [&](int c) {
+        if (c == 5) g.hub->press_button(g.tag);
+        if (c == 7) g.s->scenes.select("");           // the scene is dropped within the burst ...
+        if (c == 12) g.s->scenes.select("act1");      // ... and comes back
+    });
+    g.run(3);
+    int marked = 0;
+    for (auto& [at, line] : g.link->guides) marked += line.ends_with(" fe");
+    CHECK_MSG(marked == 1, std::to_string(marked));  // the flash that went out, and no phantom later
+    (void)p;
+}
+
+TEST(guide_step_goes_dark_for_a_tag_whose_fix_is_stale) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp, 1);
+    g.aim(1.0, 1.0);
+    Session& s = *g.s;
+    GuideRun run;
+    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 1.0, 2, now()};
+    run.step(s, g.tag, 1.0, 2, true);  // its own cycle, on the mark
+    CHECK(g.link->guides.size() == 1 && g.hub->guide_of(g.tag) == 0x00);
+    run.step(s, g.tag, 1.3, 2, false);  // another tag's cycle; this fix is 0.3 s old: nothing to say
+    CHECK(g.link->guides.size() == 1);
+    run.step(s, g.tag, 1.6, 2, false);  // 0.6 s old, past SRS-03's 0.5 s: lost, with no cycle of its own
+    CHECK(g.link->guides.size() == 2 && g.hub->guide_of(g.tag) == 0xFF);
+    // Still silent a second later: the keepalive repeats it, never a real byte.
+    run.step(s, g.tag, 2.7, 2, false);
+    CHECK(g.link->guides.size() == 3 && g.hub->guide_of(g.tag) == 0xFF);
+    // Its own cycle with a fresh fix brings it back.
+    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 2.8, 2, now()};
+    run.step(s, g.tag, 2.8, 2, true);
+    CHECK(g.link->guides.size() == 4 && g.hub->guide_of(g.tag) == 0x00);
+    // A fix with no accepted range is lost on its own cycle too.
+    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 2.9, 0, now()};
+    run.step(s, g.tag, 2.9, 2, true);
+    CHECK(g.hub->guide_of(g.tag) == 0xFF);
+}
+
+TEST(track_event_carries_the_accepted_range_count_and_a_run_starts_afresh) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    std::vector<std::pair<double, std::optional<int>>> seen;  // (t, n) per cycle with a position
+    double t_at_start = -1;
+    g.s->on_track = [&](const TrackEvent& e) {
+        if (e.kind == TrackEvent::Kind::Start) t_at_start = g.s->track_t;
+        if (e.kind == TrackEvent::Kind::Cycle && e.pos) seen.emplace_back(e.t, e.n);
+    };
+    g.run(2);
+    CHECK(!seen.empty());
+    for (auto& [t, n] : seen) CHECK_MSG(n && *n > 0 && *n <= 3, std::format("{} {}", t, n ? std::to_string(*n) : "none"));  // accepted ranges
+    CHECK(g.s->track_t > 1.0);
+    seen.clear();
+    each_cycle(g, [&](int c) {
+        if (c == 5) g.hub->fail_rate = 1.0;  // every range lost: the filter still has a position
+    });
+    g.run(2);
+    CHECK(near_eq(t_at_start, 0.0));  // the earlier run's clock is gone
+    bool guess = false;
+    for (auto& [t, n] : seen) guess = guess || (n && *n == 0);
+    CHECK(guess);
 }
 
 TEST(capture_stamps_an_unstamped_file) {
@@ -1263,7 +1341,8 @@ TEST(capture_stamps_an_unstamped_file) {
     s.scenes.select("act1");
     CHECK(!s.scenes.frame());
     s.track_t = 1.0;
-    s.last_fix[tag] = TagFix{{1.0, 1.0, 0.0}, 1.0, 2};
+    s.last_fix[tag] = TagFix{{1.0, 1.0, 0.0}, 1.0, 2, now()};
+    s.track_dim = 2;
     CHECK(capture_mark(s, tag));
     auto f = s.scenes.frame();
     CHECK(f && f->cal_id == 20261116 && f->layout_time == "2026-11-22 12:00:00" && near_eq(f->rms_m, 0.021));

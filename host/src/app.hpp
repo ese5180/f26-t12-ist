@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -76,6 +77,7 @@ struct TrackEvent {
     double t = 0;
     std::vector<std::pair<int, double>> ranges;
     std::optional<Vec3> pos, pos_raw;  // with and without the corrections
+    std::optional<int> n;              // ranges the filter accepted into pos (0: only its guess)
     std::string method;
 };
 
@@ -90,6 +92,7 @@ struct TagFix {
     Vec3 pos{};
     double t = 0;
     int n = 0;
+    double wall = 0;  // the wall clock then (now()): tracking time freezes when the hub goes quiet
 };
 
 // SRS-03: how old a tag's fix may get (0.5 s; while the hub reports gating on
@@ -136,6 +139,7 @@ public:
     // cycle, and the cycles of "mark recorded" (GUIDE_MARKED) still to send.
     std::map<int, TagFix> last_fix;
     double track_t = 0;
+    int track_dim = 0;  // the dimension of the run (0: no positions)
     std::map<int, int> marked_left;
     // How old the tag's fix may get before it is stale (see FIX_STALE_S).
     double fix_stale_after(int addr) const;
@@ -229,6 +233,40 @@ void cmd_ota(const Args& a);
 std::optional<DelayResult> cmd_bench(Session& s, const Args& a);
 std::map<std::string, Vec3> cmd_field(Session& s, const Args& a);
 std::vector<TrackRow> cmd_track(Session& s, const Args& a);
+
+// What the track loop tells each tag's LEDs (the hub's `guide` command), one
+// byte per tag cycle, from the selected scene's target for that tag.
+//
+// The error is the push vector, target minus fix, so the lit LED is the way to
+// push. A byte goes out when it changes and after 1.0 s whatever happens (the
+// tag goes dark after 2.5 s of silence). A fix that cannot be trusted gets
+// GUIDE_LOST instead: the filter keeps producing a position even when every
+// range was rejected, as when the flat being pushed blocks an anchor, so this
+// is the safety property of the feature. Losing the target (cleared, scene
+// deselected) sends 0x00 for two cycles and then nothing: the tag's 2.5 s
+// timeout is a safety net for a lost link, not how guidance normally ends.
+class GuideRun {
+public:
+    // The target of the selected scene for this tag, if there is one.
+    static std::optional<Target> target(Session& s, int tag);
+    // Placement needs the full 10 Hz: true while the tag has a target and is
+    // not on it (or has no trusted position, so nobody knows). A tag on its
+    // mark keeps whatever devices.json wants.
+    bool placing(Session& s, int tag) const;
+    // One tag's turn. `own`: the tag's own cycle just ended (a fresh fix, or
+    // none); otherwise another tag's cycle did, and this tag only hears
+    // something if its fix has since gone stale.
+    void step(Session& s, int tag, double t_now, int dim, bool own);
+
+private:
+    void send(Session& s, int tag, uint8_t byte, double t_now);
+    std::map<int, double> sent_;     // tracking time of the last byte sent
+    std::map<int, uint8_t> last_;    // the last byte sent
+    std::map<int, AxisState> axis_;  // hysteresis, reset whenever the fix is lost
+    std::map<int, bool> off_mark_;   // from the last cycle's on_mark
+    std::map<int, int> snap_;        // 0x00 cycles still owed after the target went
+    std::set<int> had_;              // tags that had a target last cycle
+};
 
 // Records where a tag stands now as its target in the selected scene (the
 // tag's button in record mode, the window's Capture): refused, with the reason
