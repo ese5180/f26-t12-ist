@@ -1,6 +1,7 @@
 #include "scenes.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <sstream>
@@ -16,6 +17,34 @@ namespace fs = std::filesystem;
 double clamp_tolerance(std::optional<double> t) {
     if (!t || !(*t > 0)) return DEFAULT_TOLERANCE_M;  // also catches NaN
     return std::max(*t, MIN_TOLERANCE_M);
+}
+
+bool on_mark(double err_x, double err_y, double tolerance) {
+    const double tol = clamp_tolerance(tolerance);
+    return std::abs(err_x) < tol && std::abs(err_y) < tol;
+}
+
+// Advance one axis's hysteresis, then give its 2-bit rate (0 when dark).
+static unsigned axis_rate(double err, double tol, bool& lit) {
+    const bool inside = on_mark(err, 0, tol);
+    if (lit) {
+        if (inside) lit = false;
+    } else if (std::abs(err) >= GUIDE_RELIGHT_FACTOR * tol) {
+        lit = true;
+    }
+    if (!lit) return 0;
+    const double d = std::abs(err);
+    return d > GUIDE_SLOW_ABOVE_M ? 1u : d < GUIDE_FAST_BELOW_M ? 3u : 2u;
+}
+
+uint8_t guide_byte(double err_x, double err_y, double tolerance, AxisState& st) {
+    const double tol = clamp_tolerance(tolerance);
+    const unsigned rx = axis_rate(err_x, tol, st.lit_x);
+    const unsigned ry = axis_rate(err_y, tol, st.lit_y);
+    // x: negative -> led0 (bits 0-1), positive -> led1 (bits 2-3); y: negative -> led2, positive -> led3.
+    const unsigned x_shift = err_x < 0 ? 0 : 2;
+    const unsigned y_shift = err_y < 0 ? 4 : 6;
+    return static_cast<uint8_t>((rx << x_shift) | (ry << y_shift));
 }
 
 void SceneStore::warn_(const std::string& msg) {

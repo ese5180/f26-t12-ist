@@ -311,3 +311,94 @@ TEST(scenes_snapshot_is_a_copy) {
     CHECK(snap.size() == 1 && snap[0].targets.size() == 1);
     CHECK(s.snapshot()[0].targets.size() == 2);
 }
+
+// Field values of the guidance byte: 2 bits per LED, led0 in the low bits.
+namespace {
+unsigned led(uint8_t b, int i) { return (b >> (2 * i)) & 3u; }
+constexpr unsigned SLOW = 1, MEDIUM = 2, FAST = 3;
+}  // namespace
+
+TEST(guide_byte_on_mark_is_zero) {
+    AxisState st;
+    CHECK(guide_byte(0.0, 0.0, 0.05, st) == 0x00);
+    CHECK(guide_byte(0.049, -0.049, 0.05, st) == 0x00);
+    CHECK(!st.lit_x && !st.lit_y);
+    CHECK(on_mark(0.049, -0.049, 0.05));
+}
+
+TEST(guide_byte_picks_the_lit_led_by_sign) {
+    // The error is the push direction: +x upstage (led1), -x downstage (led0),
+    // +y stage left (led3), -y stage right (led2).
+    struct Case { double ex, ey; int lit; } cases[] = {
+        {1.0, 0, 1}, {-1.0, 0, 0}, {0, 1.0, 3}, {0, -1.0, 2}};
+    for (auto& c : cases) {
+        AxisState st;
+        uint8_t b = guide_byte(c.ex, c.ey, 0.05, st);
+        for (int i = 0; i < 4; ++i) CHECK((led(b, i) != 0) == (i == c.lit));
+    }
+    // Both axes out: one LED per pair, never both of a pair.
+    AxisState st;
+    uint8_t b = guide_byte(-1.0, 1.0, 0.05, st);
+    CHECK(led(b, 0) != 0 && led(b, 1) == 0 && led(b, 2) == 0 && led(b, 3) != 0);
+}
+
+TEST(guide_byte_rate_rises_as_it_closes) {
+    auto rate_x = [](double ex) {
+        AxisState st;
+        return led(guide_byte(ex, 0, 0.05, st), 1);
+    };
+    auto rate_y = [](double ey) {
+        AxisState st;
+        return led(guide_byte(0, ey, 0.05, st), 3);
+    };
+    CHECK(rate_x(2.0) == SLOW);
+    CHECK(rate_x(0.5) == MEDIUM);
+    CHECK(rate_x(0.08) == FAST);  // just outside (a first sighting lights at 1.5x)
+    CHECK(rate_y(2.0) == SLOW && rate_y(0.5) == MEDIUM && rate_y(0.08) == FAST);
+    // Per axis independently: x far, y close.
+    AxisState st;
+    uint8_t b = guide_byte(2.0, 0.08, 0.05, st);
+    CHECK(led(b, 1) == SLOW && led(b, 3) == FAST);
+}
+
+TEST(guide_byte_hysteresis) {
+    // Lit at 0.20 stays lit at 0.06 (above tolerance, below 1.5x), dark at 0.04.
+    AxisState st;
+    CHECK(guide_byte(0.20, 0, 0.05, st) != 0);
+    CHECK(guide_byte(0.06, 0, 0.05, st) != 0);
+    CHECK(guide_byte(0.04, 0, 0.05, st) == 0);
+    // Dark at 0.04 stays dark at 0.06 and lights again at 0.08 (>= 1.5x).
+    CHECK(guide_byte(0.06, 0, 0.05, st) == 0);
+    CHECK(guide_byte(0.08, 0, 0.05, st) != 0);
+    // Same on the y axis, which carries its own state.
+    AxisState sy;
+    CHECK(guide_byte(0, -0.20, 0.05, sy) != 0);
+    CHECK(guide_byte(0, -0.06, 0.05, sy) != 0);
+    CHECK(guide_byte(0, -0.04, 0.05, sy) == 0);
+    CHECK(guide_byte(0, -0.06, 0.05, sy) == 0);
+    CHECK(guide_byte(0, -0.08, 0.05, sy) != 0);
+    // A tolerance below the floor is raised, not trusted.
+    AxisState sf;
+    CHECK(guide_byte(0.04, 0, 0.0, sf) == 0);  // default 0.05 applies
+}
+
+TEST(guide_byte_axes_are_independent) {
+    AxisState st;
+    uint8_t b = guide_byte(0.01, 0.5, 0.05, st);
+    CHECK(led(b, 0) == 0 && led(b, 1) == 0);
+    CHECK(led(b, 2) == 0 && led(b, 3) == MEDIUM);
+    CHECK(!st.lit_x && st.lit_y);
+    // And the other way round.
+    AxisState st2;
+    b = guide_byte(-0.5, 0.01, 0.05, st2);
+    CHECK(led(b, 0) == MEDIUM && led(b, 1) == 0 && (b >> 4) == 0);
+}
+
+static_assert(GUIDE_LOST == 0xFF && GUIDE_MARKED == 0xFE, "mirrors uwb_radio.h");
+
+TEST(on_mark_is_a_box_not_a_circle) {
+    CHECK(on_mark(0.04, 0.04, 0.05));  // 0.057 m away, still on the mark
+    CHECK(!on_mark(0.06, 0.0, 0.05));
+    CHECK(!on_mark(0.0, 0.06, 0.05));
+    CHECK(on_mark(-0.04, 0.04, 0.05));
+}

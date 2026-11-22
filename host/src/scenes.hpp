@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <mutex>
 #include <optional>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -22,10 +23,47 @@ class DeviceRegistry;
 constexpr double DEFAULT_TOLERANCE_M = 0.05;
 constexpr double MIN_TOLERANCE_M = 0.01;
 
+// Guidance: the LED byte sent to a tag (see guide_byte). The blink rate is
+// chosen by how far the axis still has to go; these are the thresholds.
+constexpr double GUIDE_SLOW_ABOVE_M = 1.0;   // farther than this: slow (1)
+constexpr double GUIDE_FAST_BELOW_M = 0.25;  // closer than this: fast (3); between: medium (2)
+// An axis that has gone dark lights again only at this multiple of the tolerance.
+constexpr double GUIDE_RELIGHT_FACTOR = 1.5;
+
+// Reserved bytes in place of an LED pattern. These mirror UWB_GUIDE_LOST and
+// UWB_GUIDE_MARKED in dwm1001_twr/src/uwb_radio.h; the firmware and the host
+// share no header, so keep the two definitions in step by hand. guide_byte
+// never produces either (at most one LED per pair is lit, so at most two of
+// the four 2-bit fields are non-zero, and both values need all four).
+constexpr uint8_t GUIDE_LOST = 0xFF;    // no trusted position fix
+constexpr uint8_t GUIDE_MARKED = 0xFE;  // the mark was recorded
+
 // The tolerance to use: absent, zero or negative gives the default (a tolerance
 // of 0 would make "on the mark" unreachable, so the LEDs would blink forever),
 // and anything between 0 and the 0.01 m floor is raised to the floor.
 double clamp_tolerance(std::optional<double> t);
+
+// Whether each axis is currently lit; the hysteresis a tag carries between cycles.
+struct AxisState {
+    bool lit_x = false, lit_y = false;
+};
+
+// "On the mark": a box, not a circle. Each axis is tested on its own against
+// the tolerance, so (0.04, 0.04) at 0.05 m is on the mark although 0.057 m
+// away. The one test the tag, the GUI tick and the map share. Errors are finite.
+bool on_mark(double err_x, double err_y, double tolerance);
+
+// The four-LED byte for an error (target minus tag, so its sign is the
+// direction to push). Two bits per LED, 0 off / 1 slow / 2 medium / 3 fast,
+// blinking faster as the tag closes in:
+//   bits 0-1 led0_red   push downstage (x error negative)
+//   bits 2-3 led1_green push upstage   (x error positive)
+//   bits 4-5 led2_red   push stage right (y error negative)
+//   bits 6-7 led3_blue  push stage left  (y error positive)
+// An axis inside the tolerance is dark; 0x00 is on the mark. Hysteresis: a lit
+// axis goes dark below the tolerance and a dark one lights again only at 1.5x
+// it. `st` carries that between cycles; `tolerance` goes through clamp_tolerance.
+uint8_t guide_byte(double err_x, double err_y, double tolerance, AxisState& st);
 
 struct Target {
     std::string hwid;  // "" = a name that resolved to no device (kept, not guided)
