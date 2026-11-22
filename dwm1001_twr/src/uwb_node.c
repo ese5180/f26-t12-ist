@@ -145,9 +145,25 @@ static void parse_resp_extra(struct uwb_exch *x, int k, const struct uwb_rx *rx)
 		p += 6;
 		left -= 6;
 	}
-	if ((flags & UWB_RESP_LP) && left >= 1 && k == 0) {
-		x->lp_sleep = p[0] != 0;
-		x->have_lp = true;
+	if (flags & UWB_RESP_LP) {
+		if (left < 1) {
+			return;
+		}
+		if (k == 0) {
+			x->lp_sleep = p[0] != 0;
+			x->have_lp = true;
+		}
+		p += 1;
+		left -= 1;
+	}
+	if (flags & UWB_RESP_GUIDE) {
+		if (left < 1) {
+			return;
+		}
+		if (k == 0) {
+			x->guide = p[0];
+			x->have_guide = true;
+		}
 	}
 }
 
@@ -186,6 +202,7 @@ int exch_initiate(struct uwb_exch *x, uint64_t poll_at)
 	x->have_pos = false;
 	x->have_gate = false;
 	x->have_lp = false;
+	x->have_guide = false;
 	x->rxmask = 0;
 
 	if (poll_at != 0) {

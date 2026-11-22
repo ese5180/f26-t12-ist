@@ -63,6 +63,8 @@ struct uwb_exch {
 	uint32_t gate_period; /* UUS */
 	bool have_lp;
 	bool lp_sleep; /* tag low power on (UWB_RESP_LP) */
+	bool have_guide;
+	uint8_t guide; /* LED state from the hub (UWB_RESP_GUIDE) */
 };
 
 /* Encode the timing and responder list (shared by CMD and POLL payloads);

@@ -32,7 +32,7 @@
 #define UWB_MAX_RESP 8
 
 /* Frame format version, printed in @I and sent in HELLO. */
-#define UWB_PROTO_VERSION 3
+#define UWB_PROTO_VERSION 4
 
 /* 1 UWB microsecond (UUS) = 65536 DW1000 time units = 1.0256 us. */
 #define UUS_TO_DTU 65536ULL
@@ -72,6 +72,7 @@ enum uwb_role {
 #define UWB_RESP_GATE 0x08   /* u8 gating 0/1, u8 skip, u32 period_uus follow: while still,
 			      * the tag may leave out `skip` slots of period_uus after this poll */
 #define UWB_RESP_LP 0x10     /* u8 tag low power 0/1 follows: DW1000 deep sleep between polls */
+#define UWB_RESP_GUIDE 0x20  /* u8 LED state (UWB_GUIDE_* or 2 bits per LED) follows; always the last field */
 
 /* Motion flags: the first payload byte of a POLL, the UWB_RESP_MOTION byte
  * and the last HELLO byte. 0 from boards without motion detection.
@@ -81,6 +82,13 @@ enum uwb_role {
 #define UWB_MF_GATED 0x04  /* motion gating on (only ever set by the hub) */
 #define UWB_MF_STILL 0x08  /* POLL only: the tag skips the slots the hub allowed */
 #define UWB_MF_LP 0x10     /* POLL only: the tag's DW1000 sleeps between polls */
+#define UWB_MF_MARK 0x20   /* POLL only: the button was pressed since the last poll */
+
+/* The UWB_RESP_GUIDE byte: 2 bits per LED, 0 off, 1 slow, 2 medium, 3 fast,
+ * or one of these reserved values. The host has its own copy of these.
+ */
+#define UWB_GUIDE_LOST 0xFF   /* no trusted position fix */
+#define UWB_GUIDE_MARKED 0xFE /* the mark was recorded */
 
 /* Optional last byte of a TRACK CMD (after the plan). */
 #define UWB_TRACK_LP 0x01 /* the tag may deep-sleep its DW1000 between polls */
