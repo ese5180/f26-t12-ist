@@ -273,6 +273,8 @@ Generator<std::string> SimHub::dispatch(std::string cmd, std::vector<std::string
         IST_YIELD_FROM(cmd_setpos(args));
     } else if (cmd == "motion") {
         IST_YIELD_FROM(cmd_motion(args));
+    } else if (cmd == "guide") {
+        IST_YIELD_FROM(cmd_guide(args));
     } else if (cmd == "lp") {
         IST_YIELD_FROM(cmd_lp(args));
     } else if (cmd == "timing") {
@@ -442,6 +444,11 @@ Generator<std::string> SimHub::track(int rounds, std::vector<SimBoard*> tags,
                     tag->reported = tag->gated;
                     co_yield std::format("@X {:04x} gating {}", tag->addr, tag->gated ? 1 : 0);
                 }
+                if (tag->pressed) {
+                    // The tag's POLL carries its button press; the latch clears.
+                    tag->pressed = false;
+                    co_yield std::format("@X {:04x} mark 1", tag->addr);
+                }
                 co_yield std::format("@K {} {:04x} {} {}", cyc, tag->addr, ok, anchors.size());
             }
             ++cyc;
@@ -511,6 +518,18 @@ Generator<std::string> SimHub::cmd_motion(std::vector<std::string> args) {
             co_yield std::format("@X {:04x} gating {}", b->addr, on ? 1 : 0);
         }
     }
+}
+
+// guide <addr> <byte>: the LED state for a tag, two hex digits. The hub holds
+// it for the tag's next POLL and answers nothing.
+Generator<std::string> SimHub::cmd_guide(std::vector<std::string> args) {
+    long long byte;
+    if (args.size() != 2 || args[1].size() > 2 || !parse_int(args[1], byte, 16) || byte < 0 || byte > 0xff)
+        throw BadArgs{};
+    SimBoard* b = use_board(args[0]);
+    if (b->role != "tag") throw BadArgs{};
+    b->guide = static_cast<int>(byte);
+    co_return;
 }
 
 // lp [anchors|tags] [on|off] [sync_ms]: low power while tracking.

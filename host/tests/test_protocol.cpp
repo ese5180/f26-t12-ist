@@ -6,6 +6,8 @@
 
 #include "check.hpp"
 #include "protocol.hpp"
+#include "link.hpp"
+#include "sim.hpp"
 
 using namespace ist;
 
@@ -118,4 +120,86 @@ TEST(parse_anchor_low_power_lines) {
     CHECK(y && y->fields.size() == 7 && y->fields[1] == "stat" && y->fields[4] == "-12");
     auto lp = parse_line("@Y lp 1 5000");
     CHECK(lp && as_simple(*lp, 'Y', "lp"));
+}
+
+TEST(protocol_parses_mark_line) {
+    auto m = parse_line("@X 1be7 mark 1", 2.0);
+    CHECK(m);
+    auto s = std::get_if<Simple>(&*m);
+    CHECK(s && s->kind == 'X');
+    CHECK(s->fields.size() == 3 && s->fields[0] == "1be7" && s->fields[1] == "mark" && s->fields[2] == "1");
+}
+
+namespace {
+
+std::vector<std::string> drain(SimHub& hub, const std::string& cmd) {
+    std::vector<std::string> out;
+    auto g = hub.handle(cmd);
+    while (auto l = g.next()) out.push_back(*l);
+    return out;
+}
+
+int count_lines(const std::vector<std::string>& v, const std::string& want) {
+    int n = 0;
+    for (auto& l : v) n += l == want;
+    return n;
+}
+
+// A hub with one anchor and one tag, scanned.
+std::pair<SimHub, int> scanned_hub() {
+    SimHub hub(default_layout(std::nullopt, 1, 1, 1), 2);
+    drain(hub, "scan");
+    int tag = 0;
+    for (auto& b : hub.boards)
+        if (b.role == "tag") tag = b.addr;
+    return {std::move(hub), tag};
+}
+
+}  // namespace
+
+TEST(sim_accepts_guide_and_reports_it) {
+    auto [hub, tag] = scanned_hub();
+    CHECK(!hub.guide_of(tag));
+    auto out = drain(hub, std::format("guide {:04x} 2a", tag));
+    CHECK(out.empty());
+    CHECK(hub.guide_of(tag) == 0x2a);
+    drain(hub, std::format("guide {:04x} ff", tag));
+    CHECK(hub.guide_of(tag) == 0xff);
+    // Malformed lines are refused and leave the byte alone.
+    for (auto bad : {"guide", "guide zz 2a", "guide {:04x}", "guide {:04x} 2a 3", "guide {:04x} 100",
+                     "guide {:04x} xx"}) {
+        auto out2 = drain(hub, std::vformat(bad, std::make_format_args(tag)));
+        CHECK(out2.size() == 1 && out2[0].starts_with("@E guide: bad arguments"));
+    }
+    CHECK(hub.guide_of(tag) == 0xff);
+}
+
+TEST(sim_button_press_emits_mark_line) {
+    auto [hub, tag] = scanned_hub();
+    std::string mark = std::format("@X {:04x} mark 1", tag);
+    std::string anchor;
+    for (auto& b : hub.boards)
+        if (b.role == "anchor") anchor = std::format("{:04x}", b.addr);
+    std::string track = std::format("track 3 {:04x} {}", tag, anchor);
+    CHECK(count_lines(drain(hub, track), mark) == 0);
+    hub.press_button(tag);
+    auto out = drain(hub, track);
+    CHECK(count_lines(out, mark) == 1);
+    CHECK(count_lines(drain(hub, track), mark) == 0);
+}
+
+TEST(sim_link_takes_guide_while_a_mode_runs) {
+    auto hub = std::make_shared<SimHub>(default_layout(std::nullopt, 1, 1, 1), 2);
+    SimLink lk(hub);
+    lk.send("scan 1");
+    while (lk.read_line(0)) {}
+    int tag = 0;
+    for (auto& b : hub->boards)
+        if (b.role == "tag") tag = b.addr;
+    lk.send("mode track 0");
+    lk.send(std::format("guide {:04x} 05", tag));
+    CHECK(hub->guide_of(tag) == 5);
+    auto l = lk.read_line(1.0);
+    CHECK(l && !l->starts_with("@E"));
+    lk.send("stop");
 }

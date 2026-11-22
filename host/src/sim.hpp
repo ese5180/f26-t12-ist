@@ -59,6 +59,10 @@ struct SimBoard {
     bool sensor = true;
     bool gated = false;
     bool reported = false;
+    // Tags: the LED byte the hub last sent (guide), and a button press the
+    // tag has yet to report. A POLL carries the press once, then clears it.
+    std::optional<int> guide;
+    bool pressed = false;
     // Anchors: firmware with anchor low power (CONFIG_TWR_LP_ANCHOR_SYNC);
     // tags: with DW1000 deep sleep (CONFIG_TWR_LP_DW_SLEEP).
     bool lp = true;
@@ -103,6 +107,11 @@ public:
     SimBoard& board(int addr);
     double truth(int a, int b) const;   // true distance between two still boards
 
+    // The latest guide byte the hub was given for a tag, if any.
+    std::optional<int> guide_of(int addr) { return board(addr).guide; }
+    // The button on a tag is pressed: the next tracking cycle reports it once.
+    void press_button(int addr) { board(addr).pressed = true; }
+
     // The answer lines of one command, produced as they are read.
     Generator<std::string> handle(std::string line);
 
@@ -130,6 +139,7 @@ private:
     Generator<std::string> cmd_setpos(std::vector<std::string> args);
     Generator<std::string> cmd_motion(std::vector<std::string> args);
     Generator<std::string> cmd_lp(std::vector<std::string> args);
+    Generator<std::string> cmd_guide(std::vector<std::string> args);
     void gating_off();  // what the hub's broadcast "gating off" does
     Generator<std::string> ring(int rounds, std::vector<SimBoard*> bs, std::string name,
                                 std::vector<SimBoard*> tags);
