@@ -1,0 +1,279 @@
+// The per-scene tag targets (scenes.json): round trip, hand edits, and the
+// ways the file can be wrong.
+#include <fstream>
+#include <sstream>
+
+#include "check.hpp"
+#include "devices.hpp"
+#include "scenes.hpp"
+
+using namespace ist;
+using check::Capture;
+using check::contains;
+using check::TempDir;
+namespace fs = std::filesystem;
+
+namespace {
+
+void write_file(const fs::path& p, const std::string& text) {
+    std::ofstream f(p, std::ios::binary);
+    f << text;
+}
+
+std::string read_file(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+Target target(const std::string& hwid, const std::string& name, double x, double y) {
+    Target t;
+    t.hwid = hwid;
+    t.name = name;
+    t.x = x;
+    t.y = y;
+    return t;
+}
+
+// devices.json knowing two tags, one with a user name.
+void add_two_tags(DeviceRegistry& r) {
+    Board a;
+    a.addr = 0x1001;
+    a.hwid = "aaaa000000000001";
+    a.role = "tag";
+    a.name = "tag1";
+    Board b = a;
+    b.addr = 0x1002;
+    b.hwid = "bbbb000000000002";
+    b.name = "tag2";
+    r.seen({a, b}, 1.0, "simulator");
+    r.set_label("bbbb000000000002", "rostrum");
+}
+
+}  // namespace
+
+TEST(scenes_round_trip) {
+    TempDir tmp;
+    Capture cap;
+    SceneStore s;
+    s.load(tmp / "scenes.json");
+    Target a = target("aaaa000000000001", "tag1", 2.1, -1.35);
+    Target b = target("bbbb000000000002", "rostrum", 0.0, 3.4);
+    b.tolerance = 0.15;
+    b.z = 0.5;
+    s.set_target("act1", a);
+    s.set_target("act1", b);
+    s.set_target("act2", target("aaaa000000000001", "tag1", -4.0, 1.0));
+    s.select("act2");
+
+    SceneStore again;
+    again.load(tmp / "scenes.json");
+    CHECK(again.loaded());
+    CHECK(again.warnings().empty());
+    CHECK(again.scenes().size() == 2);
+    CHECK(again.selected() == std::optional<std::string>("act2"));
+    CHECK(again.scenes()[0].name == "act1");
+    CHECK(again.scenes()[0].targets.size() == 2);
+    const Target* ra = again.target_for("act1", "aaaa000000000001");
+    const Target* rb = again.target_for("act1", "bbbb000000000002");
+    const Target* rc = again.target_for("act2", "aaaa000000000001");
+    CHECK(ra && rb && rc);
+    CHECK(ra->name == "tag1" && ra->x == 2.1 && ra->y == -1.35 && !ra->z && ra->tolerance == 0.05);
+    CHECK(rb->name == "rostrum" && rb->x == 0.0 && rb->y == 3.4 && rb->z == std::optional<double>(0.5) &&
+          rb->tolerance == 0.15);
+    CHECK(rc->x == -4.0 && rc->y == 1.0);
+    CHECK(!again.target_for("act2", "bbbb000000000002"));
+    CHECK(!again.target_for("nope", "aaaa000000000001"));
+    CHECK(cap.err().empty());
+}
+
+TEST(scenes_missing_file_is_empty_and_loaded) {
+    TempDir tmp;
+    Capture cap;
+    SceneStore s;
+    s.load(tmp / "scenes.json");
+    CHECK(s.loaded());
+    CHECK(s.scenes().empty());
+    CHECK(!s.selected());
+    CHECK(!s.frame());
+    CHECK(s.warnings().empty());
+    CHECK(cap.err().empty());
+}
+
+TEST(scenes_corrupt_file_refuses) {
+    TempDir tmp;
+    Capture cap;
+    const std::string half = R"({"version": 1, "scenes": [ {"name": "act1", "targ)";
+    write_file(tmp / "scenes.json", half);
+    SceneStore s;
+    s.load(tmp / "scenes.json");
+    CHECK(!s.loaded());
+    CHECK(s.warnings().size() == 1);
+    CHECK(contains(cap.err(), "scenes.json"));
+    s.set_target("act1", target("aaaa000000000001", "tag1", 1, 1));  // must not write
+    s.save();
+    CHECK(read_file(tmp / "scenes.json") == half);
+    CHECK(!fs::exists(tmp / "scenes.json.tmp"));
+}
+
+TEST(scenes_name_only_target_resolves_through_devices) {
+    TempDir tmp;
+    Capture cap;
+    write_file(tmp / "scenes.json", R"({"version": 1, "scenes": [{"name": "act1", "targets": [
+        {"name": "rostrum", "x": 1.0, "y": 2.0},
+        {"name": "tag1", "x": 3.0, "y": 4.0},
+        {"hwid": "aaaa000000000001", "name": "rostrum", "x": 5.0, "y": 6.0},
+        {"name": "ghost", "x": 7.0, "y": 8.0}]}]})");
+    DeviceRegistry devs;
+    add_two_tags(devs);
+    SceneStore s;
+    s.load(tmp / "scenes.json", &devs);
+    CHECK(s.loaded());
+    // "rostrum" is bbbb...2's label, "tag1" is aaaa...1's roster name.
+    const Target* r = s.target_for("act1", "bbbb000000000002");
+    CHECK(r && r->x == 1.0 && r->y == 2.0 && r->name == "rostrum");
+    // hwid wins over a disagreeing name: the third target is aaaa...1's, so it
+    // replaces the name-resolved second one (a duplicate, warned about).
+    const Target* a = s.target_for("act1", "aaaa000000000001");
+    CHECK(a && a->x == 5.0 && a->y == 6.0);
+    // The unresolvable name is kept, not guided, and warned about.
+    CHECK(s.find("act1")->targets.size() == 3);
+    bool ghost_kept = false;
+    for (auto& t : s.find("act1")->targets)
+        if (t.name == "ghost") ghost_kept = t.hwid.empty() && t.x == 7.0;
+    CHECK(ghost_kept);
+    CHECK(!s.target_for("act1", ""));
+    bool warned_ghost = false;
+    for (auto& w : s.warnings()) warned_ghost = warned_ghost || contains(w, "ghost");
+    CHECK(warned_ghost);
+    CHECK(contains(cap.err(), "ghost"));
+
+    // Saving keeps the unresolved target for the user to fix.
+    s.save();
+    CHECK(contains(read_file(tmp / "scenes.json"), "ghost"));
+}
+
+TEST(scenes_duplicate_target_and_scene_names) {
+    TempDir tmp;
+    Capture cap;
+    write_file(tmp / "scenes.json", R"({"version": 1, "scenes": [
+        {"name": "act1", "targets": [
+            {"hwid": "aaaa000000000001", "x": 1.0, "y": 1.0},
+            {"hwid": "aaaa000000000001", "x": 2.0, "y": 2.0}]},
+        {"name": "act2", "targets": [{"hwid": "aaaa000000000001", "x": 9.0, "y": 9.0}]},
+        {"name": "act2", "targets": [{"hwid": "aaaa000000000001", "x": 3.0, "y": 3.0}]}]})");
+    SceneStore s;
+    s.load(tmp / "scenes.json");
+    CHECK(s.loaded());
+    CHECK(s.scenes().size() == 2);
+    CHECK(s.find("act1")->targets.size() == 1);
+    CHECK(s.target_for("act1", "aaaa000000000001")->x == 2.0);
+    CHECK(s.target_for("act2", "aaaa000000000001")->x == 3.0);
+    CHECK(s.warnings().size() == 2);
+    int dup_target = 0, dup_scene = 0;
+    for (auto& w : s.warnings()) {
+        if (contains(w, "act1")) ++dup_target;
+        if (contains(w, "act2")) ++dup_scene;
+    }
+    CHECK(dup_target == 1 && dup_scene == 1);
+    std::string printed = cap.err();
+    CHECK(contains(printed, "act1") && contains(printed, "act2"));
+}
+
+TEST(scenes_bad_tolerance_is_clamped) {
+    CHECK(clamp_tolerance(0.0) == 0.05);
+    CHECK(clamp_tolerance(-1.0) == 0.05);
+    CHECK(clamp_tolerance(0.005) == 0.01);
+    CHECK(clamp_tolerance(0.01) == 0.01);
+    CHECK(clamp_tolerance(0.15) == 0.15);
+    CHECK(clamp_tolerance(std::nullopt) == 0.05);
+
+    TempDir tmp;
+    Capture cap;
+    write_file(tmp / "scenes.json", R"({"version": 1, "scenes": [{"name": "s", "targets": [
+        {"hwid": "aaaa000000000001", "x": 0, "y": 0, "tolerance": 0},
+        {"hwid": "bbbb000000000002", "x": 0, "y": 0, "tolerance": -1},
+        {"hwid": "cccc000000000003", "x": 0, "y": 0},
+        {"hwid": "dddd000000000004", "x": 0, "y": 0, "tolerance": 0.2}]}]})");
+    SceneStore s;
+    s.load(tmp / "scenes.json");
+    CHECK(s.target_for("s", "aaaa000000000001")->tolerance > 0);
+    CHECK(s.target_for("s", "bbbb000000000002")->tolerance > 0);
+    CHECK(s.target_for("s", "cccc000000000003")->tolerance == 0.05);
+    CHECK(s.target_for("s", "dddd000000000004")->tolerance == 0.2);
+    CHECK(s.warnings().size() == 2);  // the two bad ones; absent and valid are silent
+    // Programmatic captures are clamped as well.
+    Target t = target("eeee000000000005", "x", 0, 0);
+    t.tolerance = 0.0;
+    s.set_target("s", t);
+    CHECK(s.target_for("s", "eeee000000000005")->tolerance == 0.05);
+}
+
+TEST(scenes_atomic_save_keeps_previous_on_failure) {
+    TempDir tmp;
+    Capture cap;
+    SceneStore s;
+    s.load(tmp / "scenes.json");
+    s.set_target("act1", target("aaaa000000000001", "tag1", 1, 2));
+    const std::string before = read_file(tmp / "scenes.json");
+    CHECK(!before.empty());
+    CHECK(!fs::exists(tmp / "scenes.json.tmp"));  // swapped in, not left behind
+    cap.read();
+
+    // The scratch file cannot be created (a folder sits in its place), so the
+    // next save fails before the real file is touched.
+    fs::create_directory(tmp / "scenes.json.tmp");
+    s.set_target("act1", target("bbbb000000000002", "tag2", 3, 4));
+    CHECK(read_file(tmp / "scenes.json") == before);
+    CHECK(contains(cap.err(), "cannot write"));
+}
+
+TEST(scenes_frame_stamp_optional_and_set_on_first_capture) {
+    TempDir tmp;
+    Capture cap;
+    write_file(tmp / "scenes.json",
+               R"({"version": 1, "scenes": [{"name": "s", "targets": [{"hwid": "aaaa000000000001", "x": 1, "y": 1}]}]})");
+    SceneStore s;
+    s.load(tmp / "scenes.json");
+    CHECK(s.loaded() && s.warnings().empty());
+    CHECK(!s.frame());
+    FrameStamp now{20261116, "2026-11-22T14:03:11Z", 0.021};
+    CHECK(!s.frame_mismatch(now));  // nothing to compare
+    s.stamp(now);
+    CHECK(s.frame().has_value());
+
+    SceneStore again;
+    again.load(tmp / "scenes.json");
+    CHECK(again.warnings().empty());
+    CHECK(again.frame() && again.frame()->cal_id == 20261116 && again.frame()->layout_time == now.layout_time &&
+          again.frame()->rms_m == 0.021);
+    CHECK(!again.frame_mismatch(now));
+    FrameStamp moved = now;
+    moved.cal_id = 20261201;
+    auto why = again.frame_mismatch(moved);
+    CHECK(why && contains(*why, "20261116") && contains(*why, "20261201"));
+    FrameStamp relaid = now;
+    relaid.layout_time = "2026-12-01T09:00:00Z";
+    CHECK(again.frame_mismatch(relaid));
+    CHECK(cap.err().empty());
+}
+
+TEST(scenes_direction_labels_default_and_round_trip) {
+    TempDir tmp;
+    Capture cap;
+    SceneStore s;
+    s.load(tmp / "scenes.json");
+    const std::array<std::string, 4> defaults{"upstage", "downstage", "stage left", "stage right"};
+    CHECK(s.direction_labels() == defaults);
+    const std::array<std::string, 4> edited{"north", "south", "west", "east"};
+    s.set_direction_labels(edited);
+    SceneStore again;
+    again.load(tmp / "scenes.json");
+    CHECK(again.direction_labels() == edited);
+    // A file that never mentions them gets the defaults.
+    write_file(tmp / "other.json", R"({"version": 1, "scenes": []})");
+    SceneStore plain;
+    plain.load(tmp / "other.json");
+    CHECK(plain.direction_labels() == defaults);
+}

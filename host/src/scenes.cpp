@@ -1,0 +1,258 @@
+#include "scenes.hpp"
+
+#include <algorithm>
+#include <format>
+#include <fstream>
+#include <sstream>
+
+#include "devices.hpp"
+#include "json.hpp"
+#include "util.hpp"
+
+namespace ist {
+
+namespace fs = std::filesystem;
+
+double clamp_tolerance(std::optional<double> t) {
+    if (!t || !(*t > 0)) return DEFAULT_TOLERANCE_M;  // also catches NaN
+    return std::max(*t, MIN_TOLERANCE_M);
+}
+
+void SceneStore::warn_(const std::string& msg) {
+    warnings_.push_back(msg);
+    warn(msg);
+}
+
+// The hardware ID a device name means: a user's name for it, else its roster
+// name when only one device has it. "" when it means nothing.
+static std::string resolve_name(const DeviceRegistry& devs, const std::string& name) {
+    if (auto r = devs.by_label(name)) return r->hwid;
+    std::string hwid;
+    int n = 0;
+    for (auto& r : devs.records())
+        if (lower(r.name) == lower(trim(name))) {
+            hwid = r.hwid;
+            ++n;
+        }
+    return n == 1 ? hwid : "";
+}
+
+void SceneStore::load(const fs::path& p, const DeviceRegistry* devices) {
+    std::lock_guard lk(mu_);
+    path_ = p;
+    loaded_ = true;
+    warnings_.clear();
+    scenes_.clear();
+    selected_.reset();
+    frame_.reset();
+    labels_ = {"upstage", "downstage", "stage left", "stage right"};
+    if (!fs::exists(p)) return;
+    try {
+        std::ifstream f(p, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        Json j = Json::parse(ss.str());
+        if (j.contains("selected") && j.at("selected").is_string()) selected_ = j.at("selected").as_string();
+        if (j.contains("frame")) {
+            const Json& fr = j.at("frame");
+            FrameStamp s;
+            s.cal_id = fr.at("cal_id").as_int();
+            if (fr.contains("layout_time")) s.layout_time = fr.at("layout_time").as_string();
+            if (fr.contains("rms_m")) s.rms_m = fr.at("rms_m").as_double();
+            frame_ = s;
+        }
+        if (j.contains("direction_labels")) {
+            const Json& d = j.at("direction_labels");
+            if (d.size() != 4) throw std::runtime_error("direction_labels needs four names");
+            for (size_t i = 0; i < 4; ++i) labels_[i] = d[i].as_string();
+        }
+        for (auto& sj : j.at("scenes").elements()) {
+            Scene sc;
+            sc.name = sj.at("name").as_string();
+            for (auto& tj : sj.at("targets").elements()) {
+                Target t;
+                if (tj.contains("hwid")) t.hwid = lower(tj.at("hwid").as_string());
+                if (tj.contains("name")) t.name = tj.at("name").as_string();
+                t.x = tj.at("x").as_double();
+                t.y = tj.at("y").as_double();
+                if (tj.contains("z")) t.z = tj.at("z").as_double();
+                std::optional<double> tol;
+                if (tj.contains("tolerance")) tol = tj.at("tolerance").as_double();
+                t.tolerance = clamp_tolerance(tol);
+                if (tol && t.tolerance != *tol)
+                    warn_(std::format("{}: scene '{}', target '{}': tolerance {} m is not usable, using {} m", p.string(),
+                                      sc.name, t.hwid.empty() ? t.name : t.hwid, *tol, t.tolerance));
+                // A name-only target is resolved; a hardware ID wins over a name.
+                if (t.hwid.empty()) {
+                    if (t.name.empty()) throw std::runtime_error("a target needs a hwid or a name");
+                    if (devices) t.hwid = resolve_name(*devices, t.name);
+                    if (t.hwid.empty())
+                        warn_(std::format("{}: scene '{}': no device is named '{}'; that target is kept but ignored", p.string(),
+                                          sc.name, t.name));
+                }
+                auto dup = std::find_if(sc.targets.begin(), sc.targets.end(),
+                                        [&](const Target& o) { return !t.hwid.empty() && o.hwid == t.hwid; });
+                if (dup != sc.targets.end()) {
+                    warn_(std::format("{}: scene '{}' has two targets for {}; using the last", p.string(), sc.name, t.hwid));
+                    *dup = t;
+                } else {
+                    sc.targets.push_back(t);
+                }
+            }
+            auto dup = std::find_if(scenes_.begin(), scenes_.end(), [&](const Scene& o) { return o.name == sc.name; });
+            if (dup != scenes_.end()) {
+                warn_(std::format("{}: two scenes are named '{}'; using the last", p.string(), sc.name));
+                *dup = sc;
+            } else {
+                scenes_.push_back(sc);
+            }
+        }
+    } catch (const std::exception& e) {
+        // Keep the file as it is: saving now would replace the user's work with nothing.
+        scenes_.clear();
+        selected_.reset();
+        frame_.reset();
+        warnings_.clear();
+        loaded_ = false;
+        warn_(std::format("{} is unreadable ({}): leaving it untouched, and not saving scenes until it is fixed",
+                          p.string(), e.what()));
+    }
+}
+
+void SceneStore::save_() const {
+    if (!loaded_ || path_.empty()) return;
+    Json j = Json::object();
+    j["version"] = 1;
+    if (selected_) j["selected"] = *selected_;
+    if (frame_) {
+        Json f = Json::object();
+        f["cal_id"] = frame_->cal_id;
+        f["layout_time"] = frame_->layout_time;
+        f["rms_m"] = frame_->rms_m;
+        j["frame"] = f;
+    }
+    Json lab = Json::array();
+    for (auto& l : labels_) lab.push_back(l);
+    j["direction_labels"] = lab;
+    Json sa = Json::array();
+    for (auto& s : scenes_) {
+        Json sj = Json::object();
+        sj["name"] = s.name;
+        Json ta = Json::array();
+        for (auto& t : s.targets) {
+            Json tj = Json::object();
+            if (!t.hwid.empty()) tj["hwid"] = t.hwid;
+            tj["name"] = t.name;
+            tj["x"] = t.x;
+            tj["y"] = t.y;
+            if (t.z) tj["z"] = *t.z;
+            if (t.tolerance != DEFAULT_TOLERANCE_M) tj["tolerance"] = t.tolerance;
+            ta.push_back(tj);
+        }
+        sj["targets"] = ta;
+        sa.push_back(sj);
+    }
+    j["scenes"] = sa;
+    write_file_atomic(path_, j.dump(2));
+}
+
+void SceneStore::save() const {
+    std::lock_guard lk(mu_);
+    save_();
+}
+
+bool SceneStore::loaded() const {
+    std::lock_guard lk(mu_);
+    return loaded_;
+}
+
+std::optional<std::string> SceneStore::selected() const {
+    std::lock_guard lk(mu_);
+    return selected_;
+}
+
+void SceneStore::select(const std::string& scene) {
+    std::lock_guard lk(mu_);
+    if (scene.empty()) {
+        selected_.reset();
+    } else {
+        bool known = std::any_of(scenes_.begin(), scenes_.end(), [&](const Scene& s) { return s.name == scene; });
+        if (!known) throw Abort(std::format("no scene named '{}'", scene));
+        selected_ = scene;
+    }
+    save_();
+}
+
+Scene* SceneStore::find(const std::string& scene) {
+    std::lock_guard lk(mu_);
+    for (auto& s : scenes_)
+        if (s.name == scene) return &s;
+    return nullptr;
+}
+
+const Target* SceneStore::target_for(const std::string& scene, const std::string& hwid) const {
+    std::lock_guard lk(mu_);
+    if (hwid.empty()) return nullptr;
+    for (auto& s : scenes_)
+        if (s.name == scene)
+            for (auto& t : s.targets)
+                if (t.hwid == hwid) return &t;
+    return nullptr;
+}
+
+void SceneStore::set_target(const std::string& scene, const Target& t_) {
+    std::lock_guard lk(mu_);
+    Target t = t_;
+    t.tolerance = clamp_tolerance(t.tolerance);
+    auto s = std::find_if(scenes_.begin(), scenes_.end(), [&](const Scene& o) { return o.name == scene; });
+    if (s == scenes_.end()) {
+        scenes_.push_back({scene, {}});
+        s = scenes_.end() - 1;
+    }
+    auto old = std::find_if(s->targets.begin(), s->targets.end(), [&](const Target& o) { return o.hwid == t.hwid; });
+    if (old != s->targets.end())
+        *old = t;
+    else
+        s->targets.push_back(t);
+    save_();
+}
+
+void SceneStore::clear_target(const std::string& scene, const std::string& hwid) {
+    std::lock_guard lk(mu_);
+    for (auto& s : scenes_)
+        if (s.name == scene) std::erase_if(s.targets, [&](const Target& t) { return t.hwid == hwid; });
+    save_();
+}
+
+std::optional<FrameStamp> SceneStore::frame() const {
+    std::lock_guard lk(mu_);
+    return frame_;
+}
+
+void SceneStore::stamp(const FrameStamp& f) {
+    std::lock_guard lk(mu_);
+    frame_ = f;
+    save_();
+}
+
+std::optional<std::string> SceneStore::frame_mismatch(const FrameStamp& cur) const {
+    std::lock_guard lk(mu_);
+    if (!frame_) return std::nullopt;
+    if (frame_->cal_id == cur.cal_id && frame_->layout_time == cur.layout_time) return std::nullopt;
+    return std::format("the targets were captured against calibration {} (layout {}), but calibration {} (layout {}) is "
+                       "in use; the marks may have moved",
+                       frame_->cal_id, frame_->layout_time, cur.cal_id, cur.layout_time);
+}
+
+std::array<std::string, 4> SceneStore::direction_labels() const {
+    std::lock_guard lk(mu_);
+    return labels_;
+}
+
+void SceneStore::set_direction_labels(const std::array<std::string, 4>& labels) {
+    std::lock_guard lk(mu_);
+    labels_ = labels;
+    save_();
+}
+
+}  // namespace ist

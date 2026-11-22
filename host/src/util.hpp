@@ -2,6 +2,7 @@
 // Ctrl+C, time and string handling.
 #pragma once
 
+#include <filesystem>
 #include <format>
 #include <ostream>
 #include <stdexcept>
@@ -31,6 +32,13 @@ std::pair<std::ostream*, std::ostream*> set_output(std::ostream* o, std::ostream
 void say(const std::string& msg = "");
 void warn(const std::string& msg);       // "warning: ..." on stderr
 void error_line(const std::string& msg); // "error: ..." on stderr
+
+// ---- Files ----
+
+// Write `text` to `<path>.tmp` and rename it over `path`, so a crash or a power
+// cut never leaves half a file, and a failed write leaves the old file as it
+// was. Creates the folder. Warns and returns false when it cannot.
+bool write_file_atomic(const std::filesystem::path& path, const std::string& text);
 
 // ---- Ctrl+C ----
 

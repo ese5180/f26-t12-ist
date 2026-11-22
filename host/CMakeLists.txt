@@ -27,6 +27,7 @@ add_library(ist STATIC
   src/cbor.cpp
   src/cli.cpp
   src/devices.cpp
+  src/scenes.cpp
   src/json.cpp
   src/link.cpp
   src/link_ble.cpp
@@ -75,6 +76,7 @@ add_executable(ist_tests
   tests/test_link.cpp
   tests/test_end_to_end.cpp
   tests/test_devices.cpp
+  tests/test_scenes.cpp
   tests/test_gui.cpp
   tests/test_ota.cpp)
 target_link_libraries(ist_tests PRIVATE istgui_core)

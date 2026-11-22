@@ -116,21 +116,8 @@ void DeviceRegistry::save() const {
     }
     Json j = Json::object();
     j["devices"] = a;
-    std::error_code ec;
-    if (path_.has_parent_path()) fs::create_directories(path_.parent_path(), ec);
-    // Write a new file and swap it in, so a crash never leaves half a list.
-    fs::path tmp = path_;
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary);
-        f << j.dump(2);
-        if (!f) {
-            warn(std::format("cannot write {}", tmp.string()));
-            return;
-        }
-    }
-    fs::rename(tmp, path_, ec);
-    if (ec) warn(std::format("cannot write {} ({})", path_.string(), ec.message()));
+    // Written to a new file and swapped in, so a crash never leaves half a list.
+    write_file_atomic(path_, j.dump(2));
 }
 
 DeviceRecord& DeviceRegistry::upsert(const Board& b) {

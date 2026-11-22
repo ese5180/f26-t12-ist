@@ -6,7 +6,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <ctime>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -243,6 +245,30 @@ std::vector<std::string> shell_split(std::string_view s) {
     }
     if (have) out.push_back(cur);
     return out;
+}
+
+bool write_file_atomic(const std::filesystem::path& path, const std::string& text) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
+    fs::path tmp = path;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary);
+        f << text;
+        f.flush();
+        if (!f) {
+            warn(std::format("cannot write {}", tmp.string()));
+            return false;
+        }
+    }
+    fs::rename(tmp, path, ec);
+    if (ec) {
+        warn(std::format("cannot write {} ({})", path.string(), ec.message()));
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
 }
 
 }  // namespace ist
