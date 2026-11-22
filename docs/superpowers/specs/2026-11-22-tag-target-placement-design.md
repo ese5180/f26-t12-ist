@@ -380,10 +380,11 @@ that moment**, after which mismatches are checked as normal. The stamp is per fi
 not per scene: all the scenes of a production are surveyed against one layout.
 
 **Guidance in the track loop** (`src/app.cpp`). Each tag cycle, when a scene is
-selected and that tag has a target: take the filtered fix, subtract the target in x
-and y, apply tolerance and hysteresis per axis (hysteresis state is per tag per
-axis and lives with the run), map each axis's absolute error to a blink rate, pack
-the byte, and send it to the hub.
+selected and that tag has a target: take the error as **target minus the filtered
+fix** in x and y — the vector the prop must be pushed along, so that the lit LED
+is literally the way to push — apply tolerance and hysteresis per axis (hysteresis
+state is per tag per axis and lives with the run), map each axis's absolute error
+to a blink rate, pack the byte, and send it to the hub.
 
 **Switching a tag off promptly.** The 2.5 s dark rule is a safety net for a lost
 link, not the way guidance normally ends. When a tag loses its target — cleared
