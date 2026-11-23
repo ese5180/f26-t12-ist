@@ -1058,7 +1058,7 @@ calibration should stay here.
 ## Status
 
 - The host program is tested against the simulated hub: `host\build.cmd test`
-  (180 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
+  (189 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
   2D and 3D, the whole flow with 1, 2, 3 and 4 anchors, the device list, the
   window's controller and isometric projection, motion gating, low power, `heartbeat`,
   firmware updates, and scenes: the store, the guidance byte and its hysteresis, record

@@ -18,7 +18,7 @@ commands and testing*.
 target placement: the hub's `guide` command, four guidance LEDs and a mark button on
 the tag ([below](#target-placement-leds-and-the-mark-button-tags)). It builds cleanly for
 all three roles with NCS v3.4.0, and **nothing in it has been run on a board**: no
-board was flashed while it was written, and the host program's tests (180, against the
+board was flashed while it was written, and the host program's tests (189, against the
 simulated hub) are the only thing that has exercised it. What is still to do at the
 bench is one ordered list: [*Bench checklist: target placement*](#bench-checklist-target-placement-not-yet-run).
 The PPK2 measurement of what the LEDs cost while guiding has not been taken either.
