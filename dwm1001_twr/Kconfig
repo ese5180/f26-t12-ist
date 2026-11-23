@@ -176,6 +176,11 @@ config TWR_MOTION_STILL_PERIOD_MS
 	  Read by the hub, which tells each tag how many of its slots it may
 	  skip while still (and expects no POLL in them), so set it in the
 	  hub build.
+	  The mark button does not wake a still gated tag, and a press
+	  expires 10 s after it is made: at the top of this range a press
+	  can expire before a poll carries it. Keep this well under 10000
+	  (at the 1000 default a press waits about a second) if the mark
+	  button is used.
 
 config TWR_MOTION_SELFTEST
 	bool "Shell: motion selftest [ms] (LIS2DH12 self-test)"

@@ -17,6 +17,7 @@
 #endif
 
 #define DEBOUNCE_MS 30
+#define HELD_POLL_MS 150 /* release detection needs no finer: a jammed button must not wake the CPU at 33 Hz */
 
 static const struct gpio_dt_spec btn = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
 static struct gpio_callback btn_cb;
@@ -50,12 +51,12 @@ static void btn_work_fn(struct k_work *work)
 		if (v > 0) {
 			atomic_set(&press_ms, (atomic_val_t)now_token());
 			held = true;
-			k_work_schedule(&btn_work, K_MSEC(DEBOUNCE_MS));
+			k_work_schedule(&btn_work, K_MSEC(HELD_POLL_MS));
 			return;
 		}
 	} else if (v > 0) {
 		/* Still down: a long press is one press. */
-		k_work_schedule(&btn_work, K_MSEC(DEBOUNCE_MS));
+		k_work_schedule(&btn_work, K_MSEC(HELD_POLL_MS));
 		return;
 	} else {
 		held = false;
@@ -98,14 +99,4 @@ void mark_consume(uint32_t token)
 void mark_clear(void)
 {
 	atomic_set(&press_ms, 0);
-}
-
-bool mark_take(void)
-{
-	uint32_t t = mark_peek();
-
-	if (t == 0) {
-		return false;
-	}
-	return atomic_cas(&press_ms, (atomic_val_t)t, 0);
 }

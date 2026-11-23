@@ -37,15 +37,11 @@ void mark_consume(uint32_t token);
 /* Drop any pending press (start of a tracking session). */
 void mark_clear(void);
 
-/* True once per press, clearing the latch. */
-bool mark_take(void);
-
 #else
 
 static inline void mark_init(void) {}
 static inline uint32_t mark_peek(void) { return 0; }
 static inline void mark_consume(uint32_t token) { (void)token; }
 static inline void mark_clear(void) {}
-static inline bool mark_take(void) { return false; }
 
 #endif
