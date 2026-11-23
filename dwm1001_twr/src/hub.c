@@ -27,6 +27,8 @@
  *   motion <addr|all> <on|off>           motion gating of a tag (or every identified tag), also
  *                                        while tracking: @X <addr> gating <0|1> once the tag
  *                                        confirms, @X <addr> missing (no accelerometer)
+ *   guide <addr> <byte>                  LED state (2 hex digits) for a tracked tag, accepted while
+ *                                        a mode runs; sent in its RESPs for 2 s after the last one
  *   lp [anchors|tags] [on|off] [sync_ms] low power during tracking, both default on:
  *                                        anchors receive only in the tag slots (re-sync every
  *                                        sync_ms, default 5000); tags deep-sleep their DW1000
@@ -57,6 +59,7 @@
  *   @X <addr> moving <0|1>            a tag's motion state changed (from its POLL, RESP or
  *                                     HELLO), so the PC can reject samples taken while it moved
  *   @X <addr> gating <0|1>            a tag's motion gating changed or was acknowledged
+ *   @X <addr> mark 1                  a tag's button was pressed (its POLL carried UWB_MF_MARK)
  *
  *   @Y <addr> sync <0|1>              an anchor follows the hub's receive-window schedule (1)
  *                                     or receives all the time again (0)
@@ -832,7 +835,16 @@ struct trk {
 	bool gate;       /* motion gating sent in every RESP */
 	uint8_t skip_left; /* still tag: slots it leaves out before polling again */
 	int8_t lp_rep;     /* tag low power as its POLLs last said (-1: not yet) */
+	uint8_t guide;     /* LED state the host last sent for it (UWB_RESP_GUIDE) */
+	uint32_t guide_at; /* k_uptime_get_32() of that byte; 0 = none, never append */
 };
+
+/* A guidance byte the host has not refreshed within this long is dropped: the
+ * host sends it every tracking cycle, so silence means it crashed, left or
+ * stopped tracking, and the tag's own dark timeout only works if the hub stops
+ * repeating the last instruction.
+ */
+#define GUIDE_LIVE_MS 2000
 
 static struct trk trk[TRK_MAX];
 static uint8_t trk_n;
@@ -1145,7 +1157,7 @@ static void trk_end_cycle(struct trk *t, int ok)
 static void trk_poll(struct trk *t, const struct uwb_rx *poll)
 {
 	struct uwb_exch x;
-	uint8_t pl[1 + 4 + 12 + 6 + 1];
+	uint8_t pl[1 + 4 + 12 + 6 + 1 + 1];
 	uint8_t *p = pl;
 
 	memset(&x, 0, sizeof(x));
@@ -1154,6 +1166,9 @@ static void trk_poll(struct trk *t, const struct uwb_rx *poll)
 	}
 	t->was_active = true;
 	note_motion(t->addr, x.poll_flags, false);
+	if (x.poll_flags & UWB_MF_MARK) {
+		out("@X %04x mark 1", t->addr);
+	}
 	int8_t sl = (x.poll_flags & UWB_MF_LP) ? 1 : 0;
 
 	if (t->lp_rep != sl) {
@@ -1169,8 +1184,14 @@ static void trk_poll(struct trk *t, const struct uwb_rx *poll)
 
 		next = (uint32_t)CLAMP(d, (int64_t)trk_period / 2, (int64_t)trk_period * 2);
 	}
+	bool guide = t->guide_at != 0 && (uint32_t)(k_uptime_get_32() - t->guide_at) <= GUIDE_LIVE_MS;
+
+	if (!guide) {
+		t->guide_at = 0; /* expired: append nothing until the host sends again */
+	}
 	*p++ = UWB_RESP_NEXT | (t->pos_pending ? UWB_RESP_POS : 0) |
-	       (IS_ENABLED(CONFIG_TWR_MOTION) ? UWB_RESP_GATE : 0) | UWB_RESP_LP;
+	       (IS_ENABLED(CONFIG_TWR_MOTION) ? UWB_RESP_GATE : 0) | UWB_RESP_LP |
+	       (guide ? UWB_RESP_GUIDE : 0);
 	p = put32(p, next);
 	if (t->pos_pending) {
 		for (int i = 0; i < 3; i++) {
@@ -1187,7 +1208,10 @@ static void trk_poll(struct trk *t, const struct uwb_rx *poll)
 	p = put32(p, trk_period);
 	t->skip_left = (t->gate && (x.poll_flags & UWB_MF_STILL)) ? trk_skip : 0;
 #endif
-	*p++ = lp_tags ? 1 : 0; /* UWB_RESP_LP, the last field */
+	*p++ = lp_tags ? 1 : 0; /* UWB_RESP_LP */
+	if (guide) {
+		*p++ = t->guide; /* UWB_RESP_GUIDE, the last field */
+	}
 	take_part(&x, poll, pl, (uint8_t)(p - pl));
 	uwb_idle();
 	t->miss = 0;
@@ -1381,6 +1405,7 @@ static void cmd_track(uint32_t rounds, const uint16_t *tags, int nt, const uint1
 		struct node *r = roster_find(trk[i].addr);
 
 		cycles = MAX(cycles, trk[i].cycle);
+		trk[i].guide_at = 0; /* session over: no cached guidance outlives it */
 		if (r != NULL) {
 			r->gate = false; /* session over: the tag turned gating off */
 		}
@@ -1461,6 +1486,43 @@ static void cmd_setpos(char **t, int n)
 		}
 	}
 	out("@P %04x %d", addr, rc);
+}
+
+/* guide <addr> <byte>: the LED state (two hex digits) for a tracked tag, sent
+ * in its next tracking RESP and for GUIDE_LIVE_MS after the last one. Answers
+ * nothing; a line outside a tracking session is dropped (the host's last
+ * lines can cross the end of one).
+ */
+static void cmd_guide(char **t, int n)
+{
+	uint16_t addr;
+	char *end;
+	unsigned long v;
+
+	if (n != 3 || !parse_addr(t[1], &addr) || strlen(t[2]) > 2) {
+		usage(t[0]);
+		return;
+	}
+	v = strtoul(t[2], &end, 16);
+	if (end == t[2] || *end != '\0') {
+		usage(t[0]);
+		return;
+	}
+	if (!identified(&addr, 1)) {
+		return;
+	}
+	struct node *r = roster_find(addr);
+
+	if (r == NULL || r->role != UWB_ROLE_TAG) {
+		usage(t[0]); /* the hub itself, or an anchor */
+		return;
+	}
+	struct trk *k = tracking ? trk_find(addr) : NULL;
+
+	if (k != NULL) {
+		k->guide = (uint8_t)v;
+		k->guide_at = MAX(k_uptime_get_32(), 1U);
+	}
 }
 
 #if defined(CONFIG_TWR_MOTION)
@@ -1723,6 +1785,8 @@ static void exec(char *line)
 		cmd_heartbeat();
 	} else if (strcmp(t[0], "lp") == 0) {
 		cmd_lp(t, n);
+	} else if (strcmp(t[0], "guide") == 0) {
+		cmd_guide(t, n);
 #if defined(CONFIG_TWR_MOTION)
 	} else if (strcmp(t[0], "motion") == 0) {
 		cmd_motion(t, n);
@@ -1774,6 +1838,8 @@ static bool cmd_side(void)
 			cmd_heartbeat();
 		} else if (strcmp(t[0], "lp") == 0) {
 			cmd_lp(t, n); /* also while tracking: applied at the next poll / sync slot */
+		} else if (strcmp(t[0], "guide") == 0) {
+			cmd_guide(t, n); /* also while any mode runs: the host sends it every cycle */
 		} else if (strcmp(t[0], "setpos") == 0 && tracking) {
 			cmd_setpos(t, n);
 #if defined(CONFIG_TWR_MOTION)
