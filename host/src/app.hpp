@@ -326,7 +326,8 @@ bool console_line(Session& s, const Parser& parser, const std::string& line);
 // seen" when the device list has no record of it, and stays in the file. A tag
 // the list has forgotten can still be cleared or retuned by the hardware ID or
 // name its target carries in the selected scene.
-void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const std::vector<Board>& roster, const Args& a);
+void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const std::vector<Board>& roster, const Args& a,
+                bool hub_connected = false);
 
 // `devices`: the boards ever identified; --name and --forget change the list.
 void cmd_devices(DeviceRegistry& reg, const std::vector<Board>& roster, const Args& a);

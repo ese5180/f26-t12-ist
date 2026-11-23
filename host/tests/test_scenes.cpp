@@ -558,6 +558,34 @@ TEST(scenes_command_works_without_a_hub) {
     CHECK(contains(cap.out(), "act1"));
 }
 
+TEST(scenes_select_without_a_hub_compares_the_layout_time_and_says_it_was_partial) {
+    TempDir tmp;
+    Capture cap;
+    std::string o = tmp.path().string();
+    write_file(tmp / "layout.json", R"({"dim":2,"time":"2026-11-22 12:00:00","boards":{}})");
+    auto stamped = [&](const char* time) {
+        write_file(tmp / "scenes.json",
+                   std::string(R"({"version": 1, "frame": {"cal_id": 20261116, "layout_time": ")") + time +
+                       R"(", "rms_m": 0.02}, "scenes": [{"name": "act1", "targets": []}]})");
+    };
+    // The layout was redone since: warned, and the scene is selected all the same.
+    stamped("2026-11-01 09:00:00");
+    CHECK(run_main({"--out", o, "scenes", "--select", "act1"}) == 0);
+    auto [out, err] = cap.read();
+    CHECK_MSG(contains(err, "may have moved") && contains(err, "calibration id was not checked"), err);
+    CHECK(contains(out, "scene 'act1' selected"));
+    // Same layout time: not silent either, because only half was checked.
+    stamped("2026-11-22 12:00:00");
+    CHECK(run_main({"--out", o, "scenes", "--select", "act1"}) == 0);
+    std::tie(out, err) = cap.read();
+    CHECK(err.empty() && contains(out, "calibration id was not checked"));
+    // A hand-written file has nothing to compare: nothing said.
+    write_file(tmp / "scenes.json", R"({"version": 1, "scenes": [{"name": "act1", "targets": []}]})");
+    CHECK(run_main({"--out", o, "scenes", "--select", "act1"}) == 0);
+    std::tie(out, err) = cap.read();
+    CHECK(err.empty() && !contains(out, "not checked"));
+}
+
 TEST(scenes_command_reports_a_target_whose_tag_is_absent) {
     TempDir tmp;
     Capture cap;

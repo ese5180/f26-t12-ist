@@ -2320,7 +2320,7 @@ bool console_line(Session& s, const Parser& parser, const std::string& typed) {
                 return true;
             }
             if (sub.command == "scenes") {
-                cmd_scenes(s.scenes, s.devices, s.roster, sub);
+                cmd_scenes(s.scenes, s.devices, s.roster, sub, true);
                 return true;
             }
             if (sub.command == "ota") {
@@ -2467,7 +2467,8 @@ static double scene_number(const std::string& opt, const std::string& item, cons
     return v;
 }
 
-void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const std::vector<Board>& roster, const Args& a) {
+void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const std::vector<Board>& roster, const Args& a,
+                bool hub_connected) {
     bool changing = !a.new_scene.empty() || !a.rename_scene.empty() || !a.delete_scene.empty() ||
                     a.select_scene || !a.capture.empty() || !a.clear_tag.empty() || !a.tolerance.empty();
     if (changing && !store.loaded())
@@ -2489,6 +2490,33 @@ void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const std::vector<
     if (a.select_scene) {
         store.select(*a.select_scene);
         say(a.select_scene->empty() ? "no scene selected" : std::format("scene '{}' selected", *a.select_scene));
+        if (!a.select_scene->empty() && store.frame()) {
+            // Warn, never refuse. With a hub the whole stamp is compared; without one only the layout
+            // time can be, and the output says so, so a quiet result is not read as a full check.
+            std::string time;
+            try {
+                fs::path lp = store.path().parent_path() / "layout.json";
+                if (fs::exists(lp)) {
+                    Json lay = Json::parse(read_text(lp));
+                    if (lay.contains("time")) time = lay.at("time").as_string();
+                }
+            } catch (const std::exception&) {
+            }
+            if (hub_connected) {
+                FrameStamp cur;
+                cur.layout_time = time;
+                for (auto& b : roster)
+                    if (b.role == "hub") cur.cal_id = b.cal_id;
+                if (auto why = store.frame_mismatch(cur)) warn(frame_moved_message(*why));
+            } else if (auto why = store.layout_mismatch(time)) {
+                warn(std::format("{}: check the marks, or run `field` again and record them afresh (the "
+                                 "calibration id was not checked: no hub is connected)",
+                                 *why));
+            } else {
+                say("  the layout time matches the marks' stamp; the calibration id was not checked "
+                    "(no hub is connected)");
+            }
+        }
     }
     auto need_scene = [&](const char* opt) {
         auto sc = store.selected();
@@ -2668,7 +2696,7 @@ void dispatch(Session& s, const Args& a, const Parser& parser) {
     } else if (c == "devices") {
         cmd_devices(s.devices, s.roster, a);
     } else if (c == "scenes") {
-        cmd_scenes(s.scenes, s.devices, s.roster, a);
+        cmd_scenes(s.scenes, s.devices, s.roster, a, true);
     } else if (c == "all") {
         say("== bench calibration ==");
         if (a.pos.empty() && a.dist.empty()) {

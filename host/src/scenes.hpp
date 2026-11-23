@@ -134,6 +134,11 @@ public:
     // Why the layout in use is not the one the targets were captured against,
     // or nothing (also nothing when the file carries no stamp).
     std::optional<std::string> frame_mismatch(const FrameStamp& current) const;
+    // The half of that comparison that needs no hub: only the layout time. For
+    // when the calibration id is unknown (nothing connected); a separate call
+    // rather than a skipped field, because cal_id 0 is a real value (no bench
+    // calibration). Nothing when the file carries no stamp or the times agree.
+    std::optional<std::string> layout_mismatch(const std::string& layout_time) const;
 
     std::array<std::string, 4> direction_labels() const;
     void set_direction_labels(const std::array<std::string, 4>& labels);

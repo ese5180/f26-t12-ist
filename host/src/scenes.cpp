@@ -309,6 +309,13 @@ std::optional<std::string> SceneStore::frame_mismatch(const FrameStamp& cur) con
                        frame_->cal_id, frame_->layout_time, cur.cal_id, cur.layout_time);
 }
 
+std::optional<std::string> SceneStore::layout_mismatch(const std::string& layout_time) const {
+    std::lock_guard lk(mu_);
+    if (!frame_ || frame_->layout_time == layout_time) return std::nullopt;
+    return std::format("the targets were captured against layout {}, but layout {} is in use; the marks may have moved",
+                       frame_->layout_time, layout_time.empty() ? "(none)" : layout_time);
+}
+
 std::array<std::string, 4> SceneStore::direction_labels() const {
     std::lock_guard lk(mu_);
     return labels_;

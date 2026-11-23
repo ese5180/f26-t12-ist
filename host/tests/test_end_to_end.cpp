@@ -1451,6 +1451,19 @@ TEST(track_does_not_warn_when_the_frame_matches) {
     CHECK(!contains(cap.err(), "may have moved"));
 }
 
+TEST(track_does_not_warn_when_the_hub_has_a_real_calibration_id) {
+    TempDir tmp;
+    Capture cap;
+    // The hub's cal_id arrives with its identity, so the roster has it before track begins.
+    auto g = guided(tmp, 1);
+    for (auto& b : g.hub->boards)
+        if (b.role == "hub") b.cal_id = 20261116;
+    g.s->identify(3, true);
+    CHECK(hub_cal_id(*g.s) == 20261116);
+    guided_run(g, FrameStamp{20261116, "2026-11-22 12:00:00", 0.02});
+    CHECK(!contains(cap.err(), "may have moved"));
+}
+
 TEST(track_does_not_warn_for_a_file_with_no_stamp) {
     TempDir tmp;
     Capture cap;

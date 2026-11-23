@@ -804,12 +804,14 @@ re-running `field`, moving an anchor or re-running `bench` redefines it undernea
 file stamps the frame, and the host compares the stamp with the layout in use (the hub's
 `cal_id` and the field calibration's time). When they differ it **warns and still guides**:
 `track` prints one warning as the run starts with a scene selected (not one per cycle), and
-the window shows the same in red under the scene list for as long as a scene is selected and
-the frames differ. A file without a `frame` is a hand-written one, so nothing is compared and
+the window shows the same in red under the scene list while a scene is selected and the
+frames differ, as of the window's last read of the layout (connect, any command other than
+`track`, a track starting): a `field` run from the console leaves it stale until the next read. A file without a `frame` is a hand-written one, so nothing is compared and
 nothing is said. The comparison tells you the frame changed, not by how much, and it only
 sees a change that went through `field` or `bench`: a knocked anchor that was never
-recalibrated is not caught. Selecting a scene with `scenes --select`, which has no hub, does
-not warn; `track` does. After any `field` or `bench` run, or if an anchor was knocked,
+recalibrated is not caught. `scenes --select` with no hub compares only the layout time (the calibration id needs the
+hub) and says so: it warns on a difference, and when the times agree it still prints that the
+calibration id was not checked, so a quiet line is never read as a full check. After any `field` or `bench` run, or if an anchor was knocked,
 re-check a mark by standing a piece on it and reading the tick before a show.
 
 ### In the window
