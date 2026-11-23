@@ -4,7 +4,9 @@
 #
 # Run through tools\build_twr.cmd. Arguments: the roles to handle (default
 # all three). With TWR_COLLECT_ONLY=1 nothing is built; the existing build
-# folders dwm1001_twr\build_<role> (for example from VS Code) are collected.
+# folders dwm1001_twr\build_<role> (for example from VS Code) or
+# dwm1001_twr\b_<role> are collected; if a role has both, the newest image wins.
+# A build always goes to build_<role>, and that folder is then collected.
 #
 # Keep the repository path short: Windows limits a path to 259 characters
 # and the memfault object files sit deep inside the build folder. With the
@@ -50,22 +52,34 @@ try {
     New-Item -ItemType Directory -Force -Path $dist | Out-Null
     $results = @()
     foreach ($role in $Roles) {
-        $build = Join-Path $app "build_$role"
-        $zephyr = Join-Path $build 'dwm1001_twr\zephyr'
+        # After a build, collect what was just built. Otherwise take the newest
+        # finished build of the role, from either folder name.
+        $folders = @("build_$role")
+        if ($collectOnly) { $folders += "b_$role" }
+        $finished = @($folders | Where-Object {
+            $z = Join-Path $app "$_\dwm1001_twr\zephyr"
+            (Test-Path "$z\zephyr.signed.bin") -and (Test-Path "$z\zephyr.elf") -and (Test-Path "$z\.config")
+        } | Sort-Object -Descending {
+            (Get-Item (Join-Path $app "$_\dwm1001_twr\zephyr\zephyr.signed.bin")).LastWriteTime
+        })
+        if ($finished.Count -eq 0) {
+            Write-Host "build_twr: no finished sysbuild build in dwm1001_twr\$($folders -join ' or dwm1001_twr\')."
+            Write-Host "           Build it first (guide Part 3), or run without TWR_COLLECT_ONLY."
+            exit 1
+        }
+        $folder = $finished[0]
+        if ($finished.Count -gt 1) {
+            Write-Host "build_twr: $role is built in $($finished -join ' and '); using $folder (newest)."
+        }
+        $zephyr = Join-Path $app "$folder\dwm1001_twr\zephyr"
         $bin = Join-Path $zephyr 'zephyr.signed.bin'
         $elf = Join-Path $zephyr 'zephyr.elf'
         $config = Join-Path $zephyr '.config'
 
-        if (-not (Test-Path $bin) -or -not (Test-Path $elf) -or -not (Test-Path $config)) {
-            Write-Host "build_twr: no finished sysbuild build in dwm1001_twr\build_$role."
-            Write-Host "           Build it first (guide Part 3), or run without TWR_COLLECT_ONLY."
-            exit 1
-        }
-
         # The folder must hold exactly the role its name says.
         $roleFlag = "CONFIG_TWR_ROLE_$($role.ToUpperInvariant())=y"
         if (-not (Select-String -Path $config -SimpleMatch $roleFlag -Quiet)) {
-            Write-Host "build_twr: dwm1001_twr\build_$role was not built as $role ($roleFlag missing)."
+            Write-Host "build_twr: dwm1001_twr\$folder was not built as $role ($roleFlag missing)."
             Write-Host "           Delete that folder and build it again with -D$roleFlag."
             exit 1
         }
@@ -74,7 +88,7 @@ try {
         $header = Get-ChildItem -Path (Join-Path $zephyr 'include\generated') -Recurse -Filter 'app_version.h' -ErrorAction SilentlyContinue |
             Select-Object -First 1
         if (-not $header) {
-            Write-Host "build_twr: no app_version.h in dwm1001_twr\build_$role; is it a complete build?"
+            Write-Host "build_twr: no app_version.h in dwm1001_twr\$folder; is it a complete build?"
             exit 1
         }
         $m = Select-String -Path $header.FullName -Pattern '#define\s+APP_VERSION_STRING\s+"([^"]+)"'
@@ -94,6 +108,7 @@ try {
         $results += [pscustomobject]@{
             Role    = $role
             Version = $version
+            Folder  = "dwm1001_twr\$folder"
             Image   = "dwm1001_twr\dist\$name.signed.bin"
             Symbols = "dwm1001_twr\dist\$name.elf"
             Built   = (Get-Item $bin).LastWriteTime.ToString('yyyy-MM-dd HH:mm')
