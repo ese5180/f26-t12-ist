@@ -467,24 +467,30 @@ mark for the tag):*
     moment the host stopped, pass is **dark between 2.5 s and about 4.5 s**, and stays
     dark; dark sooner than 2.5 s, or still lit at 5 s, is a fail. Switch the hub off
     mid-run: the tag goes dark after two missed polls or 2.5 s, whichever is first
-    (within 3 s of the hub going off).
+    (within 3 s of the hub going off). This item needs the host running, so run it as its
+    own `track`, not in the host-free session of item 14.
 13. [ ] After `stop` and a new `track`: no LED output until the host sends guidance
     again.
-14. [ ] **Guidance on a 1 s poll (this is why the dark timeout is 2.5 s).** The host
-    ungates any tag that has a mark and is off it, so a normal `track --scene` never
-    produces this case: a gated, still tag is on its mark, with its LEDs dark and nothing
-    to watch. Ticking the box from such a run tests nothing. A scene selected by an
-    earlier `track --scene` stays selected (it is saved), so a plain `track` has the same
-    problem. The route that works, in this order:
-    1. `istcal devices --gating tag1=on`, **before** `track`. (Only this survives: while
-       the host tracks it re-sends `motion` to match `devices.json` about every second, so
-       a `motion <addr> on` typed by hand is undone.)
-    2. `istcal --ble track --no-guide`, so no scene can drive the tag. Keep the tag still,
-       so it drops to one poll a second.
-    3. At the host's `ist>` console type `hub guide <addr> 03`, again about every second
-       and never more than 2 s apart (the hub drops a byte it has not been given for 2 s).
-       Do not open a second terminal on the hub's port: the host already holds it.
-    The LEDs must stay lit with no drop-out between polls, also with tag low power on.
+14. [ ] **Guidance on a 1 s poll (this is why the dark timeout is 2.5 s).** Run this
+    one **without the host**. The host ungates any tag that has a mark and is off it, and
+    while it tracks it re-sends `motion` to match `devices.json` about every second, so a
+    gated, still tag with guidance cannot be produced from a `track` run by `istcal`.
+    (Nor can it be typed to a running `istcal`: `track` has no prompt while it runs.) With
+    `istcal` not running, so that nothing holds the hub's port, open a serial terminal on
+    the hub's own USB port (115200 8N1) and type, each with the `uwb ` prefix; `<addr>` is
+    the tag's 4-hex-digit short address, as `scan` prints it in `@N`:
+    1. `uwb scan`, to identify the boards.
+    2. `uwb motion <addr> on`. The hub answers `@X <addr> gating 1`; `@X <addr> missing`
+       means that tag has no accelerometer and the check cannot be run. Gating is only
+       accepted like this outside a session, so it comes before step 3, and nothing now
+       undoes it.
+    3. `uwb mode track`. Keep the tag still, so it drops to one poll a second (after about
+       2 s without motion).
+    4. `uwb guide <addr> 03`, then again about once a second, never more than 1.5 s apart.
+       (The hub keeps a byte for 2 s, so 2 s apart is the cliff itself, with no margin for
+       a human typing.)
+    The LEDs must stay lit with no drop-out between polls. Repeat with tag low power off
+    (`uwb lp tags off` before step 3) and on. `uwb mode idle` ends it and turns gating off.
 15. [ ] Several minutes of a steady byte at 1 s polls: no momentary dark glitches.
 16. [ ] **No LED flicker under sustained traffic on a full roster** (eight tags). The
     host's keepalive is 1 s against the hub's 2 s window, so one lost line is tolerated
