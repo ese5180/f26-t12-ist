@@ -1184,6 +1184,10 @@ static void trk_poll(struct trk *t, const struct uwb_rx *poll)
 
 		next = (uint32_t)CLAMP(d, (int64_t)trk_period / 2, (int64_t)trk_period * 2);
 	}
+	/* guide_at is 32-bit ms: the subtraction wraps safely, but after ~49.7 days
+	 * in one session with the host silent the age could read small again and one
+	 * stale RESP go out before the next poll clears it.
+	 */
 	bool guide = t->guide_at != 0 && (uint32_t)(k_uptime_get_32() - t->guide_at) <= GUIDE_LIVE_MS;
 
 	if (!guide) {
@@ -1212,6 +1216,7 @@ static void trk_poll(struct trk *t, const struct uwb_rx *poll)
 	if (guide) {
 		*p++ = t->guide; /* UWB_RESP_GUIDE, the last field */
 	}
+	__ASSERT_NO_MSG((size_t)(p - pl) <= sizeof(pl));
 	take_part(&x, poll, pl, (uint8_t)(p - pl));
 	uwb_idle();
 	t->miss = 0;
@@ -1499,12 +1504,12 @@ static void cmd_guide(char **t, int n)
 	char *end;
 	unsigned long v;
 
-	if (n != 3 || !parse_addr(t[1], &addr) || strlen(t[2]) > 2) {
+	if (n != 3 || !parse_addr(t[1], &addr) || strlen(t[2]) > 2 || t[2][0] == '+' || t[2][0] == '-') {
 		usage(t[0]);
 		return;
 	}
 	v = strtoul(t[2], &end, 16);
-	if (end == t[2] || *end != '\0') {
+	if (end == t[2] || *end != '\0' || v > 0xff) {
 		usage(t[0]);
 		return;
 	}
