@@ -6,16 +6,22 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/printk.h>
 
 #include "leds.h"
 #include "uwb_radio.h"
 
 #define TICK_MS 50
-/* Full on/off period in ticks, 50% duty. */
-#define PERIOD_SLOW 40  /* 2 s   */
-#define PERIOD_MED 20   /* 1 s   */
-#define PERIOD_FAST 8   /* 400 ms */
-#define PERIOD_LOST 20  /* about 1 Hz, all four together */
+/* Axis patterns: full period in ticks, 50% duty. */
+#define PERIOD_SLOW 40  /* 2 s    */
+#define PERIOD_MED 12   /* 600 ms */
+#define PERIOD_FAST 6   /* 300 ms */
+/* UWB_GUIDE_LOST: all four together, about 1 Hz but a short pip (100 ms on,
+ * 900 ms off) rather than an even blink, and off the axis rates, so it is
+ * tellable from any axis pattern even through a single visible LED.
+ */
+#define PERIOD_LOST 20
+#define PIP_LOST 2
 #define FLASH_TICKS 2   /* 100 ms */
 
 #define NLED 4
@@ -50,7 +56,7 @@ static void render(void)
 		if (flash_left) {
 			on = (i == 1);
 		} else if (base == UWB_GUIDE_LOST) {
-			on = (phase % PERIOD_LOST) < PERIOD_LOST / 2;
+			on = (phase % PERIOD_LOST) < PIP_LOST;
 		} else {
 			uint8_t rate = (base >> (2 * i)) & 3;
 
@@ -78,13 +84,14 @@ static void tick(struct k_timer *t)
 void leds_init(void)
 {
 	k_timer_init(&tick_timer, tick, NULL);
-	ready = true;
 	for (int i = 0; i < NLED; i++) {
 		if (!gpio_is_ready_dt(&leds[i]) ||
 		    gpio_pin_configure_dt(&leds[i], GPIO_OUTPUT_INACTIVE) != 0) {
-			ready = false;
+			printk("leds: LED %d unavailable; guidance LEDs disabled\n", i);
+			return;
 		}
 	}
+	ready = true;
 }
 
 void leds_set(uint8_t state)
