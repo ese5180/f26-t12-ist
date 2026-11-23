@@ -525,7 +525,7 @@ git commit -m "twr: tag renders the hub's guidance byte, dark after 2.5 s"
 - Modify: `dwm1001_twr/src/main.c`, `dwm1001_twr/src/uwb_node.c` (POLL flags), `dwm1001_twr/Kconfig`
 
 **Interfaces:**
-- Produces: `bool mark_take(void)` — true once per press, clearing the latch
+- Produces: `mark_peek()` (a token for the latched press, 0 if none or expired) and `mark_consume(token)` (clears the latch only if that press is still the latched one), plus `mark_init()` and `mark_clear()`. `tag_track` stamps `UWB_MF_MARK` on a POLL when `mark_peek()` is nonzero and consumes the token once the POLL has gone out. (`mark_take()` was removed as dead code.)
 
 - [ ] **Step 1: Measure the driver choice**
 

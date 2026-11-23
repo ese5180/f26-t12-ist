@@ -14,14 +14,26 @@ overAir from **Part 2**. This file is the
 reference for the firmware and matches the guide's *Reference: dwm1001\_twr roles,
 commands and testing*.
 
-**Status:** version 1.5 (anchor `1.5.1`, hub `1.5.2`, tag `1.5.3`) adds low power on
-the anchors and tags (`lp`), on top of motion gating, the hub's `heartbeat` command
-(1.4.0) and the roster and `mode` command (1.3.0). The host program needs **1.4.0 or
-later on the hub, the anchors and the tags**, and 1.5 for the low power switches. The
-hub image builds with NCS v3.4.0 and its signed image is 178,660 of the 196,272 bytes
-of its slot. It runs on a set of five boards (one hub, three anchors, one tag): `scan`,
-bench and field calibration and 2D tracking work with them. The host program and its
-simulator pass their tests (`host/tests`).
+**Status:** version 1.6 (anchor `1.6.1`, hub `1.6.2`, tag `1.6.3`, protocol 4) adds
+target placement: the hub's `guide` command, four guidance LEDs and a mark button on
+the tag ([below](#target-placement-leds-and-the-mark-button-tags)). It builds cleanly for
+all three roles with NCS v3.4.0, and **nothing in it has been run on a board**: no
+board was flashed while it was written, and the host program's tests (180, against the
+simulated hub) are the only thing that has exercised it. What is still to do at the
+bench is one ordered list: [*Bench checklist: target placement*](#bench-checklist-target-placement-not-yet-run).
+The PPK2 measurement of what the LEDs cost while guiding has not been taken either.
+Flash is tight: the tag app image is 179,528 B of its 196,272 B slot (91.47%, RAM
+88.04%) and the hub's is 178,748 B (91.07%) with **RAM at 96.41%**, the least headroom
+in the project. (Sizes are the built app images; the signed `.signed.bin` sizes of 1.6
+have not been collected.)
+
+Version 1.5 (anchor `1.5.1`, hub `1.5.2`, tag `1.5.3`) added low power on the anchors
+and tags (`lp`), on top of motion gating, the hub's `heartbeat` command (1.4.0) and the
+roster and `mode` command (1.3.0). The host program needs **1.4.0 or later on the hub,
+the anchors and the tags**, 1.5 for the low power switches and 1.6 for scenes and
+guidance. Update the hub and the tags together for 1.6. Everything up to 1.5 runs on a
+set of five boards (one hub, three anchors, one tag): `scan`, bench and field
+calibration and 2D tracking work with them.
 
 ## Roles
 
@@ -60,7 +72,7 @@ up to three.
 ## Building (guide Part 3)
 
 The version is in [`VERSION`](VERSION), and each role has its own **patch level**:
-anchor `1`, hub `2`, tag `3` (for example 1.5.1, 1.5.2, 1.5.3). Major and minor are the
+anchor `1`, hub `2`, tag `3` (for example 1.6.1, 1.6.2, 1.6.3). Major and minor are the
 same for all roles of one release. The first-install releases all have Software Type
 `ist`, so they need three different versions; the patch level gives them that, and it
 names the role in nRF Cloud and in `tools\make_nrfcloud_csv.ps1` as well.
@@ -98,7 +110,7 @@ Collect-only reads each image's version from its build folder, so each file carr
 role's version. Without the first line, `tools\build_twr.cmd` rebuilds all three roles
 from the one `VERSION` file, which gives them all the same patch level; build one role
 at a time instead (`tools\build_twr.cmd tag` after setting `PATCHLEVEL = 3`). Result:
-`dwm1001_twr\dist\ist-anchor-v1.5.1`, `ist-hub-v1.5.2` and `ist-tag-v1.5.3`, each as
+`dwm1001_twr\dist\ist-anchor-v1.6.1`, `ist-hub-v1.6.2` and `ist-tag-v1.6.3`, each as
 `.signed.bin` (the single payload of that role's nRF Cloud release, whose Software
 Version is the same number) and `.elf` (the symbol file).
 Each image reports its role's Software Type (`ist-hub`, `ist-anchor`, `ist-tag`), but
@@ -174,6 +186,99 @@ Saleae markers (`CONFIG_TWR_MOTION_MARKERS`, pins in the overlay's `zephyr,user`
 `twr-mark-gpios`): P0.27 (J7 pin 4) pulses on each accelerometer interrupt, P0.23 (J7 pin 7)
 follows `moving`, P0.13 (J7 pin 8) is high while the DW1000 is awake (always high on a
 tag built without `CONFIG_TWR_LP_DW_SLEEP`).
+
+### Target placement: LEDs and the mark button (tags)
+
+Version 1.6 lets the PC store where each tag should stand (a *scene*) and lets whoever
+is pushing a stage flat onto its mark read the way from the tag's own four LEDs. The
+PC works everything out; the board does no floating point and never knows where it is.
+The host side (scenes, record and track mode, `scenes.json`) is in
+[`host/README.md`](../host/README.md#scenes-and-target-placement); this is the firmware's
+half. **None of it has been run on hardware.**
+
+`CONFIG_TWR_GUIDE` (the LEDs and `uwb guide`) and `CONFIG_TWR_GUIDE_MARK_BUTTON` (the
+button) are on by default for tags and not built into the hub or anchors. A tag built
+without them behaves as 1.5 does.
+
+**Protocol 4** (was 3) adds two flags. The hub's RESP to a tracking tag can carry
+`UWB_RESP_GUIDE` (0x20) with one LED byte, appended after the low power byte. A tag's
+POLL can carry `UWB_MF_MARK` (0x20): the button was pressed since the last poll. Nothing
+else changes on the air.
+
+**The LED byte.** Two bits per LED, `led0` in bits 0-1 up to `led3` in bits 6-7: 0 off,
+1 slow, 2 medium, 3 fast. All four LEDs are active-low, on the nRF52's P0.14, P0.30,
+P0.22 and P0.31. The host lights at most one LED of each pair:
+
+| LED | Pin | Colour | Means | Example byte |
+| --- | --- | --- | --- | --- |
+| `led0` | P0.14 | red | push downstage (-x) | `0x01` slow, `0x03` fast |
+| `led1` | P0.30 | green | push upstage (+x) | `0x04`, `0x0c` |
+| `led2` | P0.22 | red | push stage right (-y) | `0x10`, `0x30` |
+| `led3` | P0.31 | blue | push stage left (+y) | `0x40`, `0xc0` |
+
+The colours and which physical LED (D9 to D12) each alias drives are what the Zephyr
+aliases say; **neither has been checked on a board** (first item of the bench checklist).
+An axis that is within tolerance has its LED dark, so both pairs dark is "on the mark".
+
+| Pattern | What it looks like | Byte |
+| --- | --- | --- |
+| Slow | 2 s period, 50% duty | 1 for that LED |
+| Medium | 600 ms period, 50% duty | 2 |
+| Fast | 300 ms period, 50% duty | 3 |
+| No trusted fix | **All four LEDs together**, a 100 ms pip once a second (10% duty) | `0xff` |
+| Mark recorded | One 100 ms flash of `led1` (green) only, on the edge into the value; the same byte again does not flash again | `0xfe` |
+| Dark | Every LED off | `0x00` |
+
+The pip is deliberately short so it cannot be taken for an axis blinking at a single
+visible LED: the medium rate is a steady 50% blink, the lost-fix pip is mostly dark.
+Both are meant to be told apart through one LED; that has not been looked at on a board.
+
+One 50 ms `k_timer` drives all four LEDs, so the rates are whole multiples of it and the
+LEDs never drift against each other; a changed byte restarts the phase on a clean edge.
+It runs on the system side, never on the radio thread, and stops when everything is dark.
+
+**Dark is the resting state.** The tag shows nothing at boot, and goes dark when:
+
+- no guidance byte has arrived for **2.5 s** (a delayable work item re-armed by every
+  byte, so it fires whether or not the DW1000 is asleep);
+- the tracking session ends or two polls in a row go unanswered.
+
+The 2.5 s is set by motion gating: a still, gated tag polls once a second, and guidance
+only rides in the answer to a poll, so 1 s would let the LEDs drop out between polls.
+The hub holds the latest byte per tag, drops one the host has not refreshed within 2 s,
+and clears them all when the session ends, so a host that crashes leaves the tag dark in
+about 2.5 s rather than re-sending an old "push upstage" for ever. `uwb guide <byte>` by
+hand is a debugging aid: it has no dark timeout and stays lit until the next byte or the
+end of a session.
+
+**The button** (`sw0`, P0.2, active-low) is a raw GPIO interrupt with a 30 ms delayable
+debounce, polled every 150 ms while held, so a held or bouncing press is one press. A
+press is latched; the next POLL carries `UWB_MF_MARK`, and the latch is cleared when
+that POLL has gone out. The hub prints `@X <addr> mark 1` for it. The latch **expires
+after 10 s and is cleared when a tracking session starts**, so a press made while idle
+cannot be delivered into a later scene. A tag only polls while tracking, so a press
+made while idle is simply lost. The button does not wake a still, gated tag: its press
+can expire before its next poll at the top of `CONFIG_TWR_MOTION_STILL_PERIOD_MS`. The
+tag does not know whether the host is recording, on purpose, so a lost link can never
+leave a tag able to record; the host decides, and the tag's confirmation flash (`0xfe`)
+comes from the host once the mark is in the file. A press whose POLL the hub misses is
+lost and gets no flash.
+
+**The hub's `guide <addr> <byte>`** takes two hex digits and is accepted while a mode
+runs, like `lp`. It is silent when it works. A malformed line (`guide 1 -1`, `guide 1
++f`, `guide 1 zz`, a value above `ff`) or an address that is the hub or an anchor
+answers `@E guide: bad arguments`; an address the last `scan` did not identify answers
+`@E <addr> not identified: scan first`. Outside a tracking session, or for a tag that is
+not tracked, it is dropped without an answer, because the host's last lines can cross
+the end of a session. The hub code is not behind `CONFIG_TWR_GUIDE`: it is inert until
+a host sends `guide`.
+
+On the tag, `uwb guide <byte>` (0 to 255, `0x` accepted) drives the LEDs by hand and
+prints `@L guide <n>`.
+
+**Mounting.** Two of the four LEDs are red, so the pairs are told apart by their
+position in the column, not by colour. A tag must carry a physical index mark on its
+enclosure's upstage end: see [*Mounting a tag*](../README_USER_GUIDE.md#mounting-a-tag-the-index-mark).
 
 ### Board layer
 
@@ -271,6 +376,7 @@ Every address given to `pair`, `ring`, `track`, `setcal` or `setpos` must be the
 | `heartbeat` | Capture a Memfault heartbeat now instead of at the hourly interval; also accepted while a mode runs. The Memfault diagnostic service (MDS) sends it to the Bluetooth central that streams diagnostics (`istcal heartbeat` over `--ble`, or nRF Connect Device Manager), which uploads it to nRF Cloud | `@H 1` (`@H 0`: built without the fleet layer) |
 | `motion <addr\|all> <on\|off>` | Motion gating of a tag, or of every identified tag (`all off` also broadcasts). Also accepted during `track`: the setting then rides in the hub's next response to the tag | `@X addr gating <0\|1>` when the tag confirms; `@X addr missing` (no accelerometer); `@E motion addr: no answer` |
 | `lp [anchors\|tags] [on\|off] [sync_ms]` | Low power while tracking, both on by default: `anchors` receive only in the scheduled tag slots, re-synced every `sync_ms` (500-600000, default 5000); `tags` deep-sleep their DW1000 between polls. `lp on\|off` means the anchors; `lp` alone shows the setting. Also accepted while a mode runs: tags follow at their next poll, anchors at the next re-sync (a new `sync_ms` waits for the next session). Kept until the hub restarts | `@Y lp <anchors> <sync_ms> <tags>` |
+| `guide <addr> <byte>` | Hand a tag its LED byte (two hex digits, see *Target placement*). It rides in the hub's next response to that tag. Also accepted during `track`; the hub drops a byte the host has not refreshed within 2 s and clears them when the session ends | none; `@E guide: bad arguments`, `@E <addr> not identified: scan first` |
 | `stop` | Abort the running command |  |
 
 Result lines:
@@ -289,11 +395,11 @@ changed; the PC can drop calibration samples taken while it moved), `@X <addr> g
 <0|1>`, and while tracking with low power: `@Y <addr> sync <0|1>` (an anchor follows the
 hub's schedule, or receives all the time again), `@Y <addr> stat <windows> <polls>
 <drift_us> <wake_fail> <lease_exp>` (a synced anchor's counters, at every re-sync) and
-`@Y <addr> sleep <0|1>` (a tag's DW1000 sleeps between polls, or idles).
+`@Y <addr> sleep <0|1>` (a tag's DW1000 sleeps between polls, or idles). During `track`, a tag whose button was pressed gives `@X <addr> mark 1`, once per press; the PC decides what to do with it (the hub does not know whether the PC is recording).
 
 On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and change the
 stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags also have
-`uwb id`, and with low power `uwb lp` and `uwb sleeptest`; tags have `motion`.
+`uwb id`, and with low power `uwb lp` and `uwb sleeptest`; tags have `motion` and `uwb guide <byte>`.
 
 ## Testing with three boards
 
@@ -316,6 +422,85 @@ With one hub, three anchors and one tag on a floor (2D), the field step needs th
 `field --x-anchor anchor1 --y-anchor anchor2` (add `--side -1` if the y anchor is to the
 right, seen from the hub facing the x anchor). This set-up has been run on hardware.
 
+### Bench checklist: target placement (not yet run)
+
+Nothing below has been done: no board has been flashed with 1.6. It is one ordered
+session at the bench with a tag, the hub, an anchor, the PC and a stopwatch. Tick each
+as it is done and write the result beside it; the answers to items 2 and 3 go into the
+LED table of [the design](../docs/superpowers/specs/2026-11-22-tag-target-placement-design.md).
+Items 1 to 10 need only a tag on 1.6. From item 11 on the hub must run 1.6 as well, so
+decide first which board is going to be the hub for the session.
+
+*A tag alone, on its serial console (`uwb guide <byte>`):*
+
+1. [ ] Boot: every LED is dark until something is sent.
+2. [ ] **Which physical LED each alias drives.** Send `0x01`, `0x04`, `0x10`, `0x40` in
+   turn (`led0` to `led3` slow). Write down which of D9 to D12 lights each time, its
+   colour, and its place in the column. The legend depends on this and has not been
+   printed; do not print it before this is done.
+3. [ ] Which end of the column the enclosure's index mark belongs at, given that answer
+   (see *Mounting a tag* in the guide).
+4. [ ] `0x01`, `0x02`, `0x03` on one LED: slow 2 s, medium 600 ms, fast 300 ms, 50%
+   duty. Are the three readable as three speeds at arm's length in a dark room? If not,
+   the `PERIOD_*` values in `src/leds.c` are the knob.
+5. [ ] `0x30` lights `led2` fast; `0x0f` lights both of the first pair (never produced
+   by the host).
+6. [ ] `0xff`: all four LEDs pulse together in step, a short pip once a second.
+7. [ ] **Medium and the lost-fix pip tellable apart through one visible LED**: cover
+   three, compare `0x02` (even blink) with `0xff` (a pip, mostly dark).
+8. [ ] `0x00`: every LED fully off (they are active-low).
+9. [ ] `0xfe`: one green flash of about 100 ms. Sending `uwb guide 0xfe` again does
+   **not** flash again. `0x01` then `0xfe` resumes the slow red pattern afterwards;
+   `0xfe`, another byte, then `0xfe` again flashes again.
+10. [ ] A byte sent by hand stays lit with no host (no dark timeout), and `uwb guide 0`
+    clears it.
+
+*With the hub and the PC, tracking (`istcal --ble track --scene NAME`, a scene with a
+mark for the tag):*
+
+11. [ ] The LEDs follow the bytes as the tag is walked towards its mark, within one poll
+    of each change, and go dark on the mark and stay dark.
+12. [ ] **The 2.5 s dark timeout.** Kill the host (or its Bluetooth link) while the LEDs
+    are lit with a steady pattern, then again while they show the `0xff` pip: all dark
+    within about 2.5 s from the host stopping (the hub stops sending at 2 s), and they
+    stay dark. Switch the hub off mid-run: the tag goes dark after two missed polls or
+    2.5 s, whichever is first.
+13. [ ] After `stop` and a new `track`: no LED output until the host sends guidance
+    again.
+14. [ ] On a gated, still tag (`devices --gating tag1=on`, polling once a second) and
+    again with tag low power on: the LEDs do not drop out between polls while the host
+    keeps sending.
+15. [ ] Several minutes of a steady byte at 1 s polls: no momentary dark glitches.
+16. [ ] **No LED flicker under sustained traffic on a full roster** (eight tags). The
+    host's keepalive is 1 s against the hub's 2 s window, so one lost line is tolerated
+    and two in a row blink a tag dark. Also watch for stack or heap complaints on the
+    hub console during a long `track`.
+17. [ ] Hub command errors: `guide 1 -1`, `guide 1 +f` and `guide 1 zz` each answer
+    `@E guide: bad arguments`; so does a valid address of the hub or an anchor; an
+    address the last scan did not find answers `@E <addr> not identified: scan first`.
+
+*The button (record mode: `track --record`):*
+
+18. [ ] **One press gives exactly one `@X <addr> mark 1`** at the PC and exactly one
+    mark recorded, and the tag then flashes green once.
+19. [ ] A long press (hold 5 s, then 10 s) and a rapid bouncing press: one report each,
+    and the tag still sleeps and polls normally after release.
+20. [ ] Two presses more than 10 s apart while tracking: two reports.
+21. [ ] **A press while idle, then a 15 s wait, then `track`: nothing is reported.**
+    Also press while idle and start `track` within 10 s: nothing (the latch is cleared at
+    session start).
+22. [ ] A press made while the tag cannot poll (radio off or hub away) is not reported
+    after the 10 s are up.
+23. [ ] The same press in track mode (no `--record`): the console says the press was
+    ignored, nothing is recorded, the tag does not flash.
+
+*Outstanding, needs the PPK2 rig ([`docs/closed-loop-hil-plan.md`](../docs/closed-loop-hil-plan.md)):*
+
+24. [ ] The tag's current while guiding (worst case: both pairs lit at the fast rate)
+    against the same tag on its mark with the LEDs dark. **This has not been measured and
+    no number is claimed.** While any pattern is lit the 50 ms LED timer also keeps the
+    CPU from sleeping; the timer stops when the LEDs go dark.
+
 ## Implementation notes
 
 - **One radio thread.** `main` owns the DW1000. The DW1000 interrupt (P0.19) only gives a
@@ -325,7 +510,8 @@ right, seen from the hub facing the x anchor). This set-up has been run on hardw
   leave through a single-producer, single-consumer line queue drained by a low-priority
   output thread, so a slow UART (about 4 ms per line) never delays a UWB slot. The only
   atomics are the tag's motion state (`src/motion.c`), written on the system work queue
-  by the accelerometer trigger and read by the radio thread.
+  by the accelerometer trigger and read by the radio thread, and the tag's button latch
+  (`src/mark_button.c`), set on the system work queue and read by the radio thread.
 - **Anchor low power** (`src/uwb_node`): a synced anchor sets its wake-ups from the hub's
   schedule on the CPU clock, measures the drift at each re-sync and widens its windows by
   a guard; the hub's `@Y ... stat` lines carry its counters.
@@ -337,7 +523,8 @@ right, seen from the hub facing the x anchor). This set-up has been run on hardw
   `src/uwb_node` (the exchange engine, the anchor/tag loop, tag deep sleep and the
   anchors' receive-window schedule), `src/hub` (command set, scheduling, low power,
   output queue), `src/hub_ble` (the Nordic UART service link), `src/motion` (the tag's
-  LIS2DH12 set-up, `moving` state, gating flag and Saleae markers), `src/dw_port` (SPI, reset
+  LIS2DH12 set-up, `moving` state, gating flag and Saleae markers), `src/leds` (the tag's four guidance LEDs on one 50 ms timer), `src/mark_button` (the
+  tag's button and its 10 s latch), `src/dw_port` (SPI, reset
   and IRQ port for the vendored driver). Every function is described at its declaration.
 - Antenna delay: a board uses its stored calibration, or the nominal 16436 without one.
   A change (`setcal`, `cal set`, BLE settings) takes effect at once, without a reboot.
@@ -346,7 +533,7 @@ right, seen from the hub facing the x anchor). This set-up has been run on hardw
 - Ranging stalls during an OTA upload: nRF52 flash erases halt the CPU. Stop tracking
   before updating a board.
 - A tag in tracking does not hear SETCAL, SETPOS or MOTION frames (positions, the gating
-  state and the low power switch ride in the hub's response instead); stop tracking
+  state, the low power switch and the LED byte ride in the hub's response instead); stop tracking
   first for SETCAL.
 - The Bluetooth link is unauthenticated, like the OTA service it shares the connection
   with. Anyone in range can command the hub.
@@ -358,12 +545,12 @@ right, seen from the hub facing the x anchor). This set-up has been run on hardw
 | File | Purpose |
 | --- | --- |
 | `CMakeLists.txt` | Picks the role and its Software Type (`ist-<role>`), checks the `uwb0` alias, pulls in `../fleet/fleet.cmake` |
-| `Kconfig` | Role choice, role name, Bluetooth name, hub Bluetooth link, default timing and tracking period, low power (`TWR_LOW_POWER`, `TWR_LP_DW_SLEEP`, `TWR_LP_ANCHOR_SYNC`, `FLEET_BT_SLOW_ADV`), motion detection (`TWR_MOTION_*`) |
+| `Kconfig` | Role choice, role name, Bluetooth name, hub Bluetooth link, default timing and tracking period, low power (`TWR_LOW_POWER`, `TWR_LP_DW_SLEEP`, `TWR_LP_ANCHOR_SYNC`, `FLEET_BT_SLOW_ADV`), motion detection (`TWR_MOTION_*`), target placement (`TWR_GUIDE`: the LEDs and `uwb guide`; `TWR_GUIDE_MARK_BUTTON`: the mark button; both default on for tags) |
 | `prj.conf` | App settings: GPIO, SPI, console, shell, stack size, hardware ID |
 | `sysbuild.conf` | Builds MCUboot as well, with the same layout and key as overAir |
 | `VERSION` | Image version: boot banner, MCUboot header, nRF Cloud Software Version. `PATCHLEVEL` is the role: 1 anchor, 2 hub, 3 tag |
 | `boards/decawave_dwm1001_dev.overlay` | Board layer: the `uwb0` and `accel0` aliases, Zephyr's DW1000 driver off, LIS2DH12 any-motion on INT1, the Saleae marker pins |
-| `src/` | See *Implementation notes* |
+| `src/` | See *Implementation notes*; `leds.c`, `mark_button.c` are the tag's guidance LEDs and button |
 | `vendor/decadriver/` | Decawave DW1000 driver (unchanged) |
 
 ## Troubleshooting
@@ -381,6 +568,10 @@ right, seen from the hub facing the x anchor). This set-up has been run on hardw
 | `@Y <addr> sync 0` right after tracking starts, for every anchor | The anchors were built without `CONFIG_TWR_LP_ANCHOR_SYNC` or run older firmware: they keep receiving all the time, which works. Or the hub's schedule did not reach them: check `uwb lp` (`@L async`) on the anchor |
 | `@E usage: lp ...` | `lp` takes `anchors` or `tags`, `on` or `off`, and for anchors a `sync_ms` of 500-600000 |
 | A range reads tens of cm long, with a large rx-fp gap | Blocked path or reflection; clear the line of sight |
+| `@E guide: bad arguments` | `guide` takes a tag's address and **two hex digits** (`guide 1a2b 03`); a sign, a space, a value above `ff`, or the address of the hub or an anchor is refused |
+| A tag's LEDs stay dark during `track --scene` | Check, in this order: the scene has a mark for that tag (`istcal scenes`); `--no-guide` was not given; hub and tag both run 1.6; the tag is not simply on its mark (both pairs dark is the answer then). A tag that goes dark a couple of seconds after the host stopped is the 2.5 s rule working |
+| All four LEDs give a short pip once a second | No trusted fix: the host has no position newer than 0.5 s (1.5 s on a still, gated tag), or the fix has no accepted range, for example because the piece blocks an anchor. This is not "on the mark" |
+| Pressing the button records nothing | The host must be in record mode (`track --record`, or the window's Record switch) with a scene selected and a trusted 2D fix; a press only travels with a POLL and expires after 10 s; a press made while idle is lost by design. The console says why a press was refused |
 
 ## Source
 

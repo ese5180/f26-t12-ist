@@ -121,9 +121,9 @@ Each role has its own version, and the **patch level names the role**:
 
 | Role | `PATCHLEVEL` in `dwm1001_twr/VERSION` | Example |
 | --- | --- | --- |
-| anchor | `1` | `1.5.1` |
-| hub | `2` | `1.5.2` |
-| tag | `3` | `1.5.3` |
+| anchor | `1` | `1.6.1` |
+| hub | `2` | `1.6.2` |
+| tag | `3` | `1.6.3` |
 
 `VERSION_MAJOR` and `VERSION_MINOR` are the same for all three roles of one release. The first-install releases (4.4) all have Software Type `ist`, so the three roles need three different versions there; the patch level gives them that, and it names the role in nRF Cloud and in `make_nrfcloud_csv.ps1` as well. Each image reports its role's Software Type: `ist-anchor`, `ist-hub` or `ist-tag`.
 
@@ -697,7 +697,7 @@ You can also send the original `overAir\build\overAir\zephyr\zephyr.signed.bin` 
 
 dwm1001\_twr is one firmware for every DWM1001-DEV board in the system, built in three roles. It ranges with asymmetric double-sided two-way ranging (DS-TWR) in a **one poll, many responses** exchange, stores its calibration, and leaves all math to the PC program in `host/` (see `host/README.md`).
 
-**Status:** version 1.5 (anchor `1.5.1`, hub `1.5.2`, tag `1.5.3`) builds with NCS v3.4.0 and runs on a set of five boards (one hub, three anchors, one tag): `scan`, bench and field calibration and 2D tracking work with them. It adds low power on the anchors and tags to motion gating (tags), the hub's `heartbeat` command (1.4.0) and the roster and `mode` command (1.3.0). The host program needs 1.4.0 or later on every board, and 1.5 for the low power switches. The host program and its simulator pass their tests (`host/tests`). The full reference is [`dwm1001_twr/README.md`](dwm1001_twr/README.md).
+**Status:** version 1.6 (anchor `1.6.1`, hub `1.6.2`, tag `1.6.3`, protocol 4) adds target placement: the hub's `guide` command, four guidance LEDs and a mark button on the tag. It builds for all three roles with NCS v3.4.0, and **nothing in it has been run on a board**; the host program's 180 tests against the simulated hub are all that has exercised it. The ordered bench checklist is in [`dwm1001_twr/README.md`](dwm1001_twr/README.md#bench-checklist-target-placement-not-yet-run), and the PPK2 measurement of what the LEDs cost has not been taken. Version 1.5 (anchor `1.5.1`, hub `1.5.2`, tag `1.5.3`) builds with NCS v3.4.0 and runs on a set of five boards (one hub, three anchors, one tag): `scan`, bench and field calibration and 2D tracking work with them. It adds low power on the anchors and tags to motion gating (tags), the hub's `heartbeat` command (1.4.0) and the roster and `mode` command (1.3.0). The host program needs 1.4.0 or later on every board, 1.5 for the low power switches and 1.6 for scenes and guidance. The host program and its simulator pass their tests (`host/tests`). The full reference is [`dwm1001_twr/README.md`](dwm1001_twr/README.md).
 
 ### Roles
 
@@ -759,6 +759,7 @@ Every address given to `pair`, `ring`, `track`, `setcal` or `setpos` must be the
 | `heartbeat` | Capture a Memfault heartbeat now (also while a mode runs); MDS sends it to the Bluetooth gateway | `@H 1` (`@H 0`: built without the fleet layer) |
 | `motion <addr\|all> <on\|off>` | Motion gating of a tag (a still tag polls once a second), also during `track` | `@X addr gating <0\|1>`, `@X addr missing`, `@E motion addr: no answer` |
 | `lp [anchors\|tags] [on\|off] [sync_ms]` | Low power while tracking, both on by default: anchors receive only in the scheduled tag slots (re-sync every `sync_ms`, 500-600000, default 5000), tags deep-sleep their DW1000 between polls. `lp on\|off` means the anchors; `lp` alone shows the setting. Kept until the hub restarts | `@Y lp <anchors> <sync_ms> <tags>` |
+| `guide <addr> <byte>` | Hand a tag its LED byte (two hex digits). It rides in the hub's next response to that tag, also during `track`; the hub drops a byte the host has not refreshed within 2 s and clears them when the session ends | none; `@E guide: bad arguments`, `@E <addr> not identified: scan first` |
 | `stop` | Abort the running command |  |
 
 Result lines:
@@ -769,11 +770,65 @@ Result lines:
                                     4 no report, 5 inconsistent timestamps
 ```
 
-`mm` is the DS-TWR range with the delays in use; `fp1..pacc` are the responder's raw receive diagnostics, which the PC turns into first-path and total receive power (a gap above about 10 dB flags a blocked path). Other lines: `@E` error (`@E busy` while another command runs; `stop`, `mode`, `id`, `heartbeat`, `lp`, and during tracking `setpos` and `motion`, are still accepted, and a new `mode` ends the running one), `@W dropped <n> lines` (the link was slower than the results), `@X <addr> moving|gating <0|1>` (a tag's motion state or gating), and while tracking `@Y <addr> sync <0|1>` / `@Y <addr> stat ...` (an anchor's low power state and counters) and `@Y <addr> sleep <0|1>` (a tag's).
+`mm` is the DS-TWR range with the delays in use; `fp1..pacc` are the responder's raw receive diagnostics, which the PC turns into first-path and total receive power (a gap above about 10 dB flags a blocked path). Other lines: `@E` error (`@E busy` while another command runs; `stop`, `mode`, `id`, `heartbeat`, `lp`, and during tracking `setpos` and `motion`, are still accepted, and a new `mode` ends the running one), `@W dropped <n> lines` (the link was slower than the results), `@X <addr> moving|gating <0|1>` (a tag's motion state or gating), `@X <addr> mark 1` (during tracking, a tag's button was pressed; once per press), and while tracking `@Y <addr> sync <0|1>` / `@Y <addr> stat ...` (an anchor's low power state and counters) and `@Y <addr> sleep <0|1>` (a tag's).
 
 Over Bluetooth the same lines travel on the Nordic UART service: the PC writes commands to the RX characteristic and receives the `@` lines as notifications. Answers go back on whichever link the command came from. A command started over Bluetooth stops by itself if the PC disconnects.
 
-On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and change the stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags also have `uwb id`, and with low power `uwb lp` (counters) and `uwb sleeptest [cycles] [sleep_ms]`; tags have `motion` and `motion selftest [ms]`.
+On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and change the stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags also have `uwb id`, and with low power `uwb lp` (counters) and `uwb sleeptest [cycles] [sleep_ms]`; tags have `motion`, `motion selftest [ms]` and `uwb guide <byte>` (drive the four LEDs by hand).
+
+### Mounting a tag: the index mark
+
+A tag carries four LEDs in a column, and a stagehand in a dark changeover reads them to
+push a piece onto its mark (host side: `host/README.md`, *Scenes and target placement*).
+Two of the four LEDs are red, so the LEDs of the two axes are told apart by **where they
+sit in the column, not by colour**. A board read upside down sends a backdrop the wrong
+way across the stage. So this is a build requirement, not a nicety:
+
+- **Put a physical index mark on the enclosure's upstage end**: heat-shrink, a paint
+  pen, a notch, whatever the build uses, that can be found by touch or in the dark. The
+  upstage end is the end that points upstage when the tag is mounted on its piece the
+  right way up.
+- **Print the legend relative to that mark**, on the enclosure beside the LEDs, never
+  relative to "the top of the board".
+- If the LEDs end up behind a window, a diffuser with the four positions ruled on it does
+  the same job better.
+- Mount the tag with the mark toward upstage on every piece, so everyone reads every tag
+  the same way. The host's x direction is whichever way the x anchor was put in `field`,
+  so put the x anchor on the stage's upstage axis (the window also has editable labels
+  for the four directions, which change the words only).
+
+The legend to print, by LED (`led0` to `led3` as the firmware names them):
+
+| LED | Colour | Lit means |
+| --- | --- | --- |
+| `led0` | red | push downstage |
+| `led1` | green | push upstage |
+| `led2` | red | push stage right |
+| `led3` | blue | push stage left |
+
+**Do not print it yet.** Which physical LED (D9 to D12) each of the four drives, which
+end of the column is which, and so where the index mark belongs, have not been checked on
+a board; that is the first thing the bench checklist in
+[`dwm1001_twr/README.md`](dwm1001_twr/README.md#bench-checklist-target-placement-not-yet-run)
+settles. The pairs are `led0` with `led1` (downstage and upstage) and `led2` with `led3`
+(stage right and left); one LED of a pair is lit at a time, and a pair that is dark is
+on its mark.
+
+What the LEDs do, so it can be recognised in the dark:
+
+| What you see | Meaning |
+| --- | --- |
+| One LED blinking, 2 s period | Push that way: far from the mark on that axis |
+| One LED blinking, 600 ms period | Push that way: closer |
+| One LED blinking, 300 ms period | Push that way: nearly there |
+| A pair dark | That axis is on the mark. Work one axis to dark, then the other |
+| Both pairs dark | On the mark |
+| **All four LEDs together, a short pip once a second** | The host has no trusted position for this tag (for example the piece blocks an anchor). Not "on the mark": do not read dark as success while the pip is showing |
+| One short green flash | The mark was just recorded (record mode) |
+| Everything dark while the piece is wrong | No guidance is arriving: the host is stopped, the link is lost, or the tag has no mark in the scene. A tag goes dark by itself 2.5 s after the last byte |
+
+All blinking is 50% duty except the pip (100 ms on, 900 ms off). The rates have not been
+judged on a board either.
 
 ### Testing with three boards
 
