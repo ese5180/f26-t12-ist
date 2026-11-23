@@ -122,6 +122,20 @@ config TWR_GUIDE
 	  about 1 Hz means no trusted position fix; one short green flash
 	  means a mark was recorded. Adds the `uwb guide <byte>` shell command.
 
+config TWR_GUIDE_MARK_BUTTON
+	bool "Mark button (tag)"
+	default y if TWR_ROLE_TAG
+	depends on TWR_ROLE_TAG
+	select INPUT
+	help
+	  The board button (sw0, P0.2) records a mark: the tag latches the
+	  press and sets UWB_MF_MARK in its next POLL, and the host writes the
+	  tag's current position as the selected scene's target. The latch
+	  is one-shot, expires 10 s after the press and is cleared when a
+	  tracking session starts, so a press made while idle is never
+	  delivered in a later session. Uses the board's gpio-keys node
+	  (input subsystem, about 1.6 KB of flash, measured).
+
 menuconfig TWR_MOTION
 	bool "Motion detection (tag) and hub-commanded motion gating"
 	default y if TWR_ROLE_TAG || TWR_ROLE_HUB

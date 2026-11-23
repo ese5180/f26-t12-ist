@@ -20,6 +20,7 @@
 #ifdef CONFIG_TWR_GUIDE
 #include "leds.h"
 #endif
+#include "mark_button.h"
 #include "motion.h"
 #include "uwb_node.h"
 
@@ -905,6 +906,8 @@ static void tag_track(const struct uwb_exch *plan)
 	uint8_t skip = 0;
 	uint32_t grid = 0;
 
+	/* A press made before this session is stale: the prop may have moved. */
+	mark_clear();
 	for (;;) {
 		x = *plan;
 		x.seq = seq++;
@@ -912,9 +915,16 @@ static void tag_track(const struct uwb_exch *plan)
 		motion_wait_reset();
 		bool still = skip != 0 && miss == 0 && motion_gated() && !motion_moving();
 
-		x.poll_flags = motion_flags() | (still ? UWB_MF_STILL : 0) |
+		uint32_t mark = mark_peek();
+
+		x.poll_flags = motion_flags() | (mark ? UWB_MF_MARK : 0) | (still ? UWB_MF_STILL : 0) |
 			       ((IS_ENABLED(CONFIG_TWR_LP_DW_SLEEP) && tag_lp) ? UWB_MF_LP : 0);
 		int rc = exch_initiate(&x, at);
+
+		/* One press, one report: clear it only once the POLL went out. */
+		if (x.have_poll) {
+			mark_consume(mark);
+		}
 		bool ok = rc == 0 && x.rxmask != 0;
 
 		if (!ok || x.rxmask != all_mask(x.n)) {

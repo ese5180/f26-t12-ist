@@ -23,6 +23,7 @@
 #ifdef CONFIG_TWR_GUIDE
 #include "leds.h"
 #endif
+#include "mark_button.h"
 #include "motion.h"
 #include "uwb_node.h"
 #include "uwb_radio.h"
@@ -53,6 +54,7 @@ int main(void)
 	 * sensor does not stop ranging.
 	 */
 	motion_init();
+	mark_init();
 #ifdef CONFIG_TWR_GUIDE
 	leds_init();
 	leds_off(); /* dark at boot, until the hub sends a guidance byte */
