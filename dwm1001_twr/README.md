@@ -460,16 +460,24 @@ mark for the tag):*
 
 11. [ ] The LEDs follow the bytes as the tag is walked towards its mark, within one poll
     of each change, and go dark on the mark and stay dark.
-12. [ ] **The 2.5 s dark timeout.** Kill the host (or its Bluetooth link) while the LEDs
-    are lit with a steady pattern, then again while they show the `0xff` pip: all dark
-    within about 2.5 s from the host stopping (the hub stops sending at 2 s), and they
-    stay dark. Switch the hub off mid-run: the tag goes dark after two missed polls or
-    2.5 s, whichever is first.
+12. [ ] **The 2.5 s dark timeout.** The 2.5 s runs from the last byte the tag
+    *received*. Kill the host (or its Bluetooth link) while the LEDs are lit with a
+    steady pattern, then again while they show the `0xff` pip. The hub keeps re-sending
+    its cached byte for up to 2 s after the host's last line, so by the stopwatch from the
+    moment the host stopped, pass is **dark between 2.5 s and about 4.5 s**, and stays
+    dark; dark sooner than 2.5 s, or still lit at 5 s, is a fail. Switch the hub off
+    mid-run: the tag goes dark after two missed polls or 2.5 s, whichever is first
+    (within 3 s of the hub going off).
 13. [ ] After `stop` and a new `track`: no LED output until the host sends guidance
     again.
-14. [ ] On a gated, still tag (`devices --gating tag1=on`, polling once a second) and
-    again with tag low power on: the LEDs do not drop out between polls while the host
-    keeps sending.
+14. [ ] **Guidance on a 1 s poll (this is why the dark timeout is 2.5 s).** The host
+    ungates any tag that has a mark and is off it, so a normal `track --scene` never
+    produces this case: a gated, still tag is on its mark, with its LEDs dark and nothing
+    to watch. Ticking the box from such a run tests nothing. To reach it, run `track`
+    with no scene driving that tag, turn gating on by hand (`devices --gating tag1=on`,
+    or `motion <addr> on` at the hub), keep the tag still so it polls once a second, and
+    feed the hub a byte by hand (`guide <addr> 03`) at least every second. The LEDs must
+    stay lit with no drop-out between polls, also with tag low power on.
 15. [ ] Several minutes of a steady byte at 1 s polls: no momentary dark glitches.
 16. [ ] **No LED flicker under sustained traffic on a full roster** (eight tags). The
     host's keepalive is 1 s against the hub's 2 s window, so one lost line is tolerated

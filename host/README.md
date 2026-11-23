@@ -802,8 +802,7 @@ fixed.
 **The calibration frame.** Marks are only good in the frame they were captured in:
 re-running `field`, moving an anchor or re-running `bench` redefines it underneath them. The
 file stamps the frame, but **the host does not yet compare the stamp with the layout in use
-when `track` starts, so no warning appears**: the comparison exists (and is tested) in the
-scene store and is not yet called. After any `field` or `bench` run, or if an anchor was
+when `track` starts, so no warning appears**. After any `field` or `bench` run, or if an anchor was
 knocked, re-check a mark by standing a piece on it and reading the tick before a show.
 
 ### In the window
