@@ -6,7 +6,7 @@
  * tag reports it as UWB_MF_MARK in its next POLL and the host records the
  * tag's position as the scene's target.
  *
- * The press is debounced by gpio-keys, off the radio thread, and latched in one atomic
+ * The press is debounced off the radio thread (a GPIO interrupt and a delayable work item) and latched in one atomic
  * holding the press time. The latch is one-shot (a long or bouncy press is
  * one press), expires MARK_LATCH_MS after the press, and is cleared when a
  * tracking session starts: a tag only polls while tracking, so a press made
