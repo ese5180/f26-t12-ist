@@ -88,6 +88,7 @@
  * mm is the integer DS-TWR range; fp1..pacc are the responder's diagnostics
  * of the FINAL frame (the PC turns them into first-path and receive power).
  */
+#include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -1157,7 +1158,7 @@ static void trk_end_cycle(struct trk *t, int ok)
 static void trk_poll(struct trk *t, const struct uwb_rx *poll)
 {
 	struct uwb_exch x;
-	uint8_t pl[1 + 4 + 12 + 6 + 1 + 1];
+	uint8_t pl[1 + 4 + 12 + 1 + 6 + 1 + 1]; /* flags, NEXT, POS, MOTION, GATE, LP, GUIDE */
 	uint8_t *p = pl;
 
 	memset(&x, 0, sizeof(x));
@@ -1504,7 +1505,8 @@ static void cmd_guide(char **t, int n)
 	char *end;
 	unsigned long v;
 
-	if (n != 3 || !parse_addr(t[1], &addr) || strlen(t[2]) > 2 || t[2][0] == '+' || t[2][0] == '-') {
+	if (n != 3 || !parse_addr(t[1], &addr) || strlen(t[2]) > 2 || !isxdigit((unsigned char)t[2][0]) ||
+	    (t[2][1] != '\0' && !isxdigit((unsigned char)t[2][1]))) {
 		usage(t[0]);
 		return;
 	}
