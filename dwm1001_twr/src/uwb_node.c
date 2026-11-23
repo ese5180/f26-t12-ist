@@ -17,6 +17,9 @@
 #include "deca_device_api.h"
 #include "deca_regs.h"
 #include "fleet_management.h"
+#ifdef CONFIG_TWR_GUIDE
+#include "leds.h"
+#endif
 #include "motion.h"
 #include "uwb_node.h"
 
@@ -164,6 +167,9 @@ static void parse_resp_extra(struct uwb_exch *x, int k, const struct uwb_rx *rx)
 			x->guide = p[0];
 			x->have_guide = true;
 		}
+		/* Last field, nothing follows: do not advance p/left. A field
+		 * added after this one must advance them here first (see LP).
+		 */
 	}
 }
 
@@ -833,6 +839,52 @@ static uint64_t tag_wait(uint64_t at, uint32_t skip, uint32_t period_uus, bool s
  */
 static bool tag_lp = true;
 
+#ifdef CONFIG_TWR_GUIDE
+/* Guidance dark timeout. Dark means "on the mark", so it must never also mean
+ * "nobody is telling me anything": no guidance byte for GUIDE_DARK_MS turns
+ * every LED off. 2.5 s is deliberate. A gated, still tag polls once a second
+ * and guidance only rides in the hub's answer to a poll, so the interval is
+ * about 1 s just when the crew stop to read the LEDs; SRS-03 already allows
+ * such a tag 1.5 s before its position is stale, and 2.5 s clears that. Do not
+ * shorten it.
+ *
+ * The check is a delayable work item on the system workqueue, so the radio
+ * thread only pays for a timestamp and k_work_reschedule() per byte, and it
+ * fires while the DW1000 sleeps or the tag is idle between polls. The handler
+ * re-checks the timestamp so a byte that lands as the work runs is not lost.
+ */
+#define GUIDE_DARK_MS 2500
+
+static atomic_t guide_last_ms;
+static void guide_dark_fn(struct k_work *w);
+static K_WORK_DELAYABLE_DEFINE(guide_dark_work, guide_dark_fn);
+
+static void guide_dark_fn(struct k_work *w)
+{
+	uint32_t age = k_uptime_get_32() - (uint32_t)atomic_get(&guide_last_ms);
+
+	if (age >= GUIDE_DARK_MS) {
+		leds_off();
+	} else {
+		k_work_reschedule(&guide_dark_work, K_MSEC(GUIDE_DARK_MS - age));
+	}
+}
+
+static void guide_apply(uint8_t state)
+{
+	atomic_set(&guide_last_ms, (atomic_val_t)k_uptime_get_32());
+	leds_set(state);
+	k_work_reschedule(&guide_dark_work, K_MSEC(GUIDE_DARK_MS));
+}
+
+/* End of the tracking session: dark now, and no timeout left pending. */
+static void guide_end(void)
+{
+	k_work_cancel_delayable(&guide_dark_work);
+	leds_off();
+}
+#endif
+
 static void tag_track(const struct uwb_exch *plan)
 {
 	struct uwb_exch x;
@@ -879,6 +931,11 @@ static void tag_track(const struct uwb_exch *plan)
 		if (x.have_pos) {
 			tag_set_position(x.pos, false);
 		}
+#ifdef CONFIG_TWR_GUIDE
+		if (x.have_guide) {
+			guide_apply(x.guide);
+		}
+#endif
 		housekeeping();
 		uwb_idle();
 		if (!x.have_poll) {
@@ -894,6 +951,9 @@ static void tag_track(const struct uwb_exch *plan)
 	}
 	uwb_idle();
 	motion_set_gating(false, false);
+#ifdef CONFIG_TWR_GUIDE
+	guide_end();
+#endif
 }
 
 static void handle_cmd(const struct uwb_rx *rx)

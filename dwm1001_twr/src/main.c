@@ -55,6 +55,7 @@ int main(void)
 	motion_init();
 #ifdef CONFIG_TWR_GUIDE
 	leds_init();
+	leds_off(); /* dark at boot, until the hub sends a guidance byte */
 #endif
 
 	int rc = uwb_radio_init(ROLE);

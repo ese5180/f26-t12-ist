@@ -63,8 +63,8 @@ enum uwb_role {
 #define UWB_CMD_EXCH 1  /* one exchange with the listed responders */
 #define UWB_CMD_TRACK 2 /* tag: start hub-scheduled tracking */
 
-/* RESP flags. NEXT, POS and GATE only in the hub's response to a tracking
- * tag; the fields follow in this order.
+/* RESP flags. NEXT, POS, GATE, LP and GUIDE only in the hub's response to a
+ * tracking tag; the fields follow in this order.
  */
 #define UWB_RESP_NEXT 0x01   /* u32 next_uus follows: poll again this long after this poll; 0 = stop */
 #define UWB_RESP_POS 0x02    /* 3 x i32 position (mm) follows */
