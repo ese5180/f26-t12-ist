@@ -801,9 +801,16 @@ fixed.
 
 **The calibration frame.** Marks are only good in the frame they were captured in:
 re-running `field`, moving an anchor or re-running `bench` redefines it underneath them. The
-file stamps the frame, but **the host does not yet compare the stamp with the layout in use
-when `track` starts, so no warning appears**. After any `field` or `bench` run, or if an anchor was
-knocked, re-check a mark by standing a piece on it and reading the tick before a show.
+file stamps the frame, and the host compares the stamp with the layout in use (the hub's
+`cal_id` and the field calibration's time). When they differ it **warns and still guides**:
+`track` prints one warning as the run starts with a scene selected (not one per cycle), and
+the window shows the same in red under the scene list for as long as a scene is selected and
+the frames differ. A file without a `frame` is a hand-written one, so nothing is compared and
+nothing is said. The comparison tells you the frame changed, not by how much, and it only
+sees a change that went through `field` or `bench`: a knocked anchor that was never
+recalibrated is not caught. Selecting a scene with `scenes --select`, which has no hub, does
+not warn; `track` does. After any `field` or `bench` run, or if an anchor was knocked,
+re-check a mark by standing a piece on it and reading the tick before a show.
 
 ### In the window
 
@@ -1071,9 +1078,9 @@ calibration should stay here.
   medium rate), the 2.5 s dark timeout, one press giving exactly one report, and any of
   the window's banner, chime and pins against a real tag. The ordered list is in
   [`dwm1001_twr/README.md`](../dwm1001_twr/README.md#bench-checklist-target-placement-not-yet-run).
-  The PPK2 measurement of what the LEDs cost has not been taken. The host does not yet
-  warn when the layout has changed since the marks were captured (see *The calibration
-  frame*). The hub image has the least headroom in the project: RAM 96.41% and 91.07% of
+  The PPK2 measurement of what the LEDs cost has not been taken. The warning when the layout has
+  changed since the marks were captured (see *The calibration frame*) is tested against
+  the simulator only. The hub image has the least headroom in the project: RAM 96.41% and 91.07% of
   its slot.
 - Firmware updates (`ota`, the window's **Firmware update**) are tested against
   simulated boards that answer SMP and boot like MCUboot (test, confirm, revert),
@@ -1149,7 +1156,7 @@ calibration should stay here.
 | Firmware update: `runs a test image that is not confirmed yet` | **Confirm running image** (or `ota --confirm`), or reset the board to go back |
 | Firmware update: `nRF Cloud does not know this board ... (HTTP 404)` | The board has never uploaded (send a heartbeat), or no release is activated for its software type and cohort |
 | `@W dropped` lines while tracking | The link is slower than the results: track fewer tags, or lengthen the period (`timing 1500 1000 1000 200` in the console) |
-| Marks are off by a constant after `field`, `bench` or a moved anchor | The marks were captured in the old frame. The file's `frame` stamp records which, but the host does not compare it yet and gives no warning: capture the marks again, or restore the old layout |
+| Marks are off by a constant after `field`, `bench` or a moved anchor | The marks were captured in the old frame. The file's `frame` stamp records which, and `track` and the window warn when it differs from the layout in use, but guidance carries on: capture the marks again, or restore the old layout. A knocked anchor that was never recalibrated gives no warning |
 | `scenes.json: scene '...': no device is named '...'; that target is kept but ignored` | A hand-written target names a board `devices.json` does not know: fix the name or give its `hwid`. Run `devices` to see the names |
 | `no scene named '...'` | `track --scene` or `scenes --select` was given a scene that is not in `scenes.json`: `scenes` lists them |
 | A tag stays on the all-four pip (0xFF) | The host has no trusted fix for it: its position is older than 0.5 s (1.5 s gated and still) or rests on no accepted range. Look at the tag's row in **Tags** for age and ranges; clear the line of sight to the anchors. In a 1D run there is no y to guide |

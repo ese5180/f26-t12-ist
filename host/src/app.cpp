@@ -1480,7 +1480,7 @@ void Session::run_capture_requests() {
 
 // The frame the targets are coordinates in: the field calibration's layout and
 // the antenna delays it was made with.
-static FrameStamp current_frame(Session& s) {
+FrameStamp current_frame(Session& s) {
     FrameStamp f;
     for (auto& b : s.roster)
         if (b.role == "hub") f.cal_id = b.cal_id;
@@ -1489,6 +1489,10 @@ static FrameStamp current_frame(Session& s) {
         if (lay->contains("rms_m")) f.rms_m = lay->at("rms_m").as_double();
     }
     return f;
+}
+
+std::string frame_moved_message(const std::string& why) {
+    return std::format("{}: guiding anyway, but check the marks, or run `field` again and record them afresh", why);
 }
 
 bool capture_mark(Session& s, int addr) {
@@ -1606,6 +1610,9 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     } else if (s.guide_enabled && !args.scene.empty()) {
         say("  no scene selected: nothing to guide to");
     }
+    // Once for the run, with the scene line above it: the loop below must not repeat it each cycle.
+    if (s.scenes.selected())
+        if (auto why = s.scenes.frame_mismatch(current_frame(s))) warn(frame_moved_message(*why));
     if (s.mark_mode == MarkMode::Record)
         say(s.scenes.selected() ? "  record mode: a tag's button records its mark into the scene"
                                 : "  record mode, but no scene is selected: a button press records nothing "

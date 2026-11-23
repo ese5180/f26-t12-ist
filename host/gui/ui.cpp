@@ -1350,6 +1350,11 @@ void App::scenes(const Snapshot& s) {
                 scene_msg_ = ctl_->select_scene(n).value_or("");
         ImGui::EndListBox();
     }
+    if (!s.frame_warning.empty()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(V_RED, "WARNING: %s", s.frame_warning.c_str());
+        ImGui::PopTextWrapPos();
+    }
     bool have = !s.selected_scene.empty() && s.scenes_loaded;
     float third = (full - 2 * gap) / 3;
     if (button("New", s.scenes_loaded, {third, 0})) {

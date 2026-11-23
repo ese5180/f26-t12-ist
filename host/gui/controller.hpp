@@ -181,6 +181,10 @@ struct Snapshot {
     std::map<int, TagView> tags;
     std::string last_error;
     fs::path run_dir;
+    // The marks of the selected scene were captured against another calibration
+    // than the one in use (empty: they were not, or the file has no stamp to say).
+    // A warning; guidance carries on.
+    std::string frame_warning;
 
     // Scenes: the names, the selected one's marks by hardware ID (every target
     // with one, whether or not its tag is present), what the tag's button does,
@@ -288,6 +292,7 @@ private:
     SceneStore offline_scenes_;
     MarkMode mark_mode_ = MarkMode::Track;  // for the next session
     unsigned banner_seq_ = 0;
+    std::optional<FrameStamp> frame_;  // the frame in use, as of the last layout read; mu_
     std::thread thread_;
 };
 

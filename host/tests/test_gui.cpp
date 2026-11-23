@@ -408,6 +408,36 @@ TEST(gui_scene_selection_updates_the_snapshot) {
     CHECK(b.snapshot().scene_names.empty());
 }
 
+TEST(gui_shows_a_moved_frame_while_a_scene_is_selected) {
+    TempDir tmp;
+    Capture cap;
+    // Marks captured against a calibration this simulator never had.
+    std::ofstream(tmp.path() / "scenes.json", std::ios::binary)
+        << R"({"version": 1, "frame": {"cal_id": 1, "layout_time": "2020-01-01 00:00:00", "rms_m": 0.0},
+              "scenes": [{"name": "act1", "targets": []}, {"name": "act2", "targets": []}]})";
+    Tracking g(tmp.path());
+    CHECK(g.has_fix());
+    CHECK(g.c.snapshot().frame_warning.empty());  // no scene selected: nothing to rely on yet
+    CHECK(!g.c.select_scene("act1"));              // warned about, never refused
+    Snapshot s = g.c.snapshot();
+    CHECK(s.selected_scene == "act1" && contains(s.frame_warning, "may have moved"));
+    CHECK(!g.c.select_scene("act2"));
+    CHECK(contains(g.c.snapshot().frame_warning, "may have moved"));
+    CHECK(!g.c.select_scene(""));
+    CHECK(g.c.snapshot().frame_warning.empty());
+}
+
+TEST(gui_says_nothing_of_the_frame_for_an_unstamped_file) {
+    TempDir tmp;
+    Capture cap;
+    std::ofstream(tmp.path() / "scenes.json", std::ios::binary)
+        << R"({"version": 1, "scenes": [{"name": "act1", "targets": []}]})";
+    Tracking g(tmp.path());
+    CHECK(g.has_fix());
+    CHECK(!g.c.select_scene("act1"));
+    CHECK(g.c.snapshot().frame_warning.empty());
+}
+
 TEST(gui_capture_drops_a_pin_and_raises_a_banner) {
     TempDir tmp;
     Capture cap;

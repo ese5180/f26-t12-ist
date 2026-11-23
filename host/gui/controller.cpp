@@ -306,10 +306,11 @@ void Controller::attach(Session& s) {
         for (auto& b : roster)
             if (b.role == "hub") snap_.hub_hwid = b.hwid;
     };
-    s.on_track = [this](const TrackEvent& ev) {
+    s.on_track = [this, &s](const TrackEvent& ev) {
         std::lock_guard lk(mu_);
         switch (ev.kind) {
             case TrackEvent::Kind::Start:
+                frame_ = current_frame(s);
                 snap_.tracking = true;
                 snap_.dim = ev.dim;
                 if (ev.fixed != snap_.fixed) ++snap_.layout_gen;
@@ -371,6 +372,7 @@ void Controller::banner_locked(std::string text, bool ok) {
 }
 
 void Controller::update_layout_locked(Session& s) {
+    frame_ = current_frame(s);
     FixedPositions fp;
     try {
         fp = fixed_positions(s, {}, true);
@@ -710,6 +712,9 @@ Snapshot Controller::snapshot() const {
     s.scenes_loaded = st.loaded();
     auto sel = st.selected();
     s.selected_scene = sel.value_or("");
+    s.frame_warning.clear();
+    if (sel && session_ && frame_)
+        if (auto why = st.frame_mismatch(*frame_)) s.frame_warning = frame_moved_message(*why);
     std::map<std::string, int> addr_of;  // the tags the connected hub has, by hardware ID
     if (s.connected)
         for (auto& b : s.roster)

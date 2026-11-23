@@ -1386,6 +1386,93 @@ TEST(capture_stamps_an_unstamped_file) {
     CHECK(again.frame() && again.frame()->cal_id == 20261116);
 }
 
+// ---- the frame stamp: warn loudly, still guide ----
+
+namespace {
+
+constexpr const char* LAYOUT_NOW = R"({"dim":2,"time":"2026-11-22 12:00:00","rms_m":0.02,"boards":{}})";
+
+long long hub_cal_id(Session& s) {
+    for (auto& b : s.roster)
+        if (b.role == "hub") return b.cal_id;
+    return 0;
+}
+
+int count_of(const std::string& text, const std::string& what) {
+    int n = 0;
+    for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + what.size())) ++n;
+    return n;
+}
+
+// Tracks a short run with the tag one metre off its mark, so it is being guided.
+// Returns the guide bytes that went out.
+std::vector<int> guided_run(Guided& g, const std::optional<FrameStamp>& stamp) {
+    write_text(g.s->out / "layout.json", LAYOUT_NOW);
+    Vec3 p = g.where();
+    g.aim(p[0] + 1.0, p[1]);
+    if (stamp) g.s->scenes.stamp(*stamp);
+    std::vector<int> bytes;
+    each_cycle(g, [&](int) {
+        if (auto b = g.hub->guide_of(g.tag)) bytes.push_back(*b);
+    });
+    g.run(4);
+    return bytes;
+}
+
+}  // namespace
+
+TEST(track_warns_once_when_the_frame_has_moved_and_still_guides) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    // Captured against another calibration and an earlier layout.
+    auto bytes = guided_run(g, FrameStamp{hub_cal_id(*g.s) + 1, "2026-11-01 09:00:00", 0.02});
+    auto e = cap.err();
+    CHECK_MSG(count_of(e, "may have moved") == 1, e);  // once for the run, not once a cycle
+    CHECK(contains(e, "warning:") && contains(e, "guiding anyway"));
+    // Warned, not refused: the tag is still told which way to push.
+    CHECK(bytes.size() > 20);
+    CHECK(x_level(bytes.front()) == 1 && bytes.front() != 0xFF && bytes.front() != 0xFE);
+}
+
+TEST(track_warns_when_only_the_layout_time_differs) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    guided_run(g, FrameStamp{hub_cal_id(*g.s), "2026-11-01 09:00:00", 0.02});
+    CHECK(count_of(cap.err(), "may have moved") == 1);
+}
+
+TEST(track_does_not_warn_when_the_frame_matches) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    guided_run(g, FrameStamp{hub_cal_id(*g.s), "2026-11-22 12:00:00", 0.02});
+    CHECK(!contains(cap.err(), "may have moved"));
+}
+
+TEST(track_does_not_warn_for_a_file_with_no_stamp) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    auto bytes = guided_run(g, std::nullopt);  // a hand-written file: nothing to compare
+    CHECK(!g.s->scenes.frame());
+    CHECK(!contains(cap.err(), "may have moved"));
+    CHECK(bytes.size() > 20);
+}
+
+TEST(track_does_not_warn_without_a_scene_selected) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    write_text(g.s->out / "layout.json", LAYOUT_NOW);
+    g.aim(1, 1);
+    g.s->scenes.stamp(FrameStamp{hub_cal_id(*g.s) + 1, "2026-11-01 09:00:00", 0});
+    g.s->scenes.select("");
+    g.run(2);
+    CHECK(!contains(cap.err(), "may have moved"));
+}
+
 TEST(no_field_calibration_gives_every_tag_the_lost_byte) {
     TempDir tmp;
     Capture cap;

@@ -218,6 +218,13 @@ double correction_m(const std::map<int, int>& delays, int a, int b);
 bool calibrated(const Session& s);
 std::optional<Json> load_layout(const Session& s);
 
+// The frame the scene marks are coordinates in: the field calibration's layout
+// and the hub's calibration id. Session thread only.
+FrameStamp current_frame(Session& s);
+// What to tell the operator when the marks were captured against another
+// frame (`why` is SceneStore::frame_mismatch). A warning, never a refusal.
+std::string frame_moved_message(const std::string& why);
+
 // Positions of the fixed boards as tracking would use them: --anchor
 // positions, else the field calibration, else what the boards have stored.
 struct FixedPositions {
