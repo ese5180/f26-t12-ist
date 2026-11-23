@@ -241,9 +241,17 @@ TEST(scenes_atomic_save_keeps_previous_on_failure) {
     // The scratch file cannot be created (a folder sits in its place), so the
     // next save fails before the real file is touched.
     fs::create_directory(tmp / "scenes.json.tmp");
-    s.set_target("act1", target("bbbb000000000002", "tag2", 3, 4));
+    bool threw = false;
+    try {
+        s.set_target("act1", target("bbbb000000000002", "tag2", 3, 4));
+    } catch (const Abort&) {
+        threw = true;  // a write that failed is not a recorded mark
+    }
+    CHECK(threw);
     CHECK(read_file(tmp / "scenes.json") == before);
     CHECK(contains(cap.err(), "cannot write"));
+    CHECK(!s.target_for("act1", "bbbb000000000002"));  // and not kept in memory either
+    CHECK(s.target_for("act1", "aaaa000000000001"));
 }
 
 TEST(scenes_frame_stamp_optional_and_set_on_first_capture) {

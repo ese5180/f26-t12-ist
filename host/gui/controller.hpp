@@ -285,6 +285,9 @@ private:
     std::deque<std::pair<std::string, std::function<void()>>> jobs_;
     bool quit_ = false;
     bool running_ = false;
+    std::string layout_time_locked() const;  // offline frame check; mu_ held
+    mutable std::string layout_time_;
+    mutable std::filesystem::file_time_type layout_mtime_{};
     mutable Snapshot snap_;  // mutable: snapshot() expires the pins and banner in it
     std::shared_ptr<Link> link_;
     std::unique_ptr<Session> session_;

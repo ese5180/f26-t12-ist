@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#include <fstream>
+#include <sstream>
 
+#include "json.hpp"
 #include "util.hpp"
 
 namespace ist::gui {
@@ -560,10 +563,11 @@ TargetView target_view(const Target& t, const std::optional<Vec3>& fix, int dim)
     v.x = t.x;
     v.y = t.y;
     v.tolerance = clamp_tolerance(t.tolerance);
-    if (!fix) return v;
+    // One dimension cannot see y: the LEDs show lost for it, so the window knows no more than they do.
+    if (!fix || dim < 2) return v;
     v.seen = true;
     double ex = t.x - (*fix)[0];  // target minus fix, as the LEDs see it
-    double ey = dim >= 2 ? t.y - (*fix)[1] : 0.0;
+    double ey = t.y - (*fix)[1];
     v.ex = ex;
     v.ey = ey;
     v.on_mark = on_mark(ex, ey, v.tolerance);
@@ -696,6 +700,31 @@ void Controller::capture(int tag) {
     });
 }
 
+// The time stamped into layout.json, "" when there is none. Re-read only when the file changes.
+std::string Controller::layout_time_locked() const {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path p = out_ / "layout.json";
+    auto mt = fs::last_write_time(p, ec);
+    if (ec) {
+        layout_time_.clear();
+        layout_mtime_ = {};
+        return layout_time_;
+    }
+    if (mt == layout_mtime_) return layout_time_;
+    layout_mtime_ = mt;
+    layout_time_.clear();
+    try {
+        std::ifstream f(p, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        Json lay = Json::parse(ss.str());
+        if (lay.contains("time")) layout_time_ = lay.at("time").as_string();
+    } catch (const std::exception&) {
+    }
+    return layout_time_;
+}
+
 Snapshot Controller::snapshot() const {
     std::lock_guard lk(mu_);
     Snapshot s = snap_;
@@ -713,8 +742,13 @@ Snapshot Controller::snapshot() const {
     auto sel = st.selected();
     s.selected_scene = sel.value_or("");
     s.frame_warning.clear();
-    if (sel && session_ && frame_)
+    if (sel && session_ && frame_) {
         if (auto why = st.frame_mismatch(*frame_)) s.frame_warning = frame_moved_message(*why);
+    } else if (sel && !session_ && st.frame()) {
+        // No hub: only the layout time can be compared, as `scenes --select` does.
+        if (auto why = st.layout_mismatch(layout_time_locked()))
+            s.frame_warning = frame_moved_message(*why + " (the calibration id was not checked: no hub is connected)");
+    }
     std::map<std::string, int> addr_of;  // the tags the connected hub has, by hardware ID
     if (s.connected)
         for (auto& b : s.roster)

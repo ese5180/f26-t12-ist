@@ -151,11 +151,11 @@ public:
     // Atomic: the window's Record/Track switch writes it while a track runs.
     std::atomic<MarkMode> mark_mode{MarkMode::Track};
     bool guide_enabled = true;  // track --no-guide turns the LED guidance off for the run
-    // While tracking: each tag's latest fix, the tracking time of the latest
-    // cycle, and the cycles of "mark recorded" (GUIDE_MARKED) still to send.
+    // While tracking: each tag's latest fix and the cycles of "mark recorded" (GUIDE_MARKED) still to send.
     std::map<int, TagFix> last_fix;
-    double track_t = 0;
     int track_dim = 0;  // the dimension of the run (0: no positions)
+    // The run steers by, and would record, positions without the antenna-delay corrections (--cal off).
+    bool track_uncorrected = false;
     std::map<int, int> marked_left;
     // How old the tag's fix may get before it is stale (see FIX_STALE_S).
     double fix_stale_after(int addr) const;
@@ -305,8 +305,11 @@ private:
 // on the console, with no scene selected, no current fix, or a fix that is not
 // trustworthy. Returns whether it was written. The first capture into a file
 // without a frame stamps it. Sends "mark recorded" (GUIDE_MARKED) for three
-// cycles. Session thread only; works in either mark mode (the mode decides
-// what a tag's button does, not what a deliberate capture does).
+// cycles. Session thread only. It does not look at the mark mode: both callers
+// do (the tag's button, and Session::run_capture_requests for the window's
+// Capture, which obeys the mode as the button does). Also refused for a
+// one-dimensional run, an uncorrected one (--cal off), a non-finite fix, and a
+// scenes file that cannot be written.
 bool capture_mark(Session& s, int addr);
 int stream(Session& s, const std::optional<std::string>& cmd, double seconds = 0.0,
            double quiet_after = 2.0);

@@ -377,6 +377,7 @@ void App::frame() {
     ImGui::EndGroup();
 
     ImGui::End();
+    capture_banner(s);
     ota_->frame(s, link_kind_ == 2);
 }
 
@@ -941,6 +942,29 @@ void App::map(const Snapshot& s) {
     dl->PopClipRect();
 }
 
+// The capture banner and its chime: large and high-contrast, for a few seconds, in another colour when
+// refused. Drawn over the whole window from frame(), not inside the map, so a collapsed or hidden map
+// pane still shows it and sounds it: the operator may not be looking at the window at all.
+void App::capture_banner(const Snapshot& s) {
+    if (!s.banner) return;
+    const Banner& b = *s.banner;
+    if (b.seq != chimed_) {
+        chimed_ = b.seq;
+        chime(b.ok);
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    ImFont* f = ImGui::GetFont();
+    float size = ImGui::GetFontSize() * 1.6f;
+    float maxw = vp->WorkSize.x * 0.6f;
+    ImVec2 ts = f->CalcTextSizeA(size, maxw, maxw - S(24), b.text.c_str());
+    ImVec2 p{vp->WorkPos.x + S(350), vp->WorkPos.y + S(80)};
+    dl->AddRectFilled(p, {p.x + std::max(ts.x, S(120)) + S(24), p.y + ts.y + S(16)},
+                      b.ok ? IM_COL32(255, 235, 0, 255) : IM_COL32(210, 30, 30, 255), S(6));
+    dl->AddText(f, size, {p.x + S(12), p.y + S(8)}, b.ok ? IM_COL32(0, 0, 0, 255) : IM_COL32(255, 255, 255, 255),
+                b.text.c_str(), nullptr, maxw - S(24));
+}
+
 void App::draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Snapshot& s) {
     dl->AddRectFilled(lo, hi, IM_COL32(18, 21, 26, 255));
 
@@ -1255,23 +1279,6 @@ void App::draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Sna
         entry(C_TAG, "tag", false);
         entry(C_OFF, "not heard", true);
     }
-    // The capture banner: large and high-contrast, for a few seconds, in another colour when refused.
-    if (s.banner) {
-        const Banner& b = *s.banner;
-        if (b.seq != chimed_) {
-            chimed_ = b.seq;
-            chime(b.ok);
-        }
-        ImFont* f = ImGui::GetFont();
-        float size = ImGui::GetFontSize() * 1.6f;
-        float maxw = hi.x - lo.x - S(190);
-        ImVec2 ts = f->CalcTextSizeA(size, maxw, maxw - S(24), b.text.c_str());
-        ImVec2 p{lo.x + S(12), lo.y + S(44)};
-        dl->AddRectFilled(p, {p.x + std::max(ts.x, S(120)) + S(24), p.y + ts.y + S(16)},
-                          b.ok ? IM_COL32(255, 235, 0, 255) : IM_COL32(210, 30, 30, 255), S(6));
-        dl->AddText(f, size, {p.x + S(12), p.y + S(8)}, b.ok ? IM_COL32(0, 0, 0, 255) : IM_COL32(255, 255, 255, 255),
-                    b.text.c_str(), nullptr, maxw - S(24));
-    }
     const char* msg = nullptr;
     if (!s.connected && marks.empty())
         msg = "Connect to the hub (top bar) to see the boards.";
@@ -1442,9 +1449,11 @@ void App::scenes(const Snapshot& s) {
             ImGui::TextDisabled("%s", label.c_str());
         float bw = S(70);
         ImGui::SameLine(full - 2 * bw - gap);
-        if (button("Capture", s.connected && here, {bw, 0})) ctl_->capture(addr);
+        const bool recording = s.mark_mode == MarkMode::Record;
+        if (button("Capture", s.connected && here && recording, {bw, 0})) ctl_->capture(addr);
         if (ImGui::BeginItemTooltip()) {
-            ImGui::TextUnformatted("Record where the tag stands now as its mark, as its button does in Record mode.");
+            ImGui::TextUnformatted(recording ? "Record where the tag stands now as its mark, as its button does in Record mode."
+                                             : "Greyed out in Track mode, as the tag's button is ignored: switch to RECORD to record a mark.");
             ImGui::EndTooltip();
         }
         ImGui::SameLine();
@@ -1455,9 +1464,16 @@ void App::scenes(const Snapshot& s) {
             if (!here) {
                 ImGui::TextColored(V_GREY, "   not here: its mark is kept");
             } else if (!t.seen) {
-                ImGui::TextColored(V_GREY, "   no position to measure by");
+                ImGui::TextColored(V_GREY, s.tracking && s.dim == 1
+                                               ? "   one-dimensional run: no y, so the LEDs show lost for this mark"
+                                               : "   no position to measure by");
             } else if (t.on_mark) {
                 ImGui::TextColored(V_GREEN, "   on the mark");
+            } else if (std::abs(t.ex) < GUIDE_RELIGHT_FACTOR * t.tolerance &&
+                       std::abs(t.ey) < GUIDE_RELIGHT_FACTOR * t.tolerance) {
+                // Not on the mark, but inside the re-light band: a tag that has gone dark stays dark here.
+                ImGui::TextColored(V_YELLOW, "   within %.1f cm: the LEDs, once dark, stay dark until it drifts past that",
+                                   GUIDE_RELIGHT_FACTOR * t.tolerance * 100);
             } else {
                 // The error the snapshot measured (target minus fix), the same one the tick used.
                 std::string push;

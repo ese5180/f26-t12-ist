@@ -1413,7 +1413,8 @@ void GuideRun::step(Session& s, int tag, double t_now, int dim, bool own) {
     had_.insert(tag);
     snap_.erase(tag);
     auto fx = s.last_fix.find(tag);
-    bool trusted = fx != s.last_fix.end() && fix_trusted(fx->second, t_now, s.fix_stale_after(tag));
+    // One dimension cannot see y: a mark is not judged, and dark must never mean "I cannot tell".
+    bool trusted = dim >= 2 && fx != s.last_fix.end() && fix_trusted(fx->second, t_now, s.fix_stale_after(tag));
     if (!own && trusted) return;
     uint8_t byte;
     if (!trusted) {
@@ -1449,7 +1450,10 @@ void GuideRun::send(Session& s, int tag, uint8_t byte, double t_now) {
     }
 }
 
-bool fix_trusted(const TagFix& f, double now, double stale_after) { return f.n > 0 && now - f.t <= stale_after; }
+bool fix_trusted(const TagFix& f, double now, double stale_after) {
+    // A diverged filter can give a position that is not a number; nobody steers by that, nobody records it.
+    return f.n > 0 && now - f.t <= stale_after && std::isfinite(f.pos[0]) && std::isfinite(f.pos[1]);
+}
 
 double fix_stale_limit(const std::map<int, bool>& gating, const std::map<int, bool>& moving, int addr) {
     auto g = gating.find(addr);
@@ -1473,6 +1477,14 @@ void Session::run_capture_requests() {
             if (capture_q_.empty()) return;
             addr = capture_q_.front();
             capture_q_.pop_front();
+        }
+        // The window's Capture does what the tag's button does, and obeys the same mode.
+        if (mark_mode != MarkMode::Record) {
+            std::string who = name(addr);
+            const std::string why = "the window is in Track mode: switch to Record to record a mark";
+            warn(std::format("{}: mark not recorded: {}", who, why));
+            if (on_capture) on_capture(CaptureEvent{addr, false, who, scenes.selected().value_or(""), 0, 0, why});
+            continue;
         }
         capture_mark(*this, addr);
     }
@@ -1517,13 +1529,20 @@ bool capture_mark(Session& s, int addr) {
         return refuse(fx->second.n > 0 ? "its position is stale" : "its position rests on no accepted range");
     if (s.track_dim == 1)
         return refuse("this run is one-dimensional, so there is no y to record (guidance is two-dimensional)");
+    if (s.track_uncorrected)
+        return refuse("this run's positions are WITHOUT the calibration corrections (--cal off), so a mark taken "
+                      "from them would be wrong in the corrected frame");
     Target t = s.scenes.target_for(*scene, hwid).value_or(Target{});  // keeps a tolerance already set
     t.hwid = hwid;
     t.name = who;
     t.x = fx->second.pos[0];
     t.y = fx->second.pos[1];
     if (!s.scenes.frame()) s.scenes.stamp(current_frame(s));
-    s.scenes.set_target(*scene, t);
+    try {
+        s.scenes.set_target(*scene, t);
+    } catch (const Abort&) {
+        return refuse(std::format("the mark could not be saved to {}", s.scenes.path().string()));
+    }
     s.marked_left[addr] = 3;
     say(std::format("{}: mark recorded in scene '{}' at x {:.3f}  y {:.3f} m", who, *scene, t.x, t.y));
     if (s.on_capture) s.on_capture(CaptureEvent{addr, true, who, *scene, t.x, t.y, ""});
@@ -1622,8 +1641,14 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
                           : args.cal == "off" ? "WITHOUT the calibration corrections"
                                               : "with and without the calibration corrections";
         say(std::format("  positions in {}, {}; fixed-board positions from {}", dim_name(dim), cal, pl.source));
-        if (dim == 1)
+        if (dim == 1) {
             say("  (x runs from the hub towards the anchor; the tag's distance from that line does not affect x)");
+            say("  one dimension cannot see y, so no mark can be judged: every tag with a mark shows the lost "
+                "pattern (all four LEDs lit), and no mark can be recorded");
+        }
+        if (std::find(variants.begin(), variants.end(), "on") == variants.end())
+            warn("guidance and captures in this run use positions WITHOUT the calibration corrections; "
+                 "marks cannot be recorded from them (use --cal on or --cal both)");
     } else {
         warn("no positions for the fixed boards, so only ranges are shown. Run `field` (field calibration), "
              "or give tape-measured positions: --anchor anchor=2.0");
@@ -1636,8 +1661,8 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     s.last_fix.clear();
     s.marked_left.clear();
     s.run_capture_requests();  // a press left from before this run is refused now, not written into it
-    s.track_t = 0;
     s.track_dim = dim;
+    s.track_uncorrected = dim && std::find(variants.begin(), variants.end(), "on") == variants.end();
     if (s.on_track) {
         TrackEvent ev;
         ev.kind = TrackEvent::Kind::Start;
@@ -1782,7 +1807,6 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
         int cycle = to_int(k->fields[0]);
         int tag = to_int(k->fields[1], 16);
         if (!pending.count(tag)) return;
-        s.track_t = cycle * period;
         apply_gating(tag, cycle * period);
         apply_lp(cycle * period);
         std::vector<Range> rs = std::move(pending[tag]);

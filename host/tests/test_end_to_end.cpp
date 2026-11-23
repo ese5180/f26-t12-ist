@@ -1263,7 +1263,6 @@ TEST(capture_refused_without_scene_or_fix) {
     CHECK(refused("no scene is selected"));
     g.aim(9, 9);
     CHECK(refused("no current position"));  // nothing tracked yet
-    s.track_t = 2.0;
     s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 2.0, 0, now()};  // a guess: every range rejected
     CHECK(refused("no accepted range"));
     // The hub's cycle counter and the fix's stamp freeze together when the hub
@@ -1332,21 +1331,17 @@ TEST(track_event_carries_the_accepted_range_count_and_a_run_starts_afresh) {
     Capture cap;
     auto g = guided(tmp);
     std::vector<std::pair<double, std::optional<int>>> seen;  // (t, n) per cycle with a position
-    double t_at_start = -1;
     g.s->on_track = [&](const TrackEvent& e) {
-        if (e.kind == TrackEvent::Kind::Start) t_at_start = g.s->track_t;
         if (e.kind == TrackEvent::Kind::Cycle && e.pos) seen.emplace_back(e.t, e.n);
     };
     g.run(2);
     CHECK(!seen.empty());
     for (auto& [t, n] : seen) CHECK_MSG(n && *n > 0 && *n <= 3, std::format("{} {}", t, n ? std::to_string(*n) : "none"));  // accepted ranges
-    CHECK(g.s->track_t > 1.0);
     seen.clear();
     each_cycle(g, [&](int c) {
         if (c == 5) g.hub->fail_rate = 1.0;  // every range lost: the filter still has a position
     });
     g.run(2);
-    CHECK(near_eq(t_at_start, 0.0));  // the earlier run's clock is gone
     bool guess = false;
     for (auto& [t, n] : seen) guess = guess || (n && *n == 0);
     CHECK(guess);
@@ -1371,7 +1366,6 @@ TEST(capture_stamps_an_unstamped_file) {
     s.scenes.set_target("act1", t);  // a hand-written file: targets, no frame
     s.scenes.select("act1");
     CHECK(!s.scenes.frame());
-    s.track_t = 1.0;
     s.last_fix[tag] = TagFix{{1.0, 1.0, 0.0}, 1.0, 2, now()};
     s.track_dim = 2;
     CHECK(capture_mark(s, tag));
@@ -1513,4 +1507,122 @@ TEST(no_field_calibration_gives_every_tag_the_lost_byte) {
     for (auto& [addr, b] : last) CHECK(b == 0xFF);
     for (auto& [when, line] : link->guides) CHECK(line.ends_with(" ff"));
     CHECK(link->guides.size() >= 2);
+}
+
+// ---- the final whole-branch review's fixes ----
+
+TEST(one_dimensional_run_gives_every_tag_the_lost_byte) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp, 1);
+    g.aim(1.0, 9.0);  // x is right, y is metres away: one dimension cannot tell
+    Session& s = *g.s;
+    GuideRun run;
+    s.last_fix[g.tag] = TagFix{{1.0, 0.0, 0.0}, 1.0, 2, now()};
+    run.step(s, g.tag, 1.0, 1, true);
+    CHECK(g.hub->guide_of(g.tag) == 0xFF);  // not 0x00: dark means on the mark
+    CHECK(run.placing(s, g.tag));
+    run.step(s, g.tag, 1.1, 2, true);  // the same fix in two dimensions is a real push
+    CHECK(g.hub->guide_of(g.tag) != 0xFF && g.hub->guide_of(g.tag) != 0x00);
+    // And through a whole run: --dim 1 never sends the dark byte for a mark it cannot judge.
+    TempDir tmp2;
+    auto h = guided(tmp2, 1);
+    h.aim(h.where()[0], h.where()[1] + 5.0);
+    cmd_track(*h.s, args("track", [&](Args& a) {
+                  a.seconds = 2;
+                  a.anchor = h.anchors;
+                  a.dim = 1;
+              }));
+    CHECK(h.link->guides.size() >= 1);
+    for (auto& [when, line] : h.link->guides) CHECK(line.ends_with(" ff"));
+}
+
+TEST(failed_scenes_write_is_not_a_recorded_mark) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp, 1);
+    Session& s = *g.s;
+    s.scenes.select("");
+    s.scenes.add_scene("act1");
+    s.scenes.select("act1");
+    s.track_dim = 2;
+    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 1.0, 2, now()};
+    // scenes.json becomes something that cannot be replaced by a file.
+    fs::remove(tmp / "scenes.json");
+    fs::create_directory(tmp / "scenes.json");
+    std::vector<CaptureEvent> evs;
+    s.on_capture = [&](const CaptureEvent& e) { evs.push_back(e); };
+    CHECK(!capture_mark(s, g.tag));
+    CHECK(evs.size() == 1 && !evs[0].ok && contains(evs[0].why, "could not be saved"));
+    CHECK(!s.scenes.target_for("act1", g.hwid));  // not in memory either: the file is the truth
+    CHECK(!contains(cap.out(), "mark recorded"));
+    CHECK(s.marked_left.empty());
+    CHECK(!fs::exists(tmp / "scenes.json.tmp"));
+}
+
+TEST(window_capture_obeys_the_mark_mode) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp, 1);
+    g.aim(9, 9, 0.1);
+    Session& s = *g.s;
+    s.track_dim = 2;
+    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 1.0, 2, now()};
+    std::vector<CaptureEvent> evs;
+    s.on_capture = [&](const CaptureEvent& e) { evs.push_back(e); };
+    s.mark_mode = MarkMode::Track;
+    s.request_capture(g.tag);
+    s.run_capture_requests();
+    CHECK(evs.size() == 1 && !evs[0].ok && contains(evs[0].why, "Record"));
+    auto t = s.scenes.target_for("act1", g.hwid);
+    CHECK(t && near_eq(t->x, 9) && near_eq(t->y, 9));  // the mark stands
+    s.mark_mode = MarkMode::Record;
+    s.request_capture(g.tag);
+    s.run_capture_requests();
+    t = s.scenes.target_for("act1", g.hwid);
+    CHECK(evs.size() == 2 && evs[1].ok && t && near_eq(t->x, 1.0));
+}
+
+TEST(non_finite_fix_is_lost_and_never_recorded) {
+    TempDir tmp;
+    Capture cap;
+    double nan = std::numeric_limits<double>::quiet_NaN();
+    CHECK(!fix_trusted(TagFix{{nan, 1.0, 0.0}, 1.0, 2}, 1.0, 0.5));
+    CHECK(!fix_trusted(TagFix{{1.0, nan, 0.0}, 1.0, 2}, 1.0, 0.5));
+    CHECK(!fix_trusted(TagFix{{std::numeric_limits<double>::infinity(), 1.0, 0.0}, 1.0, 2}, 1.0, 0.5));
+    AxisState st;
+    CHECK(guide_byte(nan, 0.0, 0.05, st) == GUIDE_LOST);
+    auto g = guided(tmp, 1);
+    g.aim(1, 1);
+    Session& s = *g.s;
+    GuideRun run;
+    s.last_fix[g.tag] = TagFix{{nan, 1.0, 0.0}, 1.0, 2, now()};
+    run.step(s, g.tag, 1.0, 2, true);
+    CHECK(g.hub->guide_of(g.tag) == 0xFF);
+    s.track_dim = 2;
+    CHECK(!capture_mark(s, g.tag));
+    SceneStore again;
+    again.load(tmp / "scenes.json");
+    CHECK(again.loaded());  // the file is still readable
+}
+
+TEST(uncorrected_run_warns_and_refuses_capture) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp, 1);
+    g.aim(9, 9);
+    cmd_track(*g.s, args("track", [&](Args& a) {
+                  a.seconds = 2;
+                  a.anchor = g.anchors;
+                  a.cal = "off";
+              }));
+    CHECK(contains(cap.err(), "guidance and captures in this run use positions WITHOUT"));
+    Session& s = *g.s;
+    s.track_dim = 2;
+    s.track_uncorrected = true;
+    s.last_fix[g.tag] = TagFix{{1.0, 1.0, 0.0}, 1.0, 2, now()};
+    CHECK(!capture_mark(s, g.tag));
+    CHECK(contains(cap.err(), "WITHOUT the calibration corrections"));
+    auto t = s.scenes.target_for("act1", g.hwid);
+    CHECK(t && near_eq(t->x, 9));
 }

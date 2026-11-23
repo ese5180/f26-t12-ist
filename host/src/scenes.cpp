@@ -41,6 +41,7 @@ static unsigned axis_rate(double err, double tol, bool& lit, bool seeded) {
 
 uint8_t guide_byte(double err_x, double err_y, double tolerance, AxisState& st) {
     const double tol = clamp_tolerance(tolerance);
+    if (!std::isfinite(err_x) || !std::isfinite(err_y)) return GUIDE_LOST;  // NaN would read as a medium push
     const unsigned rx = axis_rate(err_x, tol, st.lit_x, st.seeded);
     const unsigned ry = axis_rate(err_y, tol, st.lit_y, st.seeded);
     st.seeded = true;
@@ -151,8 +152,8 @@ void SceneStore::load(const fs::path& p, const DeviceRegistry* devices) {
     }
 }
 
-void SceneStore::save_() const {
-    if (!loaded_ || path_.empty()) return;
+bool SceneStore::save_() const {
+    if (!loaded_ || path_.empty()) return true;
     Json j = Json::object();
     j["version"] = 1;
     if (selected_) j["selected"] = *selected_;
@@ -185,7 +186,7 @@ void SceneStore::save_() const {
         sa.push_back(sj);
     }
     j["scenes"] = sa;
-    write_file_atomic(path_, j.dump(2));
+    return write_file_atomic(path_, j.dump(2));
 }
 
 void SceneStore::save() const {
@@ -273,12 +274,16 @@ void SceneStore::set_target(const std::string& scene, const Target& t_) {
         scenes_.push_back({scene, {}});
         s = scenes_.end() - 1;
     }
+    const std::vector<Scene> before = scenes_;
     auto old = std::find_if(s->targets.begin(), s->targets.end(), [&](const Target& o) { return o.hwid == t.hwid; });
     if (old != s->targets.end())
         *old = t;
     else
         s->targets.push_back(t);
-    save_();
+    if (!save_()) {
+        scenes_ = before;  // what is not in the file is not a mark
+        throw Abort(std::format("the scenes file {} could not be written", path_.string()));
+    }
 }
 
 void SceneStore::clear_target(const std::string& scene, const std::string& hwid) {

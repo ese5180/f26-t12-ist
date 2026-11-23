@@ -63,10 +63,13 @@ bool on_mark(double err_x, double err_y, double tolerance);
 //   bits 2-3 led1_green push upstage   (x error positive)
 //   bits 4-5 led2_red   push stage right (y error negative)
 //   bits 6-7 led3_blue  push stage left  (y error positive)
-// An axis inside the tolerance is dark; 0x00 is on the mark. Hysteresis: a lit
-// axis goes dark below the tolerance and a dark one lights again only at 1.5x
-// it. `st` carries that between cycles; a fresh one is seeded on its first
-// call (lit exactly when outside the box), so dark always means on the mark; `tolerance` goes through clamp_tolerance.
+// 0x00 means every axis is currently dark: on the mark, or inside the re-light
+// band after being on it. It is not the on-mark test: call on_mark for that.
+// Hysteresis: a lit axis goes dark below the tolerance and a dark one lights
+// again only at 1.5x it. `st` carries that between cycles; a fresh one is
+// seeded on its first call (lit exactly when outside the box). `tolerance`
+// goes through clamp_tolerance. The errors must be finite; a non-finite one
+// gives GUIDE_LOST, never a dark byte.
 uint8_t guide_byte(double err_x, double err_y, double tolerance, AxisState& st);
 
 struct Target {
@@ -101,7 +104,7 @@ public:
     // store unloaded (loaded() false), after which save() writes nothing. With
     // `devices`, targets that carry only a name are resolved through it.
     void load(const std::filesystem::path& p, const DeviceRegistry* devices = nullptr);
-    void save() const;  // atomic, to the path it was loaded from
+    void save() const;  // atomic, to the path it was loaded from; a failed write is warned about
     bool loaded() const;
     const std::filesystem::path& path() const { return path_; }
 
@@ -124,7 +127,8 @@ public:
     void rename_scene(const std::string& from, const std::string& to);
     void delete_scene(const std::string& scene);
     // Adds the scene when new; replaces the tag's target when it has one.
-    // Throws Abort for an empty hwid (it would overwrite an unresolved target).
+    // Throws Abort for an empty hwid (it would overwrite an unresolved target),
+    // and when the file cannot be written (the store is then left as it was).
     void set_target(const std::string& scene, const Target& t);
     // Does nothing for an empty hwid (the unresolved targets are not addressable).
     void clear_target(const std::string& scene, const std::string& hwid);
@@ -144,7 +148,7 @@ public:
     void set_direction_labels(const std::array<std::string, 4>& labels);
 
 private:
-    void save_() const;
+    bool save_() const;  // false when the file could not be written (true when there is nothing to write)
     void warn_(const std::string& msg);
     mutable std::mutex mu_;
     std::filesystem::path path_;

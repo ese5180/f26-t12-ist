@@ -258,9 +258,13 @@ bool write_file_atomic(const std::filesystem::path& path, const std::string& tex
         f << text;
         f.flush();
         if (!f) {
+            f.close();
+            std::error_code rm;
+            if (fs::is_regular_file(tmp, rm)) fs::remove(tmp, rm);  // our half-written scratch, not someone's folder
             warn(std::format("cannot write {}", tmp.string()));
             return false;
         }
+        f.close();
     }
     fs::rename(tmp, path, ec);
     if (ec) {

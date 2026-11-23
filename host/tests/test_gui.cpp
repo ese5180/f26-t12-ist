@@ -350,6 +350,7 @@ TEST(gui_scene_selection_updates_the_snapshot) {
     CHECK(!g.c.new_scene("act1") && !g.c.new_scene("act2"));
     CHECK(g.c.new_scene("act1").has_value());  // a duplicate is refused, with the reason
     CHECK(!g.c.select_scene("act1"));
+    g.c.set_mark_mode(MarkMode::Record);  // Capture obeys the mode, as the tag's button does
     g.c.capture(g.tag);
     CHECK(wait_for([&] { return g.c.snapshot().targets.count(g.hwid) > 0; }));
     s = g.c.snapshot();
@@ -427,6 +428,21 @@ TEST(gui_shows_a_moved_frame_while_a_scene_is_selected) {
     CHECK(g.c.snapshot().frame_warning.empty());
 }
 
+TEST(gui_checks_the_layout_time_of_a_selected_scene_with_no_hub) {
+    TempDir tmp;
+    Capture cap;
+    std::ofstream(tmp.path() / "scenes.json", std::ios::binary)
+        << R"({"version": 1, "frame": {"cal_id": 1, "layout_time": "2020-01-01 00:00:00", "rms_m": 0.0},
+              "scenes": [{"name": "act1", "targets": []}]})";
+    std::ofstream(tmp.path() / "layout.json", std::ios::binary) << R"({"time": "2026-11-22 12:00:00", "dim": 2})";
+    Controller c(tmp.path());
+    CHECK(!c.snapshot().connected);
+    CHECK(!c.select_scene("act1"));
+    CHECK(contains(c.snapshot().frame_warning, "may have moved"));
+    CHECK(!c.select_scene(""));
+    CHECK(c.snapshot().frame_warning.empty());
+}
+
 TEST(gui_says_nothing_of_the_frame_for_an_unstamped_file) {
     TempDir tmp;
     Capture cap;
@@ -443,6 +459,7 @@ TEST(gui_capture_drops_a_pin_and_raises_a_banner) {
     Capture cap;
     Tracking g(tmp.path());
     CHECK(g.has_fix());
+    g.c.set_mark_mode(MarkMode::Record);
     // No scene is selected: refused, and the banner says so in its own colour.
     g.c.capture(g.tag);
     CHECK(wait_for([&] { return g.c.snapshot().banner.has_value(); }));
@@ -461,6 +478,19 @@ TEST(gui_capture_drops_a_pin_and_raises_a_banner) {
     CHECK(contains(log_text(g.c), "mark recorded"));
 }
 
+TEST(gui_capture_in_track_mode_is_refused_and_leaves_the_mark) {
+    TempDir tmp;
+    Capture cap;
+    Tracking g(tmp.path());
+    CHECK(g.has_fix());
+    CHECK(!g.c.new_scene("act1") && !g.c.select_scene("act1"));
+    CHECK(g.c.snapshot().mark_mode == MarkMode::Track);
+    g.c.capture(g.tag);
+    CHECK(wait_for([&] { return g.c.snapshot().banner.has_value(); }));
+    Snapshot s = g.c.snapshot();
+    CHECK(!s.banner->ok && contains(s.banner->text, "Record") && s.pins.empty() && s.targets.empty());
+}
+
 TEST(gui_pins_and_banners_expire) {
     TempDir tmp;
     Capture cap;
@@ -469,6 +499,7 @@ TEST(gui_pins_and_banners_expire) {
     g.c.banner_lifetime = 0.2;
     CHECK(g.has_fix());
     CHECK(!g.c.new_scene("act1") && !g.c.select_scene("act1"));
+    g.c.set_mark_mode(MarkMode::Record);
     g.c.capture(g.tag);
     CHECK(wait_for([&] { return !g.c.snapshot().pins.empty(); }, 5));
     CHECK(g.c.snapshot().pins.size() == 1);
@@ -521,7 +552,9 @@ TEST(gui_on_mark_uses_the_box_test) {
     // No trusted fix: nobody knows. One dimension cannot see y.
     auto none = target_view(t, std::nullopt, 2);
     CHECK(!none.seen && !none.on_mark);
-    CHECK(target_view(t, Vec3{0.99, 5, 0}, 1).on_mark);
+    // One dimension cannot see y: it does not call that "on the mark" (the LEDs show lost).
+    auto flat = target_view(t, Vec3{0.99, 5, 0}, 1);
+    CHECK(!flat.seen && !flat.on_mark);
     // A tolerance of nothing is the default, as for the tag.
     t.tolerance = 0;
     CHECK(near(target_view(t, Vec3{1, 1, 0}, 2).tolerance, DEFAULT_TOLERANCE_M));

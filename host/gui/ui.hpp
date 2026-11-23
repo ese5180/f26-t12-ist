@@ -47,6 +47,7 @@ private:
     void tags(const Snapshot& s);
     void console(const Snapshot& s);
 
+    void capture_banner(const Snapshot& s);
     void draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Snapshot& s);
     void run(const std::string& line);
     std::string display_name(const Snapshot& s, int addr) const;
