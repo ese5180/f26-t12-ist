@@ -136,7 +136,10 @@ static int cmd_uwb_sleeptest(const struct shell *sh, size_t argc, char **argv)
 #endif
 
 #if defined(CONFIG_TWR_GUIDE)
-/* `uwb guide <byte>`: render a guidance state on the LEDs by hand. */
+/* `uwb guide <byte>`: render a guidance state on the LEDs by hand. Debug only:
+ * it has no timeout of its own, so the pattern stays lit until the next
+ * guidance byte or the end of a tracking session.
+ */
 static int cmd_uwb_guide(const struct shell *sh, size_t argc, char **argv)
 {
 	char *end;
@@ -155,7 +158,7 @@ static int cmd_uwb_guide(const struct shell *sh, size_t argc, char **argv)
 SHELL_STATIC_SUBCMD_SET_CREATE(uwb_cmds,
 	SHELL_CMD_ARG(id, NULL, "Print this board's @I identity line", cmd_uwb_id, 1, 0),
 #if defined(CONFIG_TWR_GUIDE)
-	SHELL_CMD_ARG(guide, NULL, "<byte>: show an LED guidance state", cmd_uwb_guide, 2, 0),
+	SHELL_CMD_ARG(guide, NULL, "<byte>: debug only, show an LED state (no dark timeout)", cmd_uwb_guide, 2, 0),
 #endif
 #if defined(CONFIG_TWR_LP_DW_SLEEP)
 	SHELL_CMD_ARG(lp, NULL, "Low-power counters (@L lp ...)", cmd_uwb_lp, 1, 0),

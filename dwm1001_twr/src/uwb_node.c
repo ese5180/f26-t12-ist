@@ -855,25 +855,35 @@ static bool tag_lp = true;
  */
 #define GUIDE_DARK_MS 2500
 
-static atomic_t guide_last_ms;
+/* guide_lock makes "stamp + leds_set" (radio thread) and "age check + leds_off"
+ * (workqueue) each atomic against the other, so a stale check can never
+ * darken the LEDs after a fresh byte was shown: dark must not be wrong.
+ */
+static struct k_spinlock guide_lock;
+static uint32_t guide_last_ms;
 static void guide_dark_fn(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(guide_dark_work, guide_dark_fn);
 
 static void guide_dark_fn(struct k_work *w)
 {
-	uint32_t age = k_uptime_get_32() - (uint32_t)atomic_get(&guide_last_ms);
+	k_spinlock_key_t key = k_spin_lock(&guide_lock);
+	uint32_t age = k_uptime_get_32() - guide_last_ms;
 
 	if (age >= GUIDE_DARK_MS) {
 		leds_off();
 	} else {
 		k_work_reschedule(&guide_dark_work, K_MSEC(GUIDE_DARK_MS - age));
 	}
+	k_spin_unlock(&guide_lock, key);
 }
 
 static void guide_apply(uint8_t state)
 {
-	atomic_set(&guide_last_ms, (atomic_val_t)k_uptime_get_32());
+	k_spinlock_key_t key = k_spin_lock(&guide_lock);
+
+	guide_last_ms = k_uptime_get_32();
 	leds_set(state);
+	k_spin_unlock(&guide_lock, key);
 	k_work_reschedule(&guide_dark_work, K_MSEC(GUIDE_DARK_MS));
 }
 
