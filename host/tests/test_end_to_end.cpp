@@ -1218,6 +1218,37 @@ TEST(capture_in_track_mode_changes_nothing) {
     for (auto& [when, line] : g.link->guides) CHECK(!line.ends_with(" fe"));
 }
 
+TEST(track_record_is_restored_only_if_still_armed) {
+    TempDir tmp;
+    Capture cap;
+    auto g = guided(tmp);
+    // --record arms the run and puts the mode back afterwards ...
+    auto run = [&] {
+        cmd_track(*g.s, args("track", [&](Args& a) {
+                      a.seconds = 2;
+                      a.anchor = g.anchors;
+                      a.record = true;
+                  }));
+    };
+    int seen = 0;
+    g.s->on_message = [&](const Message&) { seen += g.s->mark_mode == MarkMode::Record; };
+    run();
+    CHECK(seen > 0 && g.s->mark_mode == MarkMode::Track);
+    // ... but not over a switch to Track made mid-run (the window's switch): that choice stands.
+    g.s->mark_mode = MarkMode::Record;  // armed beforehand, then disarmed by the operator mid-run
+    int n = 0;
+    g.s->on_message = [&](const Message&) {
+        if (++n == 10) g.s->mark_mode = MarkMode::Track;
+    };
+    run();
+    CHECK(n > 10 && g.s->mark_mode == MarkMode::Track);
+    // And with Record armed beforehand and left alone, it stays Record.
+    g.s->mark_mode = MarkMode::Record;
+    g.s->on_message = {};
+    run();
+    CHECK(g.s->mark_mode == MarkMode::Record);
+}
+
 TEST(capture_refused_without_scene_or_fix) {
     TempDir tmp;
     Capture cap;

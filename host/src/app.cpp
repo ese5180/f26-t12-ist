@@ -1543,12 +1543,14 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     if (tags.empty()) throw Abort("no tag identified");
     if (s.anchors().empty()) throw Abort("no anchor identified: one hub, one anchor and one tag are the minimum");
     // --record belongs to this run: armed only now that it is going ahead, and put back on every way out
-    // (Ctrl+C, an error, the end). Only the console's `record on|off` changes the mode between runs.
+    // (Ctrl+C, an error, the end) -- but only if the mode is still the one this run armed. Someone who
+    // switched it to Track mid-run (the window's switch) keeps what they chose.
     struct ModeScope {
         Session& s;
         std::optional<MarkMode> before;
         ~ModeScope() {
-            if (before) s.mark_mode = *before;
+            MarkMode armed = MarkMode::Record;
+            if (before) s.mark_mode.compare_exchange_strong(armed, *before);
         }
     } mode_scope{s, std::nullopt};
     if (args.record) {
@@ -1626,6 +1628,7 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
             for (auto t : tags) trackers[v].emplace(t->addr, Tracker(dim, args.tag_z, !args.no_ekf));
     s.last_fix.clear();
     s.marked_left.clear();
+    s.run_capture_requests();  // a press left from before this run is refused now, not written into it
     s.track_t = 0;
     s.track_dim = dim;
     if (s.on_track) {

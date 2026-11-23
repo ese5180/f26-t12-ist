@@ -1001,7 +1001,7 @@ void App::draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Sna
         }
         for (auto& [a, t] : s.tags)
             for (auto& p : t.trail) pts.push_back(p);
-        for (auto& [a, tv] : s.targets) pts.push_back({tv.x, tv.y, 0});
+        for (auto& [h, tv] : s.targets) pts.push_back({tv.x, tv.y, 0});
         // at least a 4 m square around the origin
         for (double x : {-1.0, 3.0})
             for (double y : {-1.0, 3.0}) pts.push_back({x, y, 0});
@@ -1104,7 +1104,8 @@ void App::draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Sna
     // ---- the selected scene: each tag's mark as a tolerance box, and a line to it ----
     // A box, not a ring: on the mark is a test per axis (on_mark), so a circle would
     // disagree with the tag and the tick at the corners.
-    for (auto& [a, tv] : s.targets) {
+    for (auto& [hwid, tv] : s.targets) {
+        int a = tv.addr;  // -1: the tag is not here; its mark is greyed
         bool live = tv.seen;
         ImU32 col = tv.on_mark ? C_ONMARK : live ? C_TARGET : IM_COL32(130, 130, 130, 255);
         double tol = tv.tolerance;
@@ -1112,7 +1113,7 @@ void App::draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Sna
                        V(view_.to_screen(tv.x + tol, tv.y + tol, 0)), V(view_.to_screen(tv.x - tol, tv.y + tol, 0))};
         ImVec2 c = V(view_.to_screen(tv.x, tv.y, 0));
         auto t = s.tags.find(a);
-        if (t != s.tags.end() && t->second.pos && now() - t->second.wall < 3) {
+        if (tv.present && t != s.tags.end() && t->second.pos && now() - t->second.wall < 3) {
             const Vec3& p = *t->second.pos;
             ImVec2 g = V(view_.to_screen(p[0], p[1], 0));  // the tag's place on the floor
             dl->AddLine(g, c, with_alpha(col, 200), S(1.5f));
@@ -1128,7 +1129,7 @@ void App::draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Sna
         dl->AddPolyline(q, 4, col, ImDrawFlags_Closed, S(2));
         dl->AddLine({c.x - S(4), c.y}, {c.x + S(4), c.y}, col, S(1.5f));  // the centre, for a box too small to see
         dl->AddLine({c.x, c.y - S(4)}, {c.x, c.y + S(4)}, col, S(1.5f));
-        if (show_labels_) dl->AddText({c.x + S(8), c.y + S(4)}, col, ("mark " + display_name(s, a)).c_str());
+        if (show_labels_) dl->AddText({c.x + S(8), c.y + S(4)}, col, ("mark " + (tv.present ? display_name(s, a) : tv.name)).c_str());
     }
 
     // ---- capture pins: a magenta map pin with a ripple, for a few seconds ----
@@ -1335,7 +1336,13 @@ void App::scenes(const Snapshot& s) {
     ImGui::Spacing();
 
     // ---- the scene list ----
-    if (ImGui::BeginListBox("##scenes", {full, S(86)})) {
+    if (!s.scenes_loaded) {
+        // scenes.json could not be read: nothing listed here would reach the disk.
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(V_RED, "scenes.json could not be read, so it is left alone and scenes cannot be "
+                                  "changed. Fix the file, then reconnect or restart.");
+        ImGui::PopTextWrapPos();
+    } else if (ImGui::BeginListBox("##scenes", {full, S(86)})) {
         if (ImGui::Selectable("(no scene)", s.selected_scene.empty()) && !s.selected_scene.empty())
             scene_msg_ = ctl_->select_scene("").value_or("");
         for (auto& n : s.scene_names)
@@ -1343,9 +1350,9 @@ void App::scenes(const Snapshot& s) {
                 scene_msg_ = ctl_->select_scene(n).value_or("");
         ImGui::EndListBox();
     }
-    bool have = !s.selected_scene.empty();
+    bool have = !s.selected_scene.empty() && s.scenes_loaded;
     float third = (full - 2 * gap) / 3;
-    if (ImGui::Button("New", {third, 0})) {
+    if (button("New", s.scenes_loaded, {third, 0})) {
         scene_buf_.clear();
         ImGui::OpenPopup("new scene");
     }
@@ -1392,72 +1399,83 @@ void App::scenes(const Snapshot& s) {
         ImGui::PopTextWrapPos();
     }
 
-    // ---- one row per tag ----
+    // ---- one row per tag, then one per mark whose tag is not here ----
     ImGui::Spacing();
     std::vector<const Board*> tagsv;
     for (auto& b : s.roster)
         if (b.role == "tag") tagsv.push_back(&b);
-    std::sort(tagsv.begin(), tagsv.end(), [](auto a, auto b) { return a->addr < b->addr; });
-    if (tagsv.empty()) ImGui::TextDisabled("No tags identified yet.");
+    std::sort(tagsv.begin(), tagsv.end(), [](auto x, auto y) { return x->addr < y->addr; });
+    if (tagsv.empty() && s.targets.empty()) ImGui::TextDisabled("No tags identified yet.");
     // The four labels name the way to push: +x, -x, +y, -y (the LEDs' order).
     const auto& dl = s.direction_labels;
-    for (auto b : tagsv) {
-        ImGui::PushID(b->addr);
-        auto tv = s.targets.find(b->addr);
-        bool has = tv != s.targets.end();
+    const ImU32 grey = IM_COL32(130, 130, 130, 255);
+    auto row = [&](const std::string& label, int addr, const std::string& hwid, const TargetView* tv) {
+        bool has = tv != nullptr;
+        bool here = addr >= 0;
+        ImGui::PushID(hwid.empty() ? std::to_string(addr).c_str() : hwid.c_str());
         // the tick: a check on the mark, a hollow ring while placing, a dash with no mark
         {
             ImDrawList* d = ImGui::GetWindowDrawList();
             ImVec2 p = ImGui::GetCursorScreenPos();
             float h = ImGui::GetTextLineHeight();
             ImVec2 c{p.x + h * 0.5f, p.y + h * 0.55f};
-            if (has && tv->second.on_mark) {  // on_mark(), the tag's own box test: never a guide byte of 0
+            if (has && tv->on_mark) {  // on_mark(), the tag's own box test: never a guide byte of 0
                 d->AddCircleFilled(c, h * 0.48f, C_ONMARK);
                 d->AddLine({c.x - h * 0.24f, c.y}, {c.x - h * 0.05f, c.y + h * 0.2f}, IM_COL32(10, 40, 10, 255), S(2.5f));
                 d->AddLine({c.x - h * 0.05f, c.y + h * 0.2f}, {c.x + h * 0.28f, c.y - h * 0.2f}, IM_COL32(10, 40, 10, 255), S(2.5f));
             } else if (has) {
-                d->AddCircle(c, h * 0.45f, tv->second.seen ? C_TARGET : IM_COL32(130, 130, 130, 255), 0, S(2));
+                d->AddCircle(c, h * 0.45f, tv->seen ? C_TARGET : grey, 0, S(2));
             } else {
-                d->AddLine({c.x - h * 0.25f, c.y}, {c.x + h * 0.25f, c.y}, IM_COL32(130, 130, 130, 255), S(2));
+                d->AddLine({c.x - h * 0.25f, c.y}, {c.x + h * 0.25f, c.y}, grey, S(2));
             }
             ImGui::Dummy({h * 1.1f, h});
             ImGui::SameLine();
         }
-        ImGui::TextUnformatted(display_name(s, b->addr).c_str());
+        if (here)
+            ImGui::TextUnformatted(label.c_str());
+        else
+            ImGui::TextDisabled("%s", label.c_str());
         float bw = S(70);
-        ImGui::SameLine(full - 2 * bw - gap + ImGui::GetStyle().WindowPadding.x * 0.0f);
-        if (button("Capture", s.connected, {bw, 0})) ctl_->capture(b->addr);
+        ImGui::SameLine(full - 2 * bw - gap);
+        if (button("Capture", s.connected && here, {bw, 0})) ctl_->capture(addr);
         if (ImGui::BeginItemTooltip()) {
             ImGui::TextUnformatted("Record where the tag stands now as its mark, as its button does in Record mode.");
             ImGui::EndTooltip();
         }
         ImGui::SameLine();
-        if (button("Clear", has, {bw, 0})) scene_msg_ = ctl_->clear_target(b->addr).value_or("");
+        if (button("Clear", has && !hwid.empty(), {bw, 0})) scene_msg_ = ctl_->clear_target(hwid).value_or("");
         if (has) {
-            const TargetView& t = tv->second;
+            const TargetView& t = *tv;
             ImGui::TextDisabled("   mark x %.2f  y %.2f m  (+-%.0f cm)", t.x, t.y, t.tolerance * 100);
-            auto fix = s.fix_pos(b->addr, now());
-            if (!t.seen || !fix) {
+            if (!here) {
+                ImGui::TextColored(V_GREY, "   not here: its mark is kept");
+            } else if (!t.seen) {
                 ImGui::TextColored(V_GREY, "   no position to measure by");
             } else if (t.on_mark) {
                 ImGui::TextColored(V_GREEN, "   on the mark");
             } else {
-                double ex = t.x - (*fix)[0], ey = s.dim >= 2 ? t.y - (*fix)[1] : 0.0;
+                // The error the snapshot measured (target minus fix), the same one the tick used.
                 std::string push;
                 auto axis = [&](double e, const std::string& pos_label, const std::string& neg_label) {
                     if (!push.empty()) push += ",  ";
                     push += std::format("{} {:.2f} m", e >= 0 ? pos_label : neg_label, std::abs(e));
                 };
-                bool x_out = std::abs(ex) > t.tolerance, y_out = std::abs(ey) > t.tolerance;
-                if (x_out || !y_out) axis(ex, dl[0], dl[1]);
-                if (y_out || !x_out) axis(ey, dl[2], dl[3]);
+                bool x_out = std::abs(t.ex) > t.tolerance, y_out = std::abs(t.ey) > t.tolerance;
+                if (x_out || !y_out) axis(t.ex, dl[0], dl[1]);
+                if (y_out || !x_out) axis(t.ey, dl[2], dl[3]);
                 ImGui::TextColored(V_YELLOW, "   push %s", push.c_str());
             }
         } else {
             ImGui::TextDisabled("   no mark in this scene");
         }
         ImGui::PopID();
+    };
+    for (auto b : tagsv) {
+        auto it = s.targets.find(b->hwid);
+        row(display_name(s, b->addr), b->addr, b->hwid, it != s.targets.end() ? &it->second : nullptr);
     }
+    for (auto& [hwid, t] : s.targets)
+        if (!t.present) row(t.name.empty() ? hwid : t.name, -1, hwid, &t);
 
     // ---- the four direction labels ----
     if (ImGui::TreeNode("Direction labels")) {
@@ -1483,7 +1501,7 @@ void App::scenes(const Snapshot& s) {
                 dir_active_ = false;  // an empty label names no direction: put the old ones back
             } else {
                 for (auto& l : dir_buf_) l = trim(l);
-                ctl_->set_direction_labels(dir_buf_);
+                scene_msg_ = ctl_->set_direction_labels(dir_buf_).value_or("");
             }
         }
         ImGui::TextDisabled("Stored in scenes.json. Used for the push hints here.");

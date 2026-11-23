@@ -23,6 +23,8 @@
 
 namespace ist::gui {
 
+constexpr size_t MAX_PINS = 64;  // pins kept at most, whatever their lifetime
+
 namespace fs = std::filesystem;
 
 // ---- the log pane ----
@@ -111,6 +113,14 @@ struct TargetView {
     double x = 0, y = 0, tolerance = DEFAULT_TOLERANCE_M;
     bool on_mark = false;  // the tag's own test (on_mark), from a trusted fix
     bool seen = false;     // there is a trusted fix to measure by; otherwise nobody knows
+    // The push vector, target minus fix (the LEDs' error); only meaningful when seen. Computed
+    // once, from the same fix as on_mark, so the tick and the text cannot disagree.
+    double ex = 0, ey = 0;
+    // The tag itself: in the roster of the connected hub (an absent one is a prop not on stage
+    // yet; it keeps its mark and shows greyed), its address then, and the name the file carries.
+    bool present = false;
+    int addr = -1;
+    std::string name;
 };
 
 // A captured point, drawn on the map for a few seconds.
@@ -127,7 +137,7 @@ struct Banner {
     unsigned seq = 0;    // changes with every capture, so the window can chime once
 };
 
-// The tick and the offset for one tag. `fix` is a trusted position (Snapshot::fix_pos)
+// The tick and the offset for one target. `fix` is a trusted position (Snapshot::fix_pos)
 // or nothing. The error is target minus fix and the test is on_mark's box, as on the
 // tag; one dimension cannot see y.
 TargetView target_view(const Target& t, const std::optional<Vec3>& fix, int dim);
@@ -172,13 +182,16 @@ struct Snapshot {
     std::string last_error;
     fs::path run_dir;
 
-    // Scenes: the names, the selected one's marks by tag address (a tag in the
-    // roster with a target there), what the tag's button does, the capture pins
-    // and banner still on show, and the four direction labels.
+    // Scenes: the names, the selected one's marks by hardware ID (every target
+    // with one, whether or not its tag is present), what the tag's button does,
+    // the capture pins and banner still on show, and the four direction labels.
+    // scenes_loaded false: scenes.json could not be read, so nothing can be
+    // saved; the panel says so instead of listing scenes that exist nowhere.
+    bool scenes_loaded = true;
     std::vector<std::string> scene_names;
     std::string selected_scene;
     MarkMode mark_mode = MarkMode::Track;
-    std::map<int, TargetView> targets;
+    std::map<std::string, TargetView> targets;
     std::deque<CapturePin> pins;
     std::optional<Banner> banner;
     std::array<std::string, 4> direction_labels{"upstage", "downstage", "stage left", "stage right"};
@@ -226,8 +239,8 @@ public:
     std::optional<std::string> rename_scene(const std::string& from, const std::string& to);
     std::optional<std::string> delete_scene(const std::string& name);
     std::optional<std::string> select_scene(const std::string& name);  // "": none
-    std::optional<std::string> clear_target(int tag);
-    void set_direction_labels(const std::array<std::string, 4>& labels);
+    std::optional<std::string> clear_target(const std::string& hwid);
+    std::optional<std::string> set_direction_labels(const std::array<std::string, 4>& labels);
     // What the tag's button does: record a mark, or not. Takes effect at once on
     // a running track (the session's mode is atomic), and sticks across connects.
     void set_mark_mode(MarkMode mode);
@@ -252,6 +265,8 @@ private:
     void teardown();
     DeviceRegistry& registry();
     SceneStore& scene_store();  // the session's, or the file's while not connected; mu_ held
+    std::optional<std::string> scenes_unwritable();  // why scenes cannot be changed, mu_ held
+    void expire_locked(double t) const;
     void banner_locked(std::string text, bool ok);
 
     fs::path out_;
@@ -266,7 +281,7 @@ private:
     std::deque<std::pair<std::string, std::function<void()>>> jobs_;
     bool quit_ = false;
     bool running_ = false;
-    Snapshot snap_;
+    mutable Snapshot snap_;  // mutable: snapshot() expires the pins and banner in it
     std::shared_ptr<Link> link_;
     std::unique_ptr<Session> session_;
     DeviceRegistry offline_;  // the device list while not connected

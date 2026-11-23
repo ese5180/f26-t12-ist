@@ -217,7 +217,13 @@ bool Controller::wait_idle(double timeout) {
 void Controller::stop() {
     std::lock_guard lk(mu_);
     jobs_.clear();
+    // The clear may have dropped a posted capture drain; put one back so a press is still answered.
+    if (session_)
+        jobs_.emplace_back("capture", [this] {
+            if (session_) session_->run_capture_requests();
+        });
     if (running_) raise_interrupt();
+    cv_.notify_all();
 }
 
 DeviceRegistry& Controller::registry() { return session_ ? session_->devices : offline_; }
@@ -343,8 +349,9 @@ void Controller::attach(Session& s) {
     s.on_capture = [this](const CaptureEvent& ev) {
         std::lock_guard lk(mu_);
         if (ev.ok) {
+            expire_locked(now());
             snap_.pins.push_back({ev.x, ev.y, now(), ev.who});
-            while (snap_.pins.size() > 64) snap_.pins.pop_front();
+            while (snap_.pins.size() > MAX_PINS) snap_.pins.pop_front();
             banner_locked(std::format("MARK RECORDED   {}   x {:.2f}  y {:.2f} m   scene {}", ev.who, ev.x, ev.y,
                                       ev.scene),
                           true);
@@ -352,6 +359,11 @@ void Controller::attach(Session& s) {
             banner_locked(std::format("NOT RECORDED   {}: {}", ev.who, ev.why), false);
         }
     };
+}
+
+void Controller::expire_locked(double t) const {
+    while (!snap_.pins.empty() && t - snap_.pins.front().wall > pin_lifetime) snap_.pins.pop_front();
+    if (snap_.banner && t - snap_.banner->wall > banner_lifetime) snap_.banner.reset();
 }
 
 void Controller::banner_locked(std::string text, bool ok) {
@@ -405,6 +417,7 @@ void Controller::teardown() {
         if (!was && !s) return;
     }
     if (s) {
+        s->run_capture_requests();  // a press still waiting is refused (no fix now), not left for a later run
         s->on_message = {};
         s->on_roster = {};
         s->on_track = {};
@@ -549,6 +562,8 @@ TargetView target_view(const Target& t, const std::optional<Vec3>& fix, int dim)
     v.seen = true;
     double ex = t.x - (*fix)[0];  // target minus fix, as the LEDs see it
     double ey = dim >= 2 ? t.y - (*fix)[1] : 0.0;
+    v.ex = ex;
+    v.ey = ey;
     v.on_mark = on_mark(ex, ey, v.tolerance);
     return v;
 }
@@ -608,18 +623,26 @@ static std::optional<std::string> scene_error(const std::function<void()>& chang
     return std::nullopt;
 }
 
+std::optional<std::string> Controller::scenes_unwritable() {
+    if (scene_store().loaded()) return std::nullopt;
+    return std::format("{} could not be read, so it is left alone: fix it first", scene_store().path().string());
+}
+
 std::optional<std::string> Controller::new_scene(const std::string& name) {
     std::lock_guard lk(mu_);
+    if (auto why = scenes_unwritable()) return why;
     return scene_error([&] { scene_store().add_scene(trim(name)); });
 }
 
 std::optional<std::string> Controller::rename_scene(const std::string& from, const std::string& to) {
     std::lock_guard lk(mu_);
+    if (auto why = scenes_unwritable()) return why;
     return scene_error([&] { scene_store().rename_scene(from, trim(to)); });
 }
 
 std::optional<std::string> Controller::delete_scene(const std::string& name) {
     std::lock_guard lk(mu_);
+    if (auto why = scenes_unwritable()) return why;
     return scene_error([&] { scene_store().delete_scene(name); });
 }
 
@@ -628,19 +651,19 @@ std::optional<std::string> Controller::select_scene(const std::string& name) {
     return scene_error([&] { scene_store().select(name); });
 }
 
-std::optional<std::string> Controller::clear_target(int tag) {
+std::optional<std::string> Controller::clear_target(const std::string& hwid) {
     std::lock_guard lk(mu_);
+    if (auto why = scenes_unwritable()) return why;
     SceneStore& st = scene_store();
     auto sel = st.selected();
     if (!sel) return "no scene is selected";
-    for (auto& b : snap_.roster)
-        if (b.addr == tag && !b.hwid.empty()) return scene_error([&] { st.clear_target(*sel, b.hwid); });
-    return "that tag is not in the roster";
+    return scene_error([&] { st.clear_target(*sel, hwid); });
 }
 
-void Controller::set_direction_labels(const std::array<std::string, 4>& labels) {
+std::optional<std::string> Controller::set_direction_labels(const std::array<std::string, 4>& labels) {
     std::lock_guard lk(mu_);
-    scene_store().set_direction_labels(labels);
+    if (auto why = scenes_unwritable()) return why;
+    return scene_error([&] { scene_store().set_direction_labels(labels); });
 }
 
 void Controller::set_mark_mode(MarkMode mode) {
@@ -655,7 +678,6 @@ void Controller::set_mark_mode(MarkMode mode) {
 }
 
 void Controller::capture(int tag) {
-    bool tracking;
     {
         std::lock_guard lk(mu_);
         if (!session_) {
@@ -663,13 +685,13 @@ void Controller::capture(int tag) {
             return;
         }
         session_->request_capture(tag);
-        tracking = snap_.tracking;
     }
-    // A running track picks the request up at its next message; with none running a job does.
-    if (!tracking)
-        post("capture", [this] {
-            if (session_) session_->run_capture_requests();
-        });
+    // A running track picks the request up at its next message. The job is always posted: it
+    // answers the press when no track is draining (one that is stopping, or none), and on an
+    // empty queue it does nothing.
+    post("capture", [this] {
+        if (session_) session_->run_capture_requests();
+    });
 }
 
 Snapshot Controller::snapshot() const {
@@ -678,20 +700,34 @@ Snapshot Controller::snapshot() const {
     s.busy = running_ || !jobs_.empty();
     s.devices = (session_ ? session_->devices : offline_).records();
     double t = now();
-    while (!s.pins.empty() && t - s.pins.front().wall > pin_lifetime) s.pins.pop_front();
-    if (s.banner && t - s.banner->wall > banner_lifetime) s.banner.reset();
+    expire_locked(t);
+    s.pins = snap_.pins;
+    s.banner = snap_.banner;
 
     const SceneStore& st = session_ ? session_->scenes : offline_scenes_;
     s.mark_mode = session_ ? session_->mark_mode.load() : mark_mode_;
     s.direction_labels = st.direction_labels();
+    s.scenes_loaded = st.loaded();
     auto sel = st.selected();
     s.selected_scene = sel.value_or("");
-    for (auto& sc : st.snapshot()) s.scene_names.push_back(sc.name);
-    if (sel)
-        for (auto& b : s.roster) {
-            if (b.role != "tag" || b.hwid.empty()) continue;
-            if (auto tgt = st.target_for(*sel, b.hwid)) s.targets[b.addr] = target_view(*tgt, s.fix_pos(b.addr, t), s.dim);
+    std::map<std::string, int> addr_of;  // the tags the connected hub has, by hardware ID
+    if (s.connected)
+        for (auto& b : s.roster)
+            if (b.role == "tag" && !b.hwid.empty()) addr_of[b.hwid] = b.addr;
+    for (auto& sc : st.snapshot()) {
+        s.scene_names.push_back(sc.name);
+        if (!sel || sc.name != *sel) continue;
+        for (auto& tgt : sc.targets) {
+            if (tgt.hwid.empty()) continue;  // a name that matched no device: kept in the file, not addressable
+            auto at = addr_of.find(tgt.hwid);
+            bool here = at != addr_of.end();
+            TargetView v = target_view(tgt, here ? s.fix_pos(at->second, t) : std::nullopt, s.dim);
+            v.present = here;
+            v.addr = here ? at->second : -1;
+            v.name = tgt.name;
+            s.targets[tgt.hwid] = v;
         }
+    }
     return s;
 }
 

@@ -319,13 +319,14 @@ bool wait_for(F ok, double timeout = 20) {
 struct Tracking {
     Controller c;
     int tag = 0;
+    std::string hwid;
     explicit Tracking(const fs::path& dir) : c(dir) {
         c.connect(sim("2,1"));
         c.wait_idle(30);
         c.command("field --rounds 20");
         c.wait_idle(60);
         for (auto& d : c.snapshot().devices)
-            if (d.role == "tag") tag = d.addr;
+            if (d.role == "tag") tag = d.addr, hwid = d.hwid;
         c.command("track");
     }
     bool has_fix() {
@@ -350,10 +351,16 @@ TEST(gui_scene_selection_updates_the_snapshot) {
     CHECK(g.c.new_scene("act1").has_value());  // a duplicate is refused, with the reason
     CHECK(!g.c.select_scene("act1"));
     g.c.capture(g.tag);
-    CHECK(wait_for([&] { return g.c.snapshot().targets.count(g.tag) > 0; }));
+    CHECK(wait_for([&] { return g.c.snapshot().targets.count(g.hwid) > 0; }));
     s = g.c.snapshot();
     CHECK((s.scene_names == std::vector<std::string>{"act1", "act2"}) && s.selected_scene == "act1");
-    CHECK(s.targets.size() == 1 && s.targets.at(g.tag).tolerance > 0);
+    CHECK(s.targets.size() == 1 && s.targets.at(g.hwid).tolerance > 0);
+    {
+        // Present, seen, and with the push vector the tick was judged by (target minus fix).
+        auto& v = s.targets.at(g.hwid);
+        CHECK(v.present && v.addr == g.tag && !v.name.empty());
+        if (v.seen) CHECK(v.on_mark == (std::abs(v.ex) <= v.tolerance && std::abs(v.ey) <= v.tolerance));
+    }
     // Another scene has no marks: the set from the first does not linger.
     CHECK(!g.c.select_scene("act2"));
     s = g.c.snapshot();
@@ -365,7 +372,7 @@ TEST(gui_scene_selection_updates_the_snapshot) {
     s = g.c.snapshot();
     CHECK(s.selected_scene == "prologue" && s.targets.size() == 1);
     CHECK(g.c.select_scene("nowhere").has_value());
-    CHECK(!g.c.clear_target(g.tag));
+    CHECK(!g.c.clear_target(g.hwid));
     CHECK(g.c.snapshot().targets.empty());
     CHECK(!g.c.delete_scene("prologue"));
     s = g.c.snapshot();
@@ -377,6 +384,28 @@ TEST(gui_scene_selection_updates_the_snapshot) {
     SceneStore again;
     again.load(tmp / "scenes.json");
     CHECK(again.direction_labels()[3] == "right");
+
+    // A mark whose tag is not here stays in the window, greyed, and can still be cleared.
+    CHECK(!g.c.select_scene("act2") && !g.c.new_scene("act3") && !g.c.select_scene("act3"));
+    g.c.capture(g.tag);
+    CHECK(wait_for([&] { return g.c.snapshot().targets.count(g.hwid) > 0; }));
+    g.c.stop();
+    CHECK(g.c.wait_idle(10));
+    g.c.disconnect();
+    CHECK(g.c.wait_idle(10));
+    s = g.c.snapshot();
+    CHECK(s.targets.size() == 1 && s.targets.begin()->first == g.hwid);
+    CHECK(!s.targets.begin()->second.present && !s.targets.begin()->second.seen && !s.targets.begin()->second.on_mark);
+    CHECK(!g.c.clear_target(g.hwid) && g.c.snapshot().targets.empty());
+
+    // An unreadable scenes.json is refused in the panel too, and left untouched.
+    TempDir bad;
+    std::ofstream(bad / "scenes.json", std::ios::binary) << "{ not json";
+    Controller b(bad.path());
+    CHECK(!b.snapshot().scenes_loaded);
+    CHECK(contains(b.new_scene("x").value_or(""), "left alone"));
+    CHECK(b.set_direction_labels({"a", "b", "c", "d"}).has_value() && b.delete_scene("x").has_value());
+    CHECK(b.snapshot().scene_names.empty());
 }
 
 TEST(gui_capture_drops_a_pin_and_raises_a_banner) {
@@ -396,7 +425,7 @@ TEST(gui_capture_drops_a_pin_and_raises_a_banner) {
     s = g.c.snapshot();
     CHECK(s.banner && s.banner->ok && s.banner->seq != refused);
     // The pin is where the mark went, and says whose it is.
-    auto& t = s.targets.at(g.tag);
+    auto& t = s.targets.at(g.hwid);
     CHECK(near(s.pins[0].x, t.x) && near(s.pins[0].y, t.y) && !s.pins[0].tag.empty());
     CHECK(near(s.pins[0].wall, now(), 5));
     CHECK(contains(log_text(g.c), "mark recorded"));
