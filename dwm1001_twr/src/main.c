@@ -20,6 +20,9 @@
 #include <zephyr/shell/shell.h>
 #endif
 #include "fleet_management.h"
+#ifdef CONFIG_TWR_GUIDE
+#include "leds.h"
+#endif
 #include "motion.h"
 #include "uwb_node.h"
 #include "uwb_radio.h"
@@ -50,6 +53,9 @@ int main(void)
 	 * sensor does not stop ranging.
 	 */
 	motion_init();
+#ifdef CONFIG_TWR_GUIDE
+	leds_init();
+#endif
 
 	int rc = uwb_radio_init(ROLE);
 
@@ -128,8 +134,28 @@ static int cmd_uwb_sleeptest(const struct shell *sh, size_t argc, char **argv)
 }
 #endif
 
+#if defined(CONFIG_TWR_GUIDE)
+/* `uwb guide <byte>`: render a guidance state on the LEDs by hand. */
+static int cmd_uwb_guide(const struct shell *sh, size_t argc, char **argv)
+{
+	char *end;
+	unsigned long v = strtoul(argv[1], &end, 0);
+
+	if (*argv[1] == '\0' || *end != '\0' || v > 0xFF) {
+		shell_error(sh, "usage: uwb guide <0..255>");
+		return -EINVAL;
+	}
+	leds_set((uint8_t)v);
+	shell_print(sh, "@L guide %u", (unsigned int)v);
+	return 0;
+}
+#endif
+
 SHELL_STATIC_SUBCMD_SET_CREATE(uwb_cmds,
 	SHELL_CMD_ARG(id, NULL, "Print this board's @I identity line", cmd_uwb_id, 1, 0),
+#if defined(CONFIG_TWR_GUIDE)
+	SHELL_CMD_ARG(guide, NULL, "<byte>: show an LED guidance state", cmd_uwb_guide, 2, 0),
+#endif
 #if defined(CONFIG_TWR_LP_DW_SLEEP)
 	SHELL_CMD_ARG(lp, NULL, "Low-power counters (@L lp ...)", cmd_uwb_lp, 1, 0),
 	SHELL_CMD_ARG(sleeptest, NULL, "[cycles] [sleep_ms]: DW1000 deep-sleep self-test",

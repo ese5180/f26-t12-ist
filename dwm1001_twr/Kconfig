@@ -111,6 +111,17 @@ config FLEET_BT_SLOW_ADV
 
 endif
 
+config TWR_GUIDE
+	bool "Axis-pad LED guidance (tag)"
+	default y if TWR_ROLE_TAG
+	help
+	  Renders the hub's guidance byte on the tag's four LEDs, two bits
+	  each (off / slow / medium / fast): led0 red (P0.14) push downstage,
+	  led1 green (P0.30) push upstage, led2 red (P0.22) push stage right,
+	  led3 blue (P0.31) push stage left. All four pulsing together at
+	  about 1 Hz means no trusted position fix; one short green flash
+	  means a mark was recorded. Adds the `uwb guide <byte>` shell command.
+
 menuconfig TWR_MOTION
 	bool "Motion detection (tag) and hub-commanded motion gating"
 	default y if TWR_ROLE_TAG || TWR_ROLE_HUB
