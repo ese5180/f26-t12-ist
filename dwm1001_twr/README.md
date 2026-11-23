@@ -473,11 +473,18 @@ mark for the tag):*
 14. [ ] **Guidance on a 1 s poll (this is why the dark timeout is 2.5 s).** The host
     ungates any tag that has a mark and is off it, so a normal `track --scene` never
     produces this case: a gated, still tag is on its mark, with its LEDs dark and nothing
-    to watch. Ticking the box from such a run tests nothing. To reach it, run `track`
-    with no scene driving that tag, turn gating on by hand (`devices --gating tag1=on`,
-    or `motion <addr> on` at the hub), keep the tag still so it polls once a second, and
-    feed the hub a byte by hand (`guide <addr> 03`) at least every second. The LEDs must
-    stay lit with no drop-out between polls, also with tag low power on.
+    to watch. Ticking the box from such a run tests nothing. A scene selected by an
+    earlier `track --scene` stays selected (it is saved), so a plain `track` has the same
+    problem. The route that works, in this order:
+    1. `istcal devices --gating tag1=on`, **before** `track`. (Only this survives: while
+       the host tracks it re-sends `motion` to match `devices.json` about every second, so
+       a `motion <addr> on` typed by hand is undone.)
+    2. `istcal --ble track --no-guide`, so no scene can drive the tag. Keep the tag still,
+       so it drops to one poll a second.
+    3. At the host's `ist>` console type `hub guide <addr> 03`, again about every second
+       and never more than 2 s apart (the hub drops a byte it has not been given for 2 s).
+       Do not open a second terminal on the hub's port: the host already holds it.
+    The LEDs must stay lit with no drop-out between polls, also with tag low power on.
 15. [ ] Several minutes of a steady byte at 1 s polls: no momentary dark glitches.
 16. [ ] **No LED flicker under sustained traffic on a full roster** (eight tags). The
     host's keepalive is 1 s against the hub's 2 s window, so one lost line is tolerated
