@@ -1,0 +1,23 @@
+{
+  "label": "tag-v1.6.1-sleeptest-1000-20261124-170419",
+  "note": "COM8 ampere; COM11 tag v1.6.1; USB-polled UART window [100352:9948160]; @L done 1000 0 0 7782 7995",
+  "mode": "ampere",
+  "voltage_mV": 3400,
+  "duration_s": 98.478,
+  "samples": 9847808,
+  "mean_uA": 1436.4,
+  "median_uA": 369.7,
+  "p01_uA": 11.6,
+  "p99_uA": 16863.3,
+  "max_uA": 139421.6,
+  "charge_uAh": 39.291,
+  "mean_power_mW": 4.884,
+  "battery_mAh": 500.0,
+  "battery_life_h": 348.1,
+  "hub_cmds": [],
+  "dut_cmds": [
+    "uwb sleeptest 1000 90"
+  ],
+  "console": "*** Booting MCUboot v2.3.0-dev-c1d2d128a001 ***\r\n*** Using nRF Connect SDK v3.4.0-99553055607b ***\r\n*** Using Zephyr OS v4.4.0-bf801e4e3d19 ***\r\nI: Starting bootloader\r\nI: LCS-awareness disabled, skipping LCS check\r\nI: Primary image: magic=unset, swap_type=0x1, copy_done=0x3, image_ok=0x3\r\nI: Secondary image: magic=unset, swap_type=0x1, copy_done=0x3, image_ok=0x3\r\nI: Boot source: none\r\nI: Image index: 0, Swap type: none\r\nI: Verifying RSA PSS with signature len: 256\r\nI: RSA signature verification successful\r\nI: Bootloader chainload address offset: 0xc000\r\nI: Image version: v1.6.1\r\nI: Jumping to the first image slot\r\n*** Booting My Application v1.6.1-6d0e5a54641c ***\r\n*** Using nRF Connect SDK v3.4.0-99553055607b ***\r\n*** Using Zephyr OS v4.4.0-bf801e4e3d19 ***\r\n\r\n*** ist tag v1.6.1 ***\r\n\r\nuart:~$ @X ok\r\ndevice_id: deca0130\r\n@I eb31 d4c3ac9378a5386e 40614061 16436 1500 0 tag 4\r\n\n>>> uwb id\nuwb id\r\n*** ist tag v1.6.1 ***\r\n@I eb31 d4c3ac9378a5386e 40614061 16436 1500 0 tag 4\r\nuart:~$ \n>>> uwb lp\nuwb lp\r\n@L lp 0 0 0 0 0 4649\r\nuart:~$ \n>>> uwb sleeptest 1000 90\nuwb sleeptest 1000 90\r\nuart:~$ @L start 1000 90\r\n@L done 1000 0 0 7782 7995\r\n\n>>> uwb lp\nuwb lp\r\n@L lp 1000 0 7782 7995 90118 105342\r\nuart:~$ ",
+  "time": "2026-11-24 17:06:09"
+}

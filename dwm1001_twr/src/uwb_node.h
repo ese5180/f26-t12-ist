@@ -132,7 +132,10 @@ void node_note_result(bool ok);
  * sleep_ms each and check the chip after every wake-up (@L lines). Picked up
  * within about 100 ms while the board is idle. CONFIG_TWR_LP_DW_SLEEP only.
  */
-void node_request_sleeptest(uint32_t cycles, uint32_t sleep_ms);
+bool node_request_sleeptest(uint32_t cycles, uint32_t sleep_ms);
+#ifdef CONFIG_TWR_LP_BENCHMARK
+bool node_request_lpbench(bool deep_sleep, uint32_t cycles, uint32_t period_ms);
+#endif
 
 /* ---- Anchor low power: the hub's receive-window schedule (UWB_SCHED) ----
  *

@@ -13,6 +13,7 @@
  */
 #include <errno.h>
 #include <stdlib.h>
+#include <string.h>
 #include <zephyr/app_version.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
@@ -132,9 +133,44 @@ static int cmd_uwb_sleeptest(const struct shell *sh, size_t argc, char **argv)
 		shell_error(sh, "usage: uwb sleeptest [cycles 1..100000] [sleep_ms 1..60000]");
 		return -EINVAL;
 	}
-	node_request_sleeptest(n, ms);
+	if (!node_request_sleeptest(n, ms)) {
+		shell_error(sh, "Radio test already queued or running");
+		return -EBUSY;
+	}
 	return 0;
 }
+
+#ifdef CONFIG_TWR_LP_BENCHMARK
+static int cmd_uwb_lpbench(const struct shell *sh, size_t argc, char **argv)
+{
+	char *end;
+	unsigned long cycles = strtoul(argv[2], &end, 10);
+
+	ARG_UNUSED(argc);
+	if (!radio_ready) {
+		shell_error(sh, "DW1000 not initialised");
+		return -ENODEV;
+	}
+	if (*argv[2] == '\0' || *end != '\0' || cycles == 0 || cycles > 10000) {
+		shell_error(sh, "cycles must be 1..10000");
+		return -EINVAL;
+	}
+	unsigned long ms = strtoul(argv[3], &end, 10);
+
+	if ((strcmp(argv[1], "idle") != 0 && strcmp(argv[1], "deep") != 0) ||
+	    *argv[3] == '\0' || *end != '\0' ||
+	    ms <= CONFIG_TWR_LP_WAKE_GUARD_US / 1000 + 5 || ms > 1000) {
+		shell_error(sh, "usage: uwb lpbench <idle|deep> <cycles> <period_ms>");
+		shell_error(sh, "period must exceed wake guard + 5 ms and be <= 1000 ms");
+		return -EINVAL;
+	}
+	if (!node_request_lpbench(strcmp(argv[1], "deep") == 0, cycles, ms)) {
+		shell_error(sh, "Radio test already queued or running");
+		return -EBUSY;
+	}
+	return 0;
+}
+#endif
 #endif
 
 #if defined(CONFIG_TWR_GUIDE)
@@ -166,6 +202,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(uwb_cmds,
 	SHELL_CMD_ARG(lp, NULL, "Low-power counters (@L lp ...)", cmd_uwb_lp, 1, 0),
 	SHELL_CMD_ARG(sleeptest, NULL, "[cycles] [sleep_ms]: DW1000 deep-sleep self-test",
 		      cmd_uwb_sleeptest, 1, 2),
+#ifdef CONFIG_TWR_LP_BENCHMARK
+	SHELL_CMD_ARG(lpbench, NULL, "<idle|deep> <cycles> <period_ms>: DW1000 HIL benchmark",
+		      cmd_uwb_lpbench, 4, 0),
+#endif
 #endif
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(uwb, &uwb_cmds, "UWB commands", NULL);

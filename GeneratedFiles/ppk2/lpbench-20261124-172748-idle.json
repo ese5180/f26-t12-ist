@@ -1,0 +1,23 @@
+{
+  "label": "lpbench-20261124-172748-idle",
+  "note": "99.8 s interior window, aligned to USB-polled UART start; @L bench-start idle 1000 100 10000 800; @L bench-done idle 1000 0 0 0 0 0 0",
+  "mode": "ampere",
+  "voltage_mV": 3400,
+  "duration_s": 99.8,
+  "samples": 9980000,
+  "mean_uA": 13582.8,
+  "median_uA": 13531.8,
+  "p01_uA": 11414.5,
+  "p99_uA": 16105.8,
+  "max_uA": 25805.4,
+  "charge_uAh": 376.547,
+  "mean_power_mW": 46.182,
+  "battery_mAh": 500,
+  "battery_life_h": 36.81,
+  "hub_cmds": [],
+  "dut_cmds": [
+    "uwb lpbench idle 1000 100"
+  ],
+  "console": "\n>>> uwb id\nuwb id\n*** ist tag v1.6.1 ***\n@I eb31 d4c3ac9378a5386e 40614061 16436 1500 0 tag 4\nuart:~$ \n>>> uwb lpbench idle 1000 100\nuwb lpbench idle 1000 100\nuart:~$ @L bench-start idle 1000 100 10000 800\n@L bench-done idle 1000 0 0 0 0 0 0\n",
+  "time": "2026-11-24 17:31:24"
+}

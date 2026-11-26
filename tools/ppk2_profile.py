@@ -88,6 +88,7 @@ def measure(a):
         ppk.set_source_voltage(a.voltage_mv)
     else:
         ppk.use_ampere_meter()
+        ppk.current_vdd = a.voltage_mv
     ppk.toggle_DUT_power("ON")
     print(f"PPK2 {port}: {a.mode} meter, {a.voltage_mv} mV; waiting {a.boot}s for boot")
     time.sleep(a.boot)

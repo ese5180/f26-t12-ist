@@ -1,0 +1,23 @@
+{
+  "label": "lpbench-20261124-172412-deep",
+  "note": "99.8 s interior window, aligned to USB-polled UART start; @L bench-start deep 1000 100 10000 800; @L bench-done deep 1000 0 0 7781 8087 0 0",
+  "mode": "ampere",
+  "voltage_mV": 3400,
+  "duration_s": 99.8,
+  "samples": 9980000,
+  "mean_uA": 1708.7,
+  "median_uA": 369.7,
+  "p01_uA": 11.4,
+  "p99_uA": 16863.3,
+  "max_uA": 39227.7,
+  "charge_uAh": 47.368,
+  "mean_power_mW": 5.809,
+  "battery_mAh": 500,
+  "battery_life_h": 292.62,
+  "hub_cmds": [],
+  "dut_cmds": [
+    "uwb lpbench deep 1000 100"
+  ],
+  "console": "\n>>> uwb id\nuwb id\n*** ist tag v1.6.1 ***\n@I eb31 d4c3ac9378a5386e 40614061 16436 1500 0 tag 4\nuart:~$ \n>>> uwb lpbench deep 1000 100\nuwb lpbench deep 1000 100\nuart:~$ @L bench-start deep 1000 100 10000 800\n@L bench-done deep 1000 0 0 7781 8087 0 0\n",
+  "time": "2026-11-24 17:27:48"
+}

@@ -243,3 +243,5 @@ We have communicated with:
 (3.8.5) Complete your product’s financial model, including a pricing strategy and sale price.
 
 [https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
+
+(3.10.1) Submit a PDF containing notes and key takeaways from your stakeholder meeting.

@@ -702,24 +702,57 @@ static void handle_setpos(const struct uwb_rx *rx)
 #define LP_MIN_SLEEP_US (UWB_WAKE_US + 5000)
 #define LP_TX_LEAD_US 800
 
-/* `uwb sleeptest`: run by the radio thread, requested from the shell. */
-static atomic_t sleeptest_req;
-static atomic_t sleeptest_ms;
+/* Bench commands run only in the radio-owning thread. Keep the request
+ * reserved until it finishes so a second command cannot overlap a capture.
+ */
+enum radio_test_mode {
+	RADIO_SLEEPTEST,
+	RADIO_BENCH_IDLE,
+	RADIO_BENCH_SLEEP,
+};
 
-void node_request_sleeptest(uint32_t cycles, uint32_t sleep_ms)
+struct radio_test {
+	enum radio_test_mode mode;
+	uint32_t cycles;
+	uint32_t ms;
+};
+
+K_MSGQ_DEFINE(radio_tests, sizeof(struct radio_test), 1, 4);
+static atomic_t radio_test_busy;
+
+static bool request_radio_test(enum radio_test_mode mode, uint32_t cycles, uint32_t ms)
 {
-	atomic_set(&sleeptest_ms, (atomic_val_t)sleep_ms);
-	atomic_set(&sleeptest_req, (atomic_val_t)cycles);
+	const struct radio_test test = {mode, cycles, ms};
+
+	if (!atomic_cas(&radio_test_busy, 0, 1)) {
+		return false;
+	}
+	if (k_msgq_put(&radio_tests, &test, K_NO_WAIT) != 0) {
+		atomic_clear(&radio_test_busy);
+		return false;
+	}
+	return true;
 }
+
+bool node_request_sleeptest(uint32_t cycles, uint32_t sleep_ms)
+{
+	return request_radio_test(RADIO_SLEEPTEST, cycles, sleep_ms);
+}
+
+#ifdef CONFIG_TWR_LP_BENCHMARK
+bool node_request_lpbench(bool deep_sleep, uint32_t cycles, uint32_t period_ms)
+{
+	return request_radio_test(deep_sleep ? RADIO_BENCH_SLEEP : RADIO_BENCH_IDLE,
+				  cycles, period_ms);
+}
+#endif
 
 /* Each cycle: sleep, wake, then check the chip ID and that the PHY
  * configuration and antenna delay came back. @L lines are machine-readable
  * for the HIL scripts (tools/ppk2_profile.py, Saleae checks).
  */
-static void run_sleeptest(void)
+static void run_sleeptest(uint32_t n, uint32_t ms)
 {
-	uint32_t n = (uint32_t)atomic_set(&sleeptest_req, 0);
-	uint32_t ms = (uint32_t)atomic_get(&sleeptest_ms);
 	uint32_t bad = 0;
 	uint32_t ref_chan = (uint32_t)dwt_read32bitreg(CHAN_CTRL_ID);
 	uint16_t ref_ant = (uint16_t)dwt_read16bitoffsetreg(TX_ANTD_ID, 0);
@@ -749,6 +782,72 @@ static inline int64_t cpu_us(void)
 {
 	return (int64_t)k_ticks_to_us_floor64((uint64_t)k_uptime_ticks());
 }
+
+#ifdef CONFIG_TWR_LP_BENCHMARK
+static void bench_wait_until(int64_t target_us)
+{
+	if (cpu_us() < target_us) {
+		k_sleep(K_TIMEOUT_ABS_TICKS(k_us_to_ticks_ceil64((uint64_t)target_us)));
+	}
+}
+
+static void run_lpbench(const struct radio_test *test)
+{
+	const bool deep_sleep = test->mode == RADIO_BENCH_SLEEP;
+	const char *mode = deep_sleep ? "deep" : "idle";
+	const uint32_t period_us = test->ms * 1000U;
+	const uint32_t fail0 = uwb_lp.wake_fail;
+	uint32_t completed = 0, recovery_resets = 0, bad = 0, misses = 0;
+	uint32_t wake_last = 0, wake_max = 0;
+	uint32_t ref_chan;
+	uint16_t ref_ant;
+
+	uwb_idle();
+	ref_chan = (uint32_t)dwt_read32bitreg(CHAN_CTRL_ID);
+	ref_ant = (uint16_t)dwt_read16bitoffsetreg(TX_ANTD_ID, 0);
+	printk("@L bench-start %s %u %u %u %u\n", mode, test->cycles, test->ms,
+	       UWB_WAKE_US, LP_TX_LEAD_US);
+	int64_t target = cpu_us();
+
+	for (uint32_t i = 0; i < test->cycles; i++) {
+		target += period_us;
+		if (deep_sleep) {
+			uwb_sleep();
+		} else {
+			uwb_idle();
+		}
+		bench_wait_until(target - UWB_WAKE_US);
+		if (deep_sleep) {
+			uint32_t before = uwb_lp.wake_fail;
+
+			int rc = uwb_wake();
+
+			/* Each failed SPI wake enters the reset recovery path. */
+			recovery_resets += uwb_lp.wake_fail - before;
+			if (rc != 0) {
+				misses++;
+				break;
+			}
+			wake_last = uwb_lp.wake_us_last;
+			wake_max = MAX(wake_max, wake_last);
+		}
+		/* Use the same readiness requirement and SPI workload in both modes.
+		 * A late wake does not shift subsequent slots.
+		 */
+		misses += cpu_us() > target - LP_TX_LEAD_US;
+		bench_wait_until(target);
+		uint32_t id = (uint32_t)dwt_readdevid();
+		uint32_t chan = (uint32_t)dwt_read32bitreg(CHAN_CTRL_ID);
+		uint16_t ant = (uint16_t)dwt_read16bitoffsetreg(TX_ANTD_ID, 0);
+
+		bad += id != 0xdeca0130U || chan != ref_chan || ant != ref_ant;
+		completed++;
+	}
+	printk("@L bench-done %s %u %u %u %u %u %u %u\n", mode, completed,
+	       (unsigned int)(uwb_lp.wake_fail - fail0), recovery_resets,
+	       wake_last, wake_max, misses, bad);
+}
+#endif
 
 /* Tag, gating on and still: wait for motion until the last allowed slot.
  * Slot j starts at t0 + us + j * slot_us; lead is how long before a slot the
@@ -1371,8 +1470,18 @@ void node_run(void)
 	for (;;) {
 		housekeeping();
 #if defined(CONFIG_TWR_LP_DW_SLEEP)
-		if (atomic_get(&sleeptest_req) != 0) {
-			run_sleeptest();
+		struct radio_test test;
+
+		if (k_msgq_get(&radio_tests, &test, K_NO_WAIT) == 0) {
+			if (test.mode == RADIO_SLEEPTEST) {
+				run_sleeptest(test.cycles, test.ms);
+			}
+#ifdef CONFIG_TWR_LP_BENCHMARK
+			else {
+				run_lpbench(&test);
+			}
+#endif
+			atomic_clear(&radio_test_busy);
 		}
 #endif
 		if (uwb_rx(&rx, 100000, true) != 0) {

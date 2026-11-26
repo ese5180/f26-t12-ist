@@ -1,0 +1,21 @@
+{
+  "label": "initial-test",
+  "note": "",
+  "mode": "ampere",
+  "voltage_mV": 3400,
+  "duration_s": 9.994,
+  "samples": 999424,
+  "mean_uA": 133327.7,
+  "median_uA": 133361.3,
+  "p01_uA": 130334.4,
+  "p99_uA": 137905.7,
+  "max_uA": 231376.7,
+  "charge_uAh": 370.141,
+  "mean_power_mW": 453.314,
+  "battery_mAh": 500.0,
+  "battery_life_h": 3.75,
+  "hub_cmds": [],
+  "dut_cmds": [],
+  "console": "",
+  "time": "2026-11-24 16:10:40"
+}

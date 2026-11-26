@@ -201,11 +201,11 @@ void uwb_idle(void);
  * DW1000 into DEEPSLEEP (about 1 uA instead of about 13 mA idle); its clock
  * and system time stop. uwb_wake() wakes it through the SPI chip select,
  * restores the full configuration and the antenna delay, and leaves it
- * idle, about UWB_WAKE_US later. If the chip does not answer it is reset
+ * idle. If the chip does not answer it is reset
  * and initialised again. Returns 0, or a negative errno if the DW1000 is
  * lost. DW1000 timestamps from before the sleep are meaningless after it.
  */
-#define UWB_WAKE_US 7000
+#define UWB_WAKE_US CONFIG_TWR_LP_WAKE_GUARD_US
 void uwb_sleep(void);
 int uwb_wake(void);
 

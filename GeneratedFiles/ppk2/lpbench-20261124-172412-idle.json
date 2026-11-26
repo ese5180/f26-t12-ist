@@ -1,0 +1,23 @@
+{
+  "label": "lpbench-20261124-172412-idle",
+  "note": "99.8 s interior window, aligned to USB-polled UART start; @L bench-start idle 1000 100 10000 800; @L bench-done idle 1000 0 0 0 0 0 0",
+  "mode": "ampere",
+  "voltage_mV": 3400,
+  "duration_s": 99.8,
+  "samples": 9980000,
+  "mean_uA": 13533.0,
+  "median_uA": 13485.5,
+  "p01_uA": 11323.2,
+  "p99_uA": 16058.6,
+  "max_uA": 27117.4,
+  "charge_uAh": 375.165,
+  "mean_power_mW": 46.012,
+  "battery_mAh": 500,
+  "battery_life_h": 36.95,
+  "hub_cmds": [],
+  "dut_cmds": [
+    "uwb lpbench idle 1000 100"
+  ],
+  "console": "*** Booting MCUboot v2.3.0-dev-c1d2d128a001 ***\n*** Using nRF Connect SDK v3.4.0-99553055607b ***\n*** Using Zephyr OS v4.4.0-bf801e4e3d19 ***\nI: Starting bootloader\nI: LCS-awareness disabled, skipping LCS check\nI: Primary image: magic=unset, swap_type=0x1, copy_done=0x3, image_ok=0x3\nI: Secondary image: magic=unset, swap_type=0x1, copy_done=0x3, image_ok=0x3\nI: Boot source: none\nI: Image index: 0, Swap type: none\nI: Verifying RSA PSS with signature len: 256\nI: RSA signature verification successful\nI: Bootloader chainload address offset: 0xc000\nI: Image version: v1.6.1\nI: Jumping to the first image slot\n*** Booting My Application v1.6.1-6d0e5a54641c ***\n*** Using nRF Connect SDK v3.4.0-99553055607b ***\n*** Using Zephyr OS v4.4.0-bf801e4e3d19 ***\n\n*** ist tag v1.6.1 ***\n\nuart:~$ @X ok\ndevice_id: deca0130\n@I eb31 d4c3ac9378a5386e 40614061 16436 1500 0 tag 4\n\n>>> uwb id\nuwb id\n*** ist tag v1.6.1 ***\n@I eb31 d4c3ac9378a5386e 40614061 16436 1500 0 tag 4\nuart:~$\n>>> uwb lpbench idle 1000 100\n uwb lpbench idle 1000 100\nuart:~$ @L bench-start idle 1000 100 10000 800\n@L bench-done idle 1000 0 0 0 0 0 0\n",
+  "time": "2026-11-24 17:26:00"
+}

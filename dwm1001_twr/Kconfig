@@ -83,9 +83,27 @@ config TWR_LP_DW_SLEEP
 	help
 	  While tracking, put the DW1000 into DEEPSLEEP (about 1 uA) instead
 	  of IDLE (about 13 mA) between the hub-scheduled polls, and carry the
-	  schedule across the sleep on the CPU clock. Wake-up takes about
-	  7 ms, so it only sleeps in gaps longer than about 12 ms. Adds the
-	  shell commands `uwb lp` and `uwb sleeptest`.
+	  schedule across the sleep on the CPU clock. Adds the shell
+	  commands `uwb lp` and `uwb sleeptest`.
+
+config TWR_LP_WAKE_GUARD_US
+	int "DW1000 wake guard (microseconds)"
+	depends on TWR_LP_DW_SLEEP
+	range 1000 50000
+	default 10000 if TWR_ROLE_TAG
+	default 7000
+	help
+	  Lead time to wake and restore the DW1000 before the target time.
+	  The tag default allows for the 7995 us measured wake, 800 us
+	  delayed-TX lead, and 1205 us of remaining margin. Anchors retain
+	  their existing default until measured independently.
+
+config TWR_LP_BENCHMARK
+	bool "Single-board DW1000 idle/deep-sleep benchmark shell command"
+	depends on TWR_ROLE_TAG && TWR_LP_DW_SLEEP && SHELL
+	help
+	  Add `uwb lpbench` for a fixed-period HIL benchmark while the tag
+	  is listening. It checks radio registers without transmitting.
 
 config TWR_LP_ANCHOR_SYNC
 	bool "Anchor: receive only in the hub's scheduled windows while tracking"

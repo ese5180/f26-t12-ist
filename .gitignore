@@ -84,3 +84,5 @@ nrfcloud_devices.csv
 
 # Ignore firmware directory
 /firmware/
+
+!/before_zephyr.signed.bin
