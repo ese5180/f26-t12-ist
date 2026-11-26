@@ -71,8 +71,8 @@ version. Roles move between boards, and the hub holds the calibration.
 
 1. From the repository root, in PowerShell: `host\build.cmd test`.
    **Expect:** `istcal.exe`, `istgui.exe` and `ist_tests.exe` in `host\build\`, and
-   `189 passed, 0 failed` (the README's *Building the window* still says 130; 189 is the
-   current count from *Status*).
+   `196 passed, 0 failed` (the count on 2026-11-25; the README says 130 in *Building the
+   window* and 189 in *Status*, both stale).
 2. Run a subset by name: `host\build.cmd test field`, then `host\build.cmd test scenes`.
    **Expect:** only the matching tests run, all pass.
 3. `host\build\istcal.exe --help`. **Expect:** every command in the *Commands* table is
@@ -86,13 +86,27 @@ version. Roles move between boards, and the hub holds the calibration.
 Use a separate output folder so real calibrations are not overwritten:
 `--out cal_sim`.
 
+**Simulator facts that matter for these steps:**
+
+- The simulator puts the boards at fixed places, in metres: hub (0, 0, 1), anchor1
+  (4, 0, 1), anchor2 (4, 3, 1), anchor3 (0, 3, 1; 2.2 with `,3d`), the first tag starting
+  at (1.2, 0) in 1D and (1.2, 1.0) in 2D/3D (z 1.3 with `,3d`). Bench `--pos` values must
+  match these, or the bench solve is fed wrong distances.
+- Each `istcal --sim` process starts with fresh, uncalibrated simulated boards: stored
+  delays, a test image or anything else on the "boards" is gone in the next command
+  (only the files in `--out` remain). Run steps that build on a calibration in one
+  `console` session.
+- The command line cannot simulate a tag's button press; only the unit tests and the
+  window's **Capture** button reach that path.
+
 1. **Full flow, 1D:**
    `host\build\istcal.exe --sim 1,1 --out cal_sim all --pos hub=0 --pos anchor=4 --pos tag=1.2`
    **Expect:** scan (3 boards, "1D (a line)"), bench table with `after` within about
    2 cm of `tape`, field result, 10 s of tracking with `x` positions.
-2. **2D:** `--sim 2,1 all --pos hub=0 --pos anchor1=1,0.5 --pos anchor2=2 --pos tag=3,0.5`.
+2. **2D:** `--sim 2,1 all --pos hub=0 --pos anchor1=4 --pos anchor2=4,3 --pos tag=1.2,1.0`.
    **Expect:** "2D (a plane)", positions with x and y.
-3. **3D:** `--sim 3,1,3d all ...` with five `--pos`. **Expect:** "3D", x, y, z.
+3. **3D:** `--sim 3,1,3d all --pos hub=0,0,1 --pos anchor1=4,0,1 --pos anchor2=4,3,1
+   --pos anchor3=0,3,2.2 --pos tag=1.2,1.0,1.3 --layout 3d`. **Expect:** "3D", x, y, z.
 4. **4 anchors:** `--sim 4,1 scan`. **Expect:** "3D, with spare ranges".
 5. **`--dim`:** `--sim 3,1 track --dim 2 --seconds 5`. **Expect:** 2D positions.
 6. Each command on its own: `scan`, `status`, `ring`, `idle`, `lowpower`, `log --cmd "mode"`.
@@ -188,15 +202,15 @@ Use a fresh `--out cal_scenes` so you start from an empty `scenes.json`.
 ### A7. Scenes, record and guidance on the simulator
 
 1. `--sim 2,1 field`, then `scenes --new s1 --select s1`.
-2. `--sim 2,1 track --record --scene s1 --seconds 20`, and inject a press (the simulator
-   can inject `@X <addr> mark 1`; in the GUI, use **Capture**). **Expect:**
+2. In the window (`istgui --sim 2,1`), RECORD, then **Capture** on the tag's row while
+   tracking (the command line cannot simulate the button). **Expect:**
    `tag1: mark recorded in scene 's1' at x ... y ... m`; `scenes.json` gets a `frame`
    stamp from this first button capture.
 3. `track --scene s1` (track mode). **Expect:** `raw.log` shows `guide <addr> <byte>` lines;
-   a press gives `button pressed in track mode: ignored, nothing recorded`.
+   in the window, **Capture** in TRACK mode is refused.
 4. `track --no-guide`. **Expect:** no `guide` lines.
-5. `--sim 1,1 track --record --scene s1` and a press. **Expect:**
-   `this run is one-dimensional`, no mark.
+5. `--sim 1,1` console: `field`, a hand mark, `track --scene s1`. **Expect:** `one
+   dimension cannot see y ...`, and every `guide` byte is `ff`.
 6. Console: `record on`. **Expect:** `record mode from the next track on ...`.
 7. Run `field` again (new layout time), then `track --scene s1`. **Expect:** one frame
    warning at the start of the run (not per cycle), and guidance carries on.
@@ -242,7 +256,9 @@ Use a fresh `--out cal_scenes` so you start from an empty `scenes.json`.
 1. `--sim 1,1 heartbeat`. **Expect:** captured, chunks collected, nothing sent; chunk
    files and `mds.json` in `cal_sim\<run>\chunks\`.
 2. `--sim 1 ota`, `ota --device ist-hub`, `ota --device ist-hub --cloud --check`,
-   `ota --device ist-hub --cloud`, `--mode test` then `--confirm`, `--mode confirm`.
+   `ota --device ist-hub --cloud`, `--mode test`, `--mode confirm`. (`--confirm` after a
+   test in a separate command finds a fresh simulated board; that path is covered by the
+   unit tests.)
 
 ---
 
