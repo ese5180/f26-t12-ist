@@ -6,10 +6,10 @@ service (MCUmgr/SMP), the Memfault SDK and the MDS diagnostics relay. After that
 the hub, anchor and tag firmware from [`dwm1001_twr`](../dwm1001_twr) reaches the
 board over Bluetooth through nRF Cloud.
 
-The full procedure is in the [firmware guide](../README_USER_GUIDE.md):
+The full procedure is in the [firmware guide](../docs/guides/firmware-guide.md):
 **Part 2** builds overAir once and flashes it to every board, **Part 4** installs the
-role images through nRF Cloud. This file summarises the overAir side and keeps the
-manual OTA demo; it matches the guide's *Reference: overAir and the manual OTA demo*.
+role images through nRF Cloud. This file is the reference for overAir and keeps the
+manual OTA demo; the guide links here instead of repeating it.
 
 overAir shows over-the-air (OTA) firmware updates on the **Qorvo/Decawave DWM1001C**
 (on the **DWM1001-DEV** board), using **MCUboot** as the bootloader and **MCUmgr (SMP)
@@ -80,7 +80,7 @@ It prints one line per J-Link serial port, for example
 every serial terminal first. The script marks a plain `ist` line `<- no role`: on a
 board that has just been flashed with overAir that is expected, because the role
 arrives with the first update. After Part 4 every board shows its role's type and
-version, for example `COM8: 1dd877a33515cdf3  ist-hub 1.5.2  dwm1001c-rev1`.
+version, for example `COM8: 1dd877a33515cdf3  ist-hub 1.6.2  dwm1001c-rev1`.
 
 ## Target board
 

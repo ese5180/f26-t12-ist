@@ -48,9 +48,7 @@ bool OtaWorker::wait_idle(double timeout) {
 std::unique_ptr<SmpTransport> OtaWorker::transport() {
     std::lock_guard lk(mu_);
     if (v_.simulated) return world_->transport();
-    auto t = make_platform_smp();
-    if (!t) throw Abort("Bluetooth is not available in this build (it needs Windows 10 or later); pick Simulator to try it");
-    return t;
+    return make_platform_smp();
 }
 
 HttpFn OtaWorker::http() {

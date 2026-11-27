@@ -1,5 +1,4 @@
-// HTTPS: WinRT (Windows 10 or later). Other platforms have none (they have
-// no Bluetooth gateway either).
+// HTTPS: WinRT (Windows 10 or later).
 #include "upload.hpp"
 
 #include <cctype>
@@ -58,13 +57,11 @@ Uploader http_uploader(HttpFn http) {
 }
 
 Uploader platform_uploader() {
-    auto http = platform_http();
-    return http ? http_uploader(http) : Uploader{};
+    return http_uploader(platform_http());
 }
 
 }  // namespace ist
 
-#if defined(_WIN32) && defined(IST_HAVE_WINRT)
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.Streams.h>
@@ -137,10 +134,3 @@ HttpFn platform_http() { return send; }
 
 }  // namespace ist
 
-#else
-
-namespace ist {
-HttpFn platform_http() { return {}; }
-}  // namespace ist
-
-#endif

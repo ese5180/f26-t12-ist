@@ -25,7 +25,10 @@
 
 namespace ist {
 
-constexpr const char* SIM_FW_VERSION = "1.3.0";
+// What the simulated boards report in @I and @N: dwm1001_twr 1.6 (patch level
+// per role: anchor 1, hub 2, tag 3) and its protocol version.
+constexpr const char* SIM_FW_RELEASE = "1.6";
+constexpr int SIM_PROTO = 4;
 
 class Rng {
 public:

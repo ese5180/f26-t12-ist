@@ -279,6 +279,28 @@ TEST(one_dimension_ignores_a_tag_beside_the_line) {
     for (auto& row : rows) CHECK(row.pos[1] == 0 && row.pos[2] == 0);
 }
 
+// --tags-on-line: a tag standing on the hub-anchor line adds its two ranges to
+// the 1D fit (the default leaves tags out, see the test above).
+TEST(one_dimension_tags_on_line_adds_the_tags_ranges) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    r.hub->boards[2].pos = {1.2, 0.0, 1.0};  // on the line
+    bench_with_tape(*r.s, *r.hub);
+    auto plain = cmd_field(*r.s, args("field", [](Args& a) {
+                               a.rounds = 40;
+                               a.dry_run = true;
+                           }));
+    CHECK(contains(cap.out(), "over 1 links"));
+    auto with = cmd_field(*r.s, args("field", [](Args& a) {
+                              a.rounds = 40;
+                              a.dry_run = true;
+                              a.tags_on_line = true;
+                          }));
+    CHECK(contains(cap.out(), "over 3 links"));
+    CHECK(std::abs(with["anchor"][0] - 4.0) < 0.03 && std::abs(plain["anchor"][0] - 4.0) < 0.03);
+}
+
 TEST(flat_layout_is_the_default_for_boards_in_one_plane) {
     TempDir tmp;
     Capture cap;

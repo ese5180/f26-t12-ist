@@ -8,8 +8,13 @@
  * the interrupt path (CTRL_REG2), the threshold (INT1_THS) and duration
  * (INT1_DURATION) and arms the any-motion trigger on INT1 (INT1_CFG,
  * CTRL_REG3; not latched, see the overlay). After that the bus is silent until the
- * sensor interrupts: the driver then reads INT1_SRC once, which clears the
- * latch, and calls on_motion() on the system work queue.
+ * sensor interrupts: the driver then reads INT1_SRC once and calls on_motion()
+ * on the system work queue.
+ *
+ * Shared state is plain volatile words, as in the fleet layer: the nRF52832 is
+ * single-core, reads and writes an aligned word in one instruction, and every
+ * value below has one writer (the INT1 ISR, the system work queue, or the
+ * radio thread), so no atomics are needed.
  */
 #include <errno.h>
 #include <stdlib.h>
@@ -20,7 +25,6 @@
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/drivers/sensor/lis2dh.h>
 #include <zephyr/kernel.h>
-#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
 #ifdef CONFIG_SHELL
@@ -60,10 +64,10 @@ static const struct sensor_trigger trig = {
 	.chan = SENSOR_CHAN_ACCEL_XYZ,
 };
 static bool present;
-static atomic_t moving;
-static atomic_t gated; /* RAM only: 0 at every boot (MOT-06) */
-static atomic_t interrupts; /* trigger handler calls */
-static atomic_t isr_count;  /* INT1 GPIO interrupts */
+static volatile bool moving;         /* system work queue */
+static volatile bool gated;          /* radio thread; RAM only: off at every boot (MOT-06) */
+static volatile uint32_t interrupts; /* trigger handler calls (system work queue) */
+static volatile uint32_t isr_count;  /* INT1 GPIO interrupts (ISR) */
 static int64_t last_active; /* last interrupt, or INT1 seen still high */
 static K_SEM_DEFINE(motion_sem, 0, 1);
 static struct gpio_callback int1_cb;
@@ -86,12 +90,12 @@ static void on_motion(const struct device *dev, const struct sensor_trigger *t);
  * within REARM_MS; if not, arm the trigger again (I2C only in that case).
  */
 #define REARM_MS 100
-static atomic_t triggers_at_isr;
+static volatile uint32_t triggers_at_isr; /* ISR */
 
 static void rearm_check(struct k_work *w)
 {
 	ARG_UNUSED(w);
-	if (atomic_get(&interrupts) == atomic_get(&triggers_at_isr)) {
+	if (interrupts == triggers_at_isr) {
 		int rc = sensor_trigger_set(accel, &trig, on_motion);
 
 		printk("@X rearm %d\n", rc);
@@ -108,8 +112,8 @@ static void int1_isr(const struct device *dev, struct gpio_callback *cb, uint32_
 	ARG_UNUSED(dev);
 	ARG_UNUSED(cb);
 	ARG_UNUSED(pins);
-	atomic_inc(&isr_count);
-	atomic_set(&triggers_at_isr, atomic_get(&interrupts));
+	isr_count++;
+	triggers_at_isr = interrupts;
 	(void)k_work_reschedule(&rearm_work, K_MSEC(REARM_MS));
 	mark(MARK_INT, 1);
 	k_busy_wait(5);
@@ -141,7 +145,8 @@ static void hold_expired(struct k_work *w)
 		(void)k_work_reschedule(&hold_work, K_MSEC(left));
 		return;
 	}
-	if (atomic_cas(&moving, 1, 0)) {
+	if (moving) {
+		moving = false;
 		mark(MARK_MOVING, 0);
 		fleet_set_moving(false);
 		printk("@X 0\n");
@@ -155,11 +160,12 @@ static void on_motion(const struct device *dev, const struct sensor_trigger *tri
 {
 	ARG_UNUSED(dev);
 	ARG_UNUSED(trig);
-	atomic_inc(&interrupts);
+	interrupts++;
 	fleet_record_motion_event();
 	last_active = k_uptime_get();
 	(void)k_work_reschedule(&hold_work, K_MSEC(HOLD_CHECK_MS));
-	if (atomic_cas(&moving, 0, 1)) {
+	if (!moving) {
+		moving = true;
 		mark(MARK_MOVING, 1);
 		fleet_set_moving(true);
 		printk("@X 1\n");
@@ -257,24 +263,26 @@ uint8_t motion_flags(void)
 	if (!present) {
 		return 0;
 	}
-	return UWB_MF_SENSOR | (atomic_get(&moving) ? UWB_MF_MOVING : 0) |
-	       (atomic_get(&gated) ? UWB_MF_GATED : 0);
+	return UWB_MF_SENSOR | (moving ? UWB_MF_MOVING : 0) | (gated ? UWB_MF_GATED : 0);
 }
 
 bool motion_moving(void)
 {
-	return atomic_get(&moving) != 0;
+	return moving;
 }
 
 bool motion_gated(void)
 {
-	return atomic_get(&gated) != 0;
+	return gated;
 }
 
 void motion_set_gating(bool on, bool announce)
 {
 	on = on && present;
-	if (atomic_set(&gated, on) != (atomic_val_t)on || announce) {
+	bool was = gated;
+
+	gated = on;
+	if (was != on || announce) {
 		printk("@X %04x gating %d\n", uwb_self.addr, on ? 1 : 0);
 	}
 }
@@ -320,8 +328,7 @@ static int cmd_motion(const struct shell *sh, size_t argc, char **argv)
 	}
 	if (argc == 1) {
 		shell_print(sh, "@X state %d %d %u %u", motion_moving(), motion_gated(),
-			    (unsigned int)atomic_get(&interrupts),
-			    (unsigned int)atomic_get(&isr_count));
+			    (unsigned int)interrupts, (unsigned int)isr_count);
 		return 0;
 	}
 #if defined(CONFIG_TWR_MOTION_SELFTEST)

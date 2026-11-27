@@ -43,6 +43,12 @@ static dwt_config_t phy = {
 /* Nominal channel 5 / PRF64 smart-power settings; not per-board calibrated. */
 static dwt_txconfig_t txrf = { .PGdly = 0xc0, .power = 0x25456585UL };
 
+/* dwt_spicswakeup() wakes a sleeping DW1000 by holding chip select low for
+ * one long read: at least 500 us at the 2 MHz start-up rate (4 us per byte,
+ * plus the gaps). Used at boot and, in low-power builds, after every sleep.
+ */
+static uint8_t wake_buf[160];
+
 static int64_t now_us(void)
 {
 	return (int64_t)k_ticks_to_us_floor64((uint64_t)k_uptime_ticks());
@@ -119,9 +125,7 @@ int uwb_radio_init(uint8_t role)
 		 * reset it again. Found by HIL check E (tag rebooted while
 		 * tracking came up with "UWB unavailable").
 		 */
-		static uint8_t wake[160];
-
-		(void)dwt_spicswakeup(wake, sizeof(wake));
+		(void)dwt_spicswakeup(wake_buf, sizeof(wake_buf));
 		rc = dw_port_init();
 		if (rc) {
 			printk("DW1000 port initialization failed: %d\n", rc);
@@ -145,11 +149,6 @@ int uwb_radio_init(uint8_t role)
 }
 
 #if defined(CONFIG_TWR_LP_DW_SLEEP)
-/* dwt_spicswakeup() holds chip select low for one long read: at least
- * 500 us at the 2 MHz start-up rate (4 us per byte, plus the gaps).
- */
-#define WAKE_BUF_LEN 160
-static uint8_t wake_buf[WAKE_BUF_LEN];
 static int64_t slept_at_ms;
 
 struct uwb_lp_stats uwb_lp;

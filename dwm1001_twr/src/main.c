@@ -6,7 +6,7 @@
  * Every board runs one radio-owning thread (this one). The hub runs the
  * exchanges the PC asks for and forwards their raw results (hub.c);
  * anchors and tags answer the hub and each other (uwb_node.c). All
- * calibration and position math runs on the PC (host/istcal.py).
+ * calibration and position math runs on the PC (host/: istcal, istgui).
  *
  * The ranging exchange adapts https://github.com/foldedtoad/dwm1001
  * examples 05a and 05b.

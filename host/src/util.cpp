@@ -13,11 +13,7 @@
 #include <mutex>
 #include <thread>
 
-#ifdef _WIN32
 #include <windows.h>
-#else
-#include <csignal>
-#endif
 
 namespace ist {
 
@@ -56,7 +52,6 @@ void error_line(const std::string& msg) {
 
 // ---- Ctrl+C ----
 
-#ifdef _WIN32
 static BOOL WINAPI on_ctrl(DWORD type) {
     if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT) {
         g_interrupt = true;
@@ -65,16 +60,6 @@ static BOOL WINAPI on_ctrl(DWORD type) {
     return FALSE;
 }
 void install_interrupt_handler() { SetConsoleCtrlHandler(on_ctrl, TRUE); }
-#else
-static void on_sigint(int) { g_interrupt = true; }
-void install_interrupt_handler() {
-    struct sigaction sa {};
-    sa.sa_handler = on_sigint;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0;  // no SA_RESTART: a blocking read returns
-    sigaction(SIGINT, &sa, nullptr);
-}
-#endif
 
 bool interrupt_pending() { return g_interrupt.load(); }
 void clear_interrupt() { g_interrupt = false; }
@@ -94,11 +79,7 @@ double now() {
 std::string local_time(const char* fmt) {
     std::time_t t = std::time(nullptr);
     std::tm tm{};
-#ifdef _WIN32
     localtime_s(&tm, &t);
-#else
-    localtime_r(&t, &tm);
-#endif
     char buf[128];
     size_t n = std::strftime(buf, sizeof buf, fmt, &tm);
     return std::string(buf, n);

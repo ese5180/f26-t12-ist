@@ -1,5 +1,12 @@
 # Anchor low power Implementation Plan
 
+> **Status: implemented 2026-11-16 (dwm1001_twr 1.5).** Kept as the record of
+> the plan. The code differs from it where the design's *As built* and
+> *Follow-up* sections say (broadcast start instead of unicast, anchor-chosen
+> guards, `lp anchors|tags`); the current reference is
+> [`dwm1001_twr/README.md`](../../dwm1001_twr/README.md#low-power-mode-tags-and-anchors)
+> and, for the host, [`host/README.md`](../../host/README.md#low-power-anchors-and-tags).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** During tracking, anchors keep their DW1000 asleep except in windows around the tag slots the hub schedules, re-syncing to the hub every few seconds.
@@ -8,7 +15,7 @@
 
 **Tech Stack:** Zephyr/NCS v3.4.0 C (nRF52832 + DW1000), C++20 host (CMake, Dear ImGui).
 
-**Spec:** `docs/superpowers/specs/2026-11-16-anchor-low-power-design.md`
+**Spec:** [`anchor-low-power-design.md`](anchor-low-power-design.md)
 
 ## Global Constraints
 
@@ -78,5 +85,5 @@
 
 - [ ] Firmware builds: hub, anchor, tag (`tools\ncs.cmd west build ... -d dwm1001_twr\build_<role>`). Flash sizes noted.
 - [ ] Host build and `ist_tests` pass.
-- [ ] `docs/closed-loop-hil-plan.md` Part 2 gets an "Anchor low power" subsection with the hardware check steps from the spec.
+- [ ] [`docs/hil/closed-loop-hil-plan.md`](../hil/closed-loop-hil-plan.md) Part 2 gets an "Anchor low power" subsection with the hardware check steps from the spec.
 - [ ] Commit and push.

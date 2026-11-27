@@ -2,6 +2,22 @@
 
 Nov 8, 2026
 
+> **Status (2026-11-26): research notes, kept as written.** This was the first
+> design proposal. The system that was built differs from it in several places;
+> where they disagree, the component READMEs are right:
+>
+> | This note proposes | What was built |
+> | --- | --- |
+> | 8 boards, relay anchor A0 solves calibration and tag positions on the nRF52832 | Any number of anchors and tags; the **hub** (A0) only runs the exchanges and forwards raw ranges; every solve runs on the PC ([`host/`](../../host/README.md), *Where the math runs*) |
+> | Discovery and commands over BLE advertising | Discovery over UWB (`scan`: DISCOVER / HELLO); only the hub has a BLE connection, to the PC (Nordic UART service) or a USB cable |
+> | ALADIn round-robin broadcast ranging | One-poll, many-responses asymmetric DS-TWR, with the hub overhearing every exchange ([`dwm1001_twr/`](../../dwm1001_twr/README.md), *How a measurement works*) |
+> | Joint solve of positions and delays with no known geometry | Antenna delays on a bench from tape-measured positions (`istcal bench`); `bench --self` does the joint solve but needs about 7 boards; anchor layout in place from the fixed boards' ranges and an axis convention (`istcal field`) |
+> | EKF on A0 | Constant-velocity Kalman filter on the PC |
+> | Anchor watchdog during tracking | Not built yet |
+>
+> The option survey that led to these choices is
+> [`uwb-calibration-algorithms.md`](uwb-calibration-algorithms.md).
+
 ## Summary
 
 Calibrate with all-to-all UWB ranging among the 8 boards while they sit still: once on a bench for each board's antenna delay, then in place for anchor positions. The relay anchor solves both and keeps checking them during tracking. No external tools are strictly required: each DWM1001's factory antenna delay (stored in OTP) acts as a prior, and one tape-measured distance makes the result far more robust.

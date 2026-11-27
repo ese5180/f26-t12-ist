@@ -112,6 +112,7 @@
 #define ACK_TIMEOUT_US 300000
 #define POLL_TIMEOUT_US 5000
 #define UUS_PER_MS 975 /* 1 ms = 975 UWB microseconds */
+#define DTU_PER_US 63898 /* DW1000 time units per microsecond (63.8976) */
 
 /* ---- Output queue: radio thread -> output thread ----
  * Single producer (radio thread), single consumer (output thread) on a
@@ -410,9 +411,9 @@ static void out_wait(void)
 	}
 }
 
-/* Send a CMD telling x->init to run the exchange in x (receiver on after). */
 static bool lp_tags = true; /* tag low power: DW1000 deep sleep between polls (`lp tags`) */
 
+/* Send a CMD telling x->init to run the exchange in x (receiver on after). */
 static bool send_cmd(const struct uwb_exch *x, uint8_t sub)
 {
 	uint8_t f[UWB_MAX_FRAME];
@@ -1384,10 +1385,10 @@ static void cmd_track(uint32_t rounds, const uint16_t *tags, int nt, const uint1
 					   : (int64_t)(lp_at - (uint64_t)LP_SYNC_LEAD_UUS * UUS_TO_DTU -
 						       hub_now64());
 
-		if (sync_dtu < (int64_t)us * 63898) {
+		if (sync_dtu < (int64_t)us * DTU_PER_US) {
 			/* The schedule event comes first. */
 			if (sync_dtu > 0) {
-				trk_listen(MIN((uint32_t)(sync_dtu / 63898) + 1U, 20000U));
+				trk_listen(MIN((uint32_t)(sync_dtu / DTU_PER_US) + 1U, 20000U));
 			} else {
 				lp_event();
 			}

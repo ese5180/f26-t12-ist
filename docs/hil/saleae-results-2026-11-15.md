@@ -1,9 +1,17 @@
 # Closed-loop HIL Part 1: Saleae results (2026-11-15)
 
+Part 1 of the [closed-loop HIL plan](closed-loop-hil-plan.md). Every capture,
+CSV and console log named below is in
+[`GeneratedFiles/saleae/`](../../GeneratedFiles/saleae/); the analysis scripts
+(`i2c_txn.py`, `edges.py`, `check_c.py`, `check_e.py`, `check_e.ps1`) are in
+[`GeneratedFiles/hil/`](../../GeneratedFiles/hil/). Board roles have moved since
+(see the bench notes in the [test guide](../testing/test-guide.md)): the IDs below
+are the ones of that day.
+
 Bench: tag 6b36 (J-Link 760228289, COM6) with the Saleae Logic 8 on J7
 (CH0 SDA, CH1 SCL, CH2 INT marker P0.27, CH3 moving P0.23, CH4 DW1000 awake
 P0.13); hub 7715 (J-Link 760228277, COM5). 10 MS/s; a 200 ns glitch filter on
-CH0/CH1 (see "I2C bus" below). Firmware: the commit that adds this file.
+CH0/CH1 (see defect 3 below). Firmware: commit `e2d42a7` (dwm1001_twr 1.4).
 Both boards were flashed without `--erase`; the stored calibration survived
 (hub 16461 / 20261115, tag 16450 / 20261115).
 
@@ -18,7 +26,7 @@ Both boards were flashed without `--erase`; the stored calibration survived
 ## A. Configuration
 
 Capture triggered on the first SCL edge after a tag reset. Decoded with
-`hil/i2c_txn.py A_config_i2c.csv`:
+`GeneratedFiles/hil/i2c_txn.py A_config_i2c.csv`:
 
 | Register | Written / read | Meaning |
 | --- | --- | --- |
@@ -65,8 +73,9 @@ Capture triggered on CH2 rising, 12 s after.
 
 ## E. Gating
 
-`hil/check_e.ps1` drives both consoles; CH4 rising edges = DW1000 wake-ups
-= tag polls (`hil/check_e.py`, last 15 s of each phase):
+`GeneratedFiles/hil/check_e.ps1` drives both consoles; CH4 rising edges =
+DW1000 wake-ups = tag polls (`GeneratedFiles/hil/check_e.py`, last 15 s of each
+phase):
 
 | Phase | CH4 | Want |
 | --- | --- | --- |

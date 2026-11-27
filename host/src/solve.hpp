@@ -3,7 +3,7 @@
 // Problem sizes are tiny (at most a few dozen boards), so small dense solvers
 // are plenty. All lengths are metres.
 //
-// Range model (docs/uwb-calibration-algorithms.md section 6.1):
+// Range model (docs/research/uwb-calibration-algorithms.md section 6.1):
 //
 //     measured_ij = |p_i - p_j| + b_i + b_j + noise
 //

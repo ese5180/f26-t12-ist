@@ -7,8 +7,8 @@ SoC. The board in use is the **DWM1001-DEV** (`decawave_dwm1001_dev`).
 
 The step-by-step workflow (set-up, flashing overAir, building the role images,
 releasing them through nRF Cloud) is in the
-[firmware guide](../README_USER_GUIDE.md). This file is the reference for the
-layer itself and matches the guide's *Reference: the fleet layer*.
+[firmware guide](../docs/guides/firmware-guide.md). This file is the reference for
+the layer itself; the guide links here instead of repeating it.
 
 * MCUboot image format and the MCUmgr (SMP) Bluetooth transport that receives the
   **next** OTA update
@@ -42,7 +42,7 @@ What every fleet image reports to nRF Cloud, and what `fleet_info` prints:
 ```text
 uart:~$ fleet_info
 device: 1dd877a33515cdf3
-software: ist-hub 1.5.2
+software: ist-hub 1.6.2
 hardware: dwm1001c-rev1
 ```
 
@@ -68,7 +68,7 @@ but the procedure does not use it.
 | `fleet.overlay` | Board-independent devicetree: points the Memfault coredump and settings `chosen` nodes at the board layer's partitions |
 | `boards/<board>.overlay` | Board layer: the coredump and settings partitions for that board's flash layout. `boards/decawave_dwm1001_dev.overlay` is the DWM1001-DEV |
 | `include/fleet_management.h` | App API. Without `FLEET` every call compiles to nothing |
-| `src/fleet_management.c` | Device info, heartbeat metrics, shell commands. Values shared between threads are plain `volatile` words: the nRF52832 is single-core and reads or writes an aligned word in one instruction, so no atomics are needed |
+| `src/fleet_management.c` | Device info, heartbeat metrics, shell commands. Values shared between threads are plain `volatile` words: the nRF52832 is single-core and reads or writes an aligned word in one instruction, so no atomics are needed. The position (three words) is written and read with interrupts locked, so a heartbeat never mixes two positions |
 | `src/fleet_bluetooth.c` | Advertising for SMP and MDS: `fleet_bt_start()` |
 | `src/fleet_calibration.c` | Stored antenna delay and position: `fleet_cal_get/set/clear()`, `fleet_cal_*_position()`, `cal` shell command |
 | `config/` | Memfault metric definitions and platform config |
@@ -99,7 +99,8 @@ A board without a layer stops the build with `fleet: no board layer for ...`.
 Builds with `-DFLEET=OFF` need no layer.
 
 The code itself is board-independent but assumes a **single-core SoC**: values
-shared between threads are plain `volatile` words, with no atomics or locks.
+shared between threads are plain `volatile` words, with no atomics, and the one
+multi-word value (the position) is copied with interrupts locked.
 `fleet_management.h` enforces this with `BUILD_ASSERT(CONFIG_MP_MAX_NUM_CPUS == 1)`.
 The size trims in `fleet.conf` are sized for the DWM1001-DEV's 200 KB image slot.
 
@@ -150,20 +151,21 @@ MCUboot**. Flash a normal (sysbuild) build again before testing OTA (guide Part 
 
 ## Flash budget
 
-The DWM1001 app slot holds 196,272 bytes. Signed image sizes of the dwm1001\_twr 1.5
-builds (NCS 3.4.0, Nov 2026, with calibration storage, motion detection and low
-power):
+The DWM1001 app slot holds 196,272 bytes. Signed image sizes of the dwm1001\_twr 1.6
+builds (NCS 3.4.0, 2026-11-26, with calibration storage, motion detection, low power
+and target placement):
 
-| Image | Signed image | Free in the slot |
-|---|---|---|
-| dwm1001\_twr hub | 178,660 B (91%) | 17.2 KB |
-| dwm1001\_twr tag | 178,008 B (91%) | 17.8 KB |
-| dwm1001\_twr anchor | 171,456 B (87%) | 24.2 KB |
-| overAir | 174,992 B (89%, older measurement) | 20.8 KB |
+| Image | Signed image | Free in the slot | RAM |
+|---|---|---|---|
+| dwm1001\_twr tag | 179,568 B (91%) | 16.3 KB | 87.8% |
+| dwm1001\_twr hub | 178,964 B (91%) | 16.9 KB | **96.4%** |
+| dwm1001\_twr anchor | 171,280 B (87%) | 24.4 KB | 86.8% |
+| overAir 1.1.0 | 170,568 B (87%) | 25.1 KB | |
 
-The hub carries the PC command set and the Nordic UART service (about 2 KB,
-`CONFIG_TWR_HUB_BLE`), so it is the largest image. Check the `FLASH:` and `RAM:`
-lines after every build and every feature you add.
+The tag carries the LED renderer and the mark button; the hub carries the PC command
+set and the Nordic UART service (about 2 KB, `CONFIG_TWR_HUB_BLE`) and has the least
+RAM left. Check the `FLASH:` and `RAM:` lines after every build and every feature you
+add.
 
 Asserts stay enabled, but their strings are stripped (`CONFIG_ASSERT_NO_*_INFO`).
 Without that the ranging images do not fit.

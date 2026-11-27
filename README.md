@@ -79,13 +79,13 @@ We have communicated with:
 48 KB
 ● How large is your existing application code?
 
-The application slot is 200 KB (196,272 bytes usable for the image). Our signed firmware images (dwm1001_twr 1.5) are 171–179 KB: hub 178,660 B, tag 178,008 B, anchor 171,456 B
+The application slot is 200 KB (196,272 bytes usable for the image). Our signed firmware images (dwm1001_twr 1.6) are 171–180 KB: tag 179,568 B, hub 178,964 B, anchor 171,280 B; the overAir bootloader app is 170,568 B ([flash budget](fleet/README.md#flash-budget))
 ● Does the bootloader or application code handle the firmware image download?
 
 The application handles the firmware download. The downloaded image is written to Slot 1. After a reset, MCUboot verifies the image and performs the firmware update.
 ● What wireless communication is used to download the images to your device?
 
-We use Bluetooth to download firmware images, because the DWM1001 supportsBluetooth, and it allows firmware updates directly from a smartphone using nRF Connect Device Manager without additional network.
+We use Bluetooth to download firmware images, because the DWM1001 supports Bluetooth, and it allows firmware updates directly from a smartphone using nRF Connect Device Manager without additional network.
 ○ If you have multiple wireless communications at your disposal, why did you choose this
 method?
 ● Where are the downloaded firmware images stored?
@@ -124,7 +124,7 @@ One Claude Code session (run through Hapimatic) wrote the firmware, built and fl
 4. **Measure** with a Saleae Logic 8 that Claude controls through the Logic 2 MCP server: the accelerometer's I2C bus on J7 pins 5/6 and three firmware marker pins (interrupt, `moving`, DW1000 awake) on J7 pins 4/7/8.
 5. **Analyse** the exported CSVs with small scripts (`GeneratedFiles/hil/i2c_txn.py`, `edges.py`, `check_c.py`, `check_e.py`) that print PASS/FAIL per requirement. On a failure, Claude reads the capture, fixes the firmware and goes back to step 1.
 
-Most checks run unattended: the accelerometer's built-in **self-test** moves its proof mass electrostatically, so the whole interrupt chain can be exercised 50 times without anyone touching the board. For the one check that needs real motion, Claude arms the Saleae and asks a person to wiggle the board. The loop found and fixed four real defects (sensor missing at boot, an I2C interrupt storm that could disable detection, a marginal 400 kHz bus, and a low-power tag losing its radio after a reboot). The plan is [`docs/closed-loop-hil-plan.md`](docs/closed-loop-hil-plan.md); every capture and result is in [`GeneratedFiles/saleae/RESULTS.md`](GeneratedFiles/saleae/RESULTS.md).
+Most checks run unattended: the accelerometer's built-in **self-test** moves its proof mass electrostatically, so the whole interrupt chain can be exercised 50 times without anyone touching the board. For the one check that needs real motion, Claude arms the Saleae and asks a person to wiggle the board. The loop found and fixed four real defects (sensor missing at boot, an I2C interrupt storm that could disable detection, a marginal 400 kHz bus, and a low-power tag losing its radio after a reboot). The plan is [`docs/hil/closed-loop-hil-plan.md`](docs/hil/closed-loop-hil-plan.md); the results are in [`docs/hil/saleae-results-2026-11-15.md`](docs/hil/saleae-results-2026-11-15.md), and every capture is in `GeneratedFiles/saleae/`. All project documentation is indexed in [`docs/README.md`](docs/README.md).
 
 ### How the feature works
 

@@ -1,4 +1,4 @@
-// USB serial link (Windows COM ports, or POSIX ttys) and port listing.
+// USB serial link (Windows COM ports) and port listing.
 #include <atomic>
 #include <format>
 #include <thread>
@@ -6,24 +6,13 @@
 #include "link.hpp"
 #include "util.hpp"
 
-#ifdef _WIN32
 #include <windows.h>
 // windows.h first
 #include <devguid.h>
 #include <setupapi.h>
-#else
-#include <dirent.h>
-#include <fcntl.h>
-#include <termios.h>
-#include <unistd.h>
-
-#include <climits>
-#include <cstdlib>
-#endif
 
 namespace ist {
 
-#ifdef _WIN32
 
 struct SerialLink::Impl {
     HANDLE h = INVALID_HANDLE_VALUE;
@@ -129,101 +118,6 @@ std::vector<PortInfo> list_serial_ports() {
     return out;
 }
 
-#else  // POSIX
-
-struct SerialLink::Impl {
-    int fd = -1;
-    std::atomic<bool> stop{false};
-    std::thread reader;
-};
-
-static speed_t baud_const(int baud) {
-    switch (baud) {
-        case 9600: return B9600;
-        case 19200: return B19200;
-        case 38400: return B38400;
-        case 57600: return B57600;
-        default: return B115200;
-    }
-}
-
-SerialLink::SerialLink(const std::string& port, int baud) : Link("USB"), impl_(std::make_unique<Impl>()) {
-    impl_->fd = ::open(port.c_str(), O_RDWR | O_NOCTTY);
-    if (impl_->fd < 0) throw LinkError(std::format("could not open {}", port));
-    termios tio{};
-    tcgetattr(impl_->fd, &tio);
-    cfmakeraw(&tio);
-    cfsetispeed(&tio, baud_const(baud));
-    cfsetospeed(&tio, baud_const(baud));
-    tio.c_cflag |= CLOCAL | CREAD;
-    tio.c_cc[VMIN] = 0;
-    tio.c_cc[VTIME] = 1;  // 100 ms
-    tcsetattr(impl_->fd, TCSANOW, &tio);
-    impl_->reader = std::thread([this] {
-        std::string buf;
-        char chunk[256];
-        while (!impl_->stop) {
-            ssize_t n = ::read(impl_->fd, chunk, sizeof chunk);
-            if (n < 0) {
-                if (!impl_->stop) alive = false;
-                break;
-            }
-            if (n == 0) continue;
-            buf.append(chunk, static_cast<size_t>(n));
-            size_t p;
-            while ((p = buf.find('\n')) != std::string::npos) {
-                got(buf.substr(0, p));
-                buf.erase(0, p + 1);
-            }
-        }
-    });
-    (void)!::write(impl_->fd, "\r", 1);
-}
-
-void SerialLink::do_send(const std::string& cmd) {
-    std::string data = "uwb " + cmd + "\r";
-    if (::write(impl_->fd, data.data(), data.size()) != static_cast<ssize_t>(data.size())) {
-        alive = false;
-        throw LinkError("USB write failed");
-    }
-}
-
-void SerialLink::close() {
-    if (impl_->fd < 0) return;
-    impl_->stop = true;
-    if (impl_->reader.joinable()) impl_->reader.join();
-    ::close(impl_->fd);
-    impl_->fd = -1;
-}
-
-std::vector<PortInfo> list_serial_ports() {
-    std::vector<PortInfo> out;
-    // /dev/serial/by-id names carry the maker (usb-SEGGER_J-Link_...).
-    if (DIR* d = opendir("/dev/serial/by-id")) {
-        while (dirent* e = readdir(d)) {
-            if (e->d_name[0] == '.') continue;
-            std::string link = std::string("/dev/serial/by-id/") + e->d_name;
-            char real[PATH_MAX];
-            if (realpath(link.c_str(), real)) out.push_back({real, e->d_name});
-        }
-        closedir(d);
-    }
-    if (DIR* d = opendir("/dev")) {
-        while (dirent* e = readdir(d)) {
-            std::string n = e->d_name;
-            if (starts_with(n, "ttyACM") || starts_with(n, "ttyUSB") || starts_with(n, "cu.usbmodem")) {
-                std::string dev = "/dev/" + n;
-                bool seen = false;
-                for (auto& p : out) seen = seen || p.device == dev;
-                if (!seen) out.push_back({dev, ""});
-            }
-        }
-        closedir(d);
-    }
-    return out;
-}
-
-#endif
 
 SerialLink::~SerialLink() { close(); }
 

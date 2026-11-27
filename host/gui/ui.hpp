@@ -1,5 +1,5 @@
-// The window of istgui, drawn with Dear ImGui each frame. The platform files
-// (main_win32.cpp, main_glfw.cpp) open the window and call frame().
+// The window of istgui, drawn with Dear ImGui each frame. main_win32.cpp opens
+// the window (Win32 + Direct3D 11) and calls frame().
 #pragma once
 
 #include <array>

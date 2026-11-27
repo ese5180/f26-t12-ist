@@ -1,5 +1,13 @@
 # Tag Target Placement Implementation Plan
 
+> **Status: implemented (dwm1001_twr 1.6, host).** Tasks 1 to 12 were carried out;
+> the boxes below were left as written. Where the code went another way, the design's
+> [*As built*](target-placement-design.md#as-built-dwm1001_twr-16-host-as-of-2026-11-26)
+> section says so. The bench steps of Tasks 8 to 11 (LEDs, button, three-board run)
+> and the PPK2 step of Task 12 are tracked in the
+> [bench checklist](../../dwm1001_twr/README.md#bench-checklist-target-placement-not-yet-run).
+> `README_USER_GUIDE.md` is now [`docs/guides/firmware-guide.md`](../guides/firmware-guide.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Store per-scene target positions on the host, capture a mark with the button on a tag, and guide a prop onto that mark with the tag's four LEDs.
@@ -8,7 +16,7 @@
 
 **Tech Stack:** Zephyr / NCS v3.4.0, C (nRF52832, `dwm1001_twr`); C++20 (`host/`, Dear ImGui for `istgui`); the project's own `check.hpp` test framework.
 
-**Spec:** `docs/superpowers/specs/2026-11-22-tag-target-placement-design.md`
+**Spec:** [`target-placement-design.md`](target-placement-design.md)
 
 ## Global Constraints
 
@@ -609,7 +617,7 @@ In `host/README.md`: a *Scenes and target placement* section (the workflow, reco
 
 - [ ] **Step 4: Measure what the LEDs cost**
 
-With the PPK2 rig from `docs/closed-loop-hil-plan.md`, measure a tag's current while
+With the PPK2 rig from `docs/hil/closed-loop-hil-plan.md`, measure a tag's current while
 guiding (worst case: both pairs lit at the fast rate) against the same tag on the
 mark with the LEDs dark. Record both numbers in `host/README.md` beside the
 low-power section, so the battery cost of guidance is on record rather than assumed.

@@ -68,9 +68,9 @@ host\build\istcal.exe --help
 host\build\istgui.exe
 ```
 
-On Linux or macOS the same CMake project builds with g++ or clang (USB and the
-simulator; there is no Bluetooth backend there): `cmake -S host -B host/build && cmake --build host/build`.
-`istgui` is built there too when GLFW 3 and OpenGL are installed (`apt install libglfw3-dev`).
+Both programs are for Windows 10 or later and build with MSVC only (CMake stops with
+any other compiler): Bluetooth and HTTPS go through WinRT, USB through the Win32 serial
+API and the window through Win32 and Direct3D 11.
 
 ## The window: istgui
 
@@ -114,23 +114,12 @@ host\build.cmd test
    `cmake -S host -B host\build -G Ninja -DIST_IMGUI_DIR=C:\src\imgui`.
 3. It builds `host\build\istcal.exe`, `host\build\istgui.exe` and
    `host\build\ist_tests.exe`, then (with `test`) runs the tests, which include
-   the window's controller against the simulator. Expect `130 passed, 0 failed`.
+   the window's controller against the simulator. Expect `197 passed, 0 failed`.
 
 Later runs only rebuild what changed. To start over, delete `host\build\`.
 `-DIST_GUI=OFF` builds only the terminal program.
 
-From WSL, call the same script through Windows (a Linux build has no Bluetooth):
-`cmd.exe /c "host\build.cmd test"`.
-
-On Linux, install GLFW and OpenGL headers first, then build with CMake. The window
-is built when they are found (the configure step says so if not). This path has
-not been compiled yet (see *Status*):
-
-```sh
-sudo apt install build-essential cmake ninja-build libglfw3-dev libgl-dev
-cmake -S host -B host/build -G Ninja && cmake --build host/build
-host/build/istgui --sim 2,1 --demo
-```
+From WSL, call the same script through Windows: `cmd.exe /c "host\build.cmd test"`.
 
 ### Starting the window
 
@@ -489,7 +478,7 @@ host\build\istcal.exe --ble bench --pos hub=0 --pos anchor1=1,0.5 --pos anchor2=
 together) and slightly long on a weak one (far apart). Whatever bias the bench
 pairs carry is stored in the delays and added to every range later. The bias is
 about zero near −77 dBm, roughly 5 m for these boards
-([section 6.9](../docs/uwb-calibration-algorithms.md#69-practical-rules-for-any-antenna-delay-session)),
+([section 6.9](../docs/research/uwb-calibration-algorithms.md#69-practical-rules-for-any-antenna-delay-session)),
 so most pairs should be near that distance.
 
 | Bench | Optimal | Viable | Avoid |
@@ -685,7 +674,7 @@ record. How to switch it:
 The column of four reads as two pairs, one per axis, and **the lit LED is the way to push**.
 Two LEDs are red, so the pairs are told apart by position in the column: the tag carries a
 physical index mark on its upstage end and a legend printed relative to it (build
-requirement; [`README_USER_GUIDE.md`](../README_USER_GUIDE.md#mounting-a-tag-the-index-mark)).
+requirement; [firmware guide, *Mounting a tag*](../docs/guides/firmware-guide.md#mounting-a-tag-the-index-mark)).
 
 | LED | Colour | Lit means |
 | --- | --- | --- |
@@ -830,7 +819,7 @@ they are not free: while any pattern is lit the 50 ms LED timer keeps the CPU aw
 stops when everything is dark. **The PPK2 measurement has not been taken**: the tag's
 current while guiding (worst case, both pairs lit at the fast rate) against the same tag on
 its mark with the LEDs dark. It needs the rig in
-[`docs/closed-loop-hil-plan.md`](../docs/closed-loop-hil-plan.md). Until it is, the battery
+[`docs/hil/closed-loop-hil-plan.md`](../docs/hil/closed-loop-hil-plan.md). Until it is, the battery
 cost of guidance is unknown and no number is given here. The firmware's
 [bench checklist](../dwm1001_twr/README.md#bench-checklist-target-placement-not-yet-run)
 (item 24) lists it.
@@ -941,7 +930,7 @@ there too.
 ```powershell
 host\build\istcal.exe ota                                                # list the boards in range
 host\build\istcal.exe ota --device ist-anchor                            # what it runs
-host\build\istcal.exe ota --device ist-anchor --file dwm1001_twr\dist\ist-anchor-v1.5.1.signed.bin
+host\build\istcal.exe ota --device ist-anchor --file dwm1001_twr\dist\ist-anchor-v1.6.1.signed.bin
 host\build\istcal.exe ota --device ist-hub --cloud --check               # is there a newer release?
 host\build\istcal.exe ota --device ist-hub --cloud                       # install it
 host\build\istcal.exe ota --device ist-tag --file app.signed.bin --mode test
@@ -1043,7 +1032,7 @@ The latest `roster.json`, `calibration.json` and `layout.json` are also kept in
 The firmware produces raw ranges and signal diagnostics; this program does every
 solve. Reasons, for this hardware (nRF52832: 64 KB RAM, 512 KB flash):
 
-- **Flash.** The hub image fills its slot to within about 300 bytes. A least-squares
+- **Flash.** The hub image uses 91% of its 196 KB slot and 96% of its RAM. A least-squares
   solver, an eigen-solver and the matrices would not fit.
 - **Iteration.** Calibration procedures change while we learn; a rebuild of this
   program needs no OTA update of every board.
@@ -1058,32 +1047,31 @@ calibration should stay here.
 ## Status
 
 - The host program is tested against the simulated hub: `host\build.cmd test`
-  (189 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
+  (197 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
   2D and 3D, the whole flow with 1, 2, 3 and 4 anchors, the device list, the
   window's controller and isometric projection, motion gating, low power, `heartbeat`,
   firmware updates, and scenes: the store, the guidance byte and its hysteresis, record
   and track mode, mark capture, and the Scenes panel's controller). Run a subset by name:
   `host\build.cmd test field`.
-- `istgui` has been run against the simulator on Windows (MSVC, Direct3D 11). Its
-  Linux/macOS front end (`gui/main_glfw.cpp`) has **not been compiled yet**.
+- `istgui` has been run against the simulator (MSVC, Direct3D 11).
 - The Bluetooth link's line handling is tested against a stand-in transport. The
   WinRT transport scans, but has **not yet connected to a real hub**.
-- The USB serial link has **not yet been run against a real hub** either, and the
-  Linux/macOS build has not been compiled.
+- The USB serial link has **not yet been run against a real hub** either.
 - On hardware (dwm1001\_twr 1.5, one hub, three anchors and one tag on a floor):
   `scan`, bench and field calibration and 2D tracking work.
-- **Scenes, guidance and the mark button (dwm1001_twr 1.6) have not been run on any
-  hardware.** No board was flashed with 1.6. The host side runs against the simulator,
-  which accepts `guide` and can inject a button press; the firmware builds for all three
-  roles and nothing more. Not yet seen on a board: the LEDs themselves (which physical LED
+- **Scenes, guidance and the mark button (dwm1001_twr 1.6): bench checks have only
+  started.** On 2026-11-26 a hub, an anchor and a tag were flashed with 1.6.1 by cable;
+  they boot with protocol 4 and the tag's motion detection works (test guide Part B, in
+  progress). The host side runs against the simulator, which accepts `guide` and can
+  inject a button press. Not yet seen on a board: the LEDs themselves (which physical LED
   is which, whether the three rates read in the dark, whether the pip is told from the
   medium rate), the 2.5 s dark timeout, one press giving exactly one report, and any of
   the window's banner, chime and pins against a real tag. The ordered list is in
   [`dwm1001_twr/README.md`](../dwm1001_twr/README.md#bench-checklist-target-placement-not-yet-run).
   The PPK2 measurement of what the LEDs cost has not been taken. The warning when the layout has
   changed since the marks were captured (see *The calibration frame*) is tested against
-  the simulator only. The hub image has the least headroom in the project: RAM 96.41% and 91.07% of
-  its slot.
+  the simulator only. The hub image has the least headroom in the project: RAM 96.41% and
+  91.01% of its slot.
 - Firmware updates (`ota`, the window's **Firmware update**) are tested against
   simulated boards that answer SMP and boot like MCUboot (test, confirm, revert),
   a simulated nRF Cloud, and the real 1.4.0 `.signed.bin` and `dfu_application.zip`
@@ -1091,21 +1079,21 @@ calibration should stay here.
   lookup have **not yet been run against a real board or nRF Cloud**.
 - `heartbeat` is tested against the simulator and a stand-in Bluetooth transport.
   Its MDS collection (WinRT) and HTTPS upload have **not yet been run against a real
-  hub or Memfault**. The hub image with the `heartbeat` command fits its slot (1.5.2:
-  179 KB of the 196 KB slot).
+  hub or Memfault**. The hub image with the `heartbeat` command fits its slot (1.6:
+  178,628 B of the 196,272 B slot).
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| `CMakeLists.txt`, `build.cmd` | Build (MSVC on Windows; any C++20 compiler elsewhere) |
+| `CMakeLists.txt`, `build.cmd` | Build (MSVC on Windows only) |
 | `src/main.cpp` | Entry point of `istcal` |
 | `src/app.*` | The session, the commands, the console and the output files |
 | `src/cli.*` | The command line (global options, commands and their options, help) |
 | `src/protocol.*` | Parsing of the hub's `@` lines; radio constants and signal-power formulas |
 | `src/solve.*` | Delay least squares; layout (MDS, Levenberg–Marquardt), position fixes and Kalman filter in 1D, 2D and 3D |
 | `src/link.*` | Link base, simulator link, Bluetooth line handling, finding the hub's serial port |
-| `src/link_serial.cpp` | USB serial (Win32, or POSIX termios) |
+| `src/link_serial.cpp` | USB serial (Win32) and the COM port list |
 | `src/link_ble.cpp` | Bluetooth LE through WinRT (Nordic UART service, Memfault diagnostic service) |
 | `src/upload.*` | HTTPS (WinRT): Memfault chunk upload, release lookup and download |
 | `src/ota.*` | Firmware update flow: read a board, upload, mark, reset, verify, confirm; nRF Cloud releases |
@@ -1121,7 +1109,7 @@ calibration should stay here.
 | `gui/controller.*` | The window's worker: one session on a background thread, fed console lines; the state the window draws |
 | `gui/iso.hpp` | The isometric projection of the map |
 | `gui/ui.*` | The window (Dear ImGui) |
-| `gui/main_win32.cpp`, `gui/main_glfw.cpp` | Window and graphics setup: Win32 + Direct3D 11, or GLFW + OpenGL |
+| `gui/main_win32.cpp` | Window and graphics setup: Win32 + Direct3D 11 |
 | `tests/` | See *Status* |
 
 ## Troubleshooting
@@ -1129,7 +1117,6 @@ calibration should stay here.
 | Symptom | Fix |
 | --- | --- |
 | `could not connect to 'ist-hub' over Bluetooth: not found` | Hub off or out of range, PC Bluetooth off, or a phone is connected to the hub (it then stops advertising) |
-| `Bluetooth is not available in this build` | Bluetooth needs the Windows build (MSVC); use `--port` for USB |
 | `build.cmd: Visual Studio not found` | Install the Build Tools (see *Setup*) |
 | `the Bluetooth link to the hub was lost` | Move closer and run the command again; the hub stopped its mode by itself |
 | `the hub firmware has no mode command` | Update the hub, anchors and tags to dwm1001_twr 1.4.0 or later |

@@ -845,9 +845,10 @@ std::optional<DelayResult> cmd_bench(Session& s, const Args& args) {
         res = solve_delays(pstats, known, prior);
         b = res->b;
         sig = res->sigma;
-        say(std::format("\nantenna delays from {} tape-measured distance(s) ({:+d} spare equations; the factory "
-                        "value fills the rest)",
-                        res->used.size(), res->spare));
+        std::string spare = res->spare >= 0 ? std::format("{} spare equation(s)", res->spare)
+                                            : std::format("{} fewer equations than boards", -res->spare);
+        say(std::format("\nantenna delays from {} tape-measured distance(s) ({}; the factory value fills the rest)",
+                        res->used.size(), spare));
         // Each pair: the tape, the range now, and the range once the new delays are in.
         say(std::format("  {:<20} {:>9} {:>10} {:>10} {:>9}", "pair", "tape (m)", "now (m)", "after (m)", "off (cm)"));
         for (auto& [p, e] : res->residual) {
@@ -1071,7 +1072,10 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
     if (flat && !args.z.empty()) warn("--z is for --layout 3d: in a flat layout every fixed board is at height 0");
     // On a line a tag only helps if it really is on the line; anywhere else it
     // would stretch the result, so it is left out unless the operator says so.
-    bool use_tags = !flat && !s.tags().empty() && !args.fixed_only && (dim > 1 || args.tags_on_line);
+    // The flat solver places the fixed boards from their own ranges only, so a
+    // run that uses the tags' ranges goes through the general one.
+    bool use_tags = !s.tags().empty() && !args.fixed_only && (dim == 1 ? args.tags_on_line : !flat);
+    const bool plane = flat && !use_tags;
     std::vector<std::vector<Range>> sessions;
     if (!args.data.empty())
         sessions = load_sessions(args.data);
@@ -1095,7 +1099,7 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
 
     std::map<Pair, double> measured;
     auto solve = [&](bool uncorrected) {
-        if (flat) return plane_layout(s, sessions, fixed, known_pairs, args.side, dim, uncorrected,
+        if (plane) return plane_layout(s, sessions, fixed, known_pairs, args.side, dim, uncorrected,
                                       uncorrected ? nullptr : &measured);
         auto links = session_links(s, sessions, only, uncorrected);
         if (links.empty()) throw Abort("no ranges between the fixed boards: check that they see each other");
@@ -1152,7 +1156,7 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
     auto residual = lay.residual;
     std::stable_sort(residual.begin(), residual.end(),
                      [](auto& x, auto& y) { return std::abs(std::get<2>(x)) > std::abs(std::get<2>(y)); });
-    if (flat) {
+    if (plane) {
         // Every pair of fixed boards: what was measured and what the layout gives.
         say(std::format("\n  {:<20} {:>10} {:>10} {:>9}", "pair", "range (m)", "layout (m)", "off (cm)"));
         for (auto& [a, b, e] : residual) {
@@ -1644,7 +1648,7 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
         if (dim == 1) {
             say("  (x runs from the hub towards the anchor; the tag's distance from that line does not affect x)");
             say("  one dimension cannot see y, so no mark can be judged: every tag with a mark shows the lost "
-                "pattern (all four LEDs lit), and no mark can be recorded");
+                "pattern (all four LEDs pip once a second), and no mark can be recorded");
         }
         if (std::find(variants.begin(), variants.end(), "on") == variants.end())
             warn("guidance and captures in this run use positions WITHOUT the calibration corrections; "
@@ -2178,7 +2182,6 @@ void cmd_ota(const Args& a) {
     } else {
         t = make_platform_smp();
         http = platform_http();
-        if (!t) throw Abort("Bluetooth is not available in this build (it needs Windows 10 or later); try --sim");
     }
 
     if (a.device.empty()) {
@@ -2374,11 +2377,7 @@ static std::string clock_text(double t) {
     if (t <= 0) return "-";
     std::time_t tt = static_cast<std::time_t>(t);
     std::tm tm{};
-#ifdef _WIN32
     localtime_s(&tm, &tt);
-#else
-    localtime_r(&tt, &tm);
-#endif
     char buf[32];
     std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tm);
     return buf;
@@ -2596,7 +2595,10 @@ void cmd_scenes(SceneStore& store, const DeviceRegistry& reg, const std::vector<
     auto sel = store.selected();
     say(std::format("{} scene(s){}:", scenes.size(), store.path().empty() ? "" : " (" + store.path().string() + ")"));
     if (scenes.empty()) {
-        say("  no scenes yet: istcal scenes --new NAME --select NAME, then --capture TAG=X,Y");
+        if (!store.loaded())
+            say("  the file could not be read: fix it by hand; nothing is saved to it until it loads");
+        else
+            say("  no scenes yet: istcal scenes --new NAME --select NAME, then --capture TAG=X,Y");
         return;
     }
     for (auto& sc : scenes) {

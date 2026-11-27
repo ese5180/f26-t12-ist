@@ -5,10 +5,24 @@ Research notes for the ist stage tracker (Team XII), written 2026-11-09.
 This is a survey to choose an approach from. No firmware and no new Zephyr project
 accompany it.
 
+> **Status (2026-11-26).** Most recommendations below were built; sections 3 and
+> 11 describe the code base as it was on 2026-11-09 and are kept as written. What
+> was adopted:
+>
+> | Part | Built as |
+> | --- | --- |
+> | Ranging (section 5) | Broadcast AltDS-TWR, one poll and up to 8 responses, any board can initiate ([`dwm1001_twr`](../../dwm1001_twr/README.md)) |
+> | Antenna delay (section 6) | A4 with the factory value as a prior: weighted least squares over tape-measured pairs (`istcal bench`), stored on each board in a settings partition (the "no free flash" problem of section 3 was solved by the fleet layer's 16 KB settings partition) |
+> | Range bias (section 7) | Receive and first-path power are logged with every range; no bias curve yet |
+> | Anchor positions (section 8) | P2/P4 hybrid: a flat layout placed by convention from the fixed boards' ranges, then robust least squares (`istcal field`); MDS + Levenberg-Marquardt for `--layout 3d`. Stage alignment from marks (8.8) was not built: the frame is the hub's |
+> | Tags (section 9) | Identity from the hardware ID; host-assigned slots by the hub's `track` schedule; no tag check-in (T2) |
+> | Tracking (section 10) | Constant-velocity Kalman filter on the PC with range gating, from a least-squares first fix |
+> | Where the math runs (section 11) | On the PC, as recommended |
+
 - **Hardware:** Qorvo/Decawave DWM1001-DEV (DW1000 UWB radio + nRF52832).
 - **Toolchain:** nRF Connect SDK v3.4.0 (Zephyr 4.4.0) at `C:\ncs\v3.4.0`.
 - **Goal:** calibrate 4 anchors, then add and calibrate any number of tags, and
-  track them to the accuracy in the root [README](../README.md).
+  track them to the accuracy in the root [README](../../README.md).
 
 **How to read it.** Section 1 is the recommendation. Sections 5 to 10 each list the
 options for one part of the problem with pros, cons and sources. Section 12 turns
@@ -135,7 +149,7 @@ remaining 20 cm of budget is spent on these:
 
 **In this repository**
 
-- [`dwm1001_twr/`](../dwm1001_twr/README.md) is a two-board asymmetric DS-TWR
+- [`dwm1001_twr/`](../../dwm1001_twr/README.md) is a two-board asymmetric DS-TWR
   bench demo built on the vendored Decawave driver (version 05.01.00). It uses
   channel 5, 64 MHz PRF, 6.8 Mbps, preamble 128, code 9. Those are the same radio
   settings the factory PANS firmware uses ([DWM1001-SYS]), which matters because
@@ -146,7 +160,7 @@ remaining 20 cm of budget is spent on these:
   responder learns the distance, and it only prints it.
 - TX power is hard-coded (`0x25456585`, smart power on) and not read from the
   factory calibration.
-- [`overAir/`](../overAir/README.md) is the BLE update and fleet-management app.
+- [`overAir/`](../../overAir/README.md) is the BLE update and fleet-management app.
   Its signed image is about 192 KB of a 200 KB slot. It derives a stable device
   serial from the chip's hardware ID and exposes `fleet_record_uwb_range_mm()`
   for ranging results. It reuses the board's 24 KB storage partition for crash

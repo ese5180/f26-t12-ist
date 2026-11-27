@@ -6,7 +6,9 @@
  * version), keeps the latest product values in RAM so any thread can set
  * them, and copies them into each heartbeat. Each value is one aligned word
  * or smaller, which the single-core nRF52832 reads and writes in one
- * instruction, so `volatile` is enough for cross-thread use. Also registers
+ * instruction, so `volatile` is enough for cross-thread use. The position is
+ * three words, so it is written and read with interrupts locked, which on a
+ * single core keeps a heartbeat from mixing two positions. Also registers
  * the `fleet_*` shell commands used for the in-class checkoff.
  */
 
@@ -126,10 +128,13 @@ void fleet_record_motion_event(void)
 /* Remember the board position (hub frame, millimetres) and mark it valid. */
 void fleet_set_position_mm(int32_t x_mm, int32_t y_mm, int32_t z_mm)
 {
+	unsigned int key = irq_lock();
+
 	pos_mm[0] = x_mm;
 	pos_mm[1] = y_mm;
 	pos_mm[2] = z_mm;
 	pos_valid = true;
+	irq_unlock(key);
 }
 
 /* Mark the position unknown so stale coordinates are not uploaded. */
@@ -153,6 +158,15 @@ void memfault_metrics_heartbeat_collect_data(void)
 {
 	struct fleet_uwb_cal cal;
 	uint32_t count;
+	int32_t pos[3];
+	bool have_pos;
+	unsigned int key = irq_lock();
+
+	have_pos = pos_valid;
+	pos[0] = pos_mm[0];
+	pos[1] = pos_mm[1];
+	pos[2] = pos_mm[2];
+	irq_unlock(key);
 
 	(void)MEMFAULT_METRIC_SET_UNSIGNED(power_source, power_source);
 	(void)MEMFAULT_METRIC_SET_UNSIGNED(tracking_active, tracking_active);
@@ -176,11 +190,11 @@ void memfault_metrics_heartbeat_collect_data(void)
 		(void)MEMFAULT_METRIC_SET_SIGNED(last_uwb_range_mm, last_range_mm);
 	}
 
-	(void)MEMFAULT_METRIC_SET_UNSIGNED(uwb_pos_valid, pos_valid);
-	if (pos_valid) {
-		(void)MEMFAULT_METRIC_SET_SIGNED(uwb_pos_x_mm, pos_mm[0]);
-		(void)MEMFAULT_METRIC_SET_SIGNED(uwb_pos_y_mm, pos_mm[1]);
-		(void)MEMFAULT_METRIC_SET_SIGNED(uwb_pos_z_mm, pos_mm[2]);
+	(void)MEMFAULT_METRIC_SET_UNSIGNED(uwb_pos_valid, have_pos);
+	if (have_pos) {
+		(void)MEMFAULT_METRIC_SET_SIGNED(uwb_pos_x_mm, pos[0]);
+		(void)MEMFAULT_METRIC_SET_SIGNED(uwb_pos_y_mm, pos[1]);
+		(void)MEMFAULT_METRIC_SET_SIGNED(uwb_pos_z_mm, pos[2]);
 	}
 
 	/* 0 means "running on the nominal antenna delay". */

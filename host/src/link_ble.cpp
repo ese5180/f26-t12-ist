@@ -1,8 +1,6 @@
-// Bluetooth LE transport: WinRT (Windows 10 or later). Other platforms have
-// none, and BleLink says so.
+// Bluetooth LE transport: WinRT (Windows 10 or later).
 #include "link.hpp"
 
-#if defined(_WIN32) && defined(IST_HAVE_WINRT)
 
 #include <winrt/Windows.Devices.Bluetooth.Advertisement.h>
 #include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
@@ -296,10 +294,3 @@ std::unique_ptr<BleTransport> make_platform_ble() { return std::make_unique<WinR
 
 }  // namespace ist
 
-#else
-
-namespace ist {
-std::unique_ptr<BleTransport> make_platform_ble() { return nullptr; }
-}  // namespace ist
-
-#endif

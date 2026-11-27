@@ -7,14 +7,14 @@ roles, NCS v3.4.0).
 
 | Part | Feature | Verified with | Status |
 | --- | --- | --- | --- |
-| 1 | LIS2DH12 motion detection on the tag; motion gating **off at boot, enabled only by the hub** | Saleae: I2C decode + marker timing; accelerometer self-test; operator wiggle on notification | **done**: Saleae checks A, B, C (50/50), E pass; D detects real motion (hold 2.3 s after the last pulse, by design: it follows the INT1 level). Results: [`GeneratedFiles/saleae/RESULTS.md`](../GeneratedFiles/saleae/RESULTS.md) |
-| 2 | Tag low-power mode: DW1000 deep sleep between polls, slow BLE advertising | PPK2 before/after; Saleae for the poll timing | **firmware done and builds** (commit `3b370ab`), not yet run on hardware |
+| 1 | LIS2DH12 motion detection on the tag; motion gating **off at boot, enabled only by the hub** | Saleae: I2C decode + marker timing; accelerometer self-test; operator wiggle on notification | **done**: Saleae checks A, B, C (50/50), E pass; D detects real motion (hold 2.3 s after the last pulse, by design: it follows the INT1 level). Results: [`saleae-results-2026-11-15.md`](saleae-results-2026-11-15.md) |
+| 2 | Tag low-power mode: DW1000 deep sleep between polls, slow BLE advertising | PPK2 before/after; Saleae for the poll timing | **firmware done** (commit `3b370ab`, anchors added in 1.5); the deep-sleep path runs on hardware (Saleae check E, a low-power tag polling at 10 Hz) but the **PPK2 measurement has not been taken** |
 
 ---
 
 ## Where to connect: DWM1001-DEV pinout
 
-![DWM1001-DEV photo with the Saleae channels on J7 and GND on J10](img/closed-loop/dwm1001-dev-saleae-photo.png)
+![DWM1001-DEV photo with the Saleae channels on J7 and GND on J10](img/dwm1001-dev-saleae-photo.png)
 
 The photo is the board as seen from the component side (datasheet Figure 11; the red
 boxes are the datasheet's own J-Link markings). Orientation comes from the square pads:
@@ -23,16 +23,16 @@ at the top of J10's inner column**. Pin numbers assume the usual two-row order, 
 pins in the square-pad row. Saleae check A confirms it: if CH0/CH1 decode as I2C, the
 order is right; if not, swap the two rows.
 
-![DWM1001-DEV Saleae and PPK2 connection points](img/closed-loop/dwm1001-dev-hil-wiring.png)
+![DWM1001-DEV Saleae and PPK2 connection points](img/dwm1001-dev-hil-wiring.png)
 
 The source is the schematic in the *DWM1001 Module Development Board Datasheet* v1.4
 (Decawave/Qorvo, 2021), page 14. The highlighted excerpts are below. Green is the
 accelerometer I2C bus, orange the module GPIOs used as firmware markers, purple the
 module-current measurement point, and red the pins **not** to use.
 
-![Schematic excerpt: J7, J4/J2 and the DWM1001 module pins](img/closed-loop/schematic-u6-j7-j2.png)
+![Schematic excerpt: J7, J4/J2 and the DWM1001 module pins](img/schematic-u6-j7-j2.png)
 
-![Schematic excerpt: J10 Raspberry Pi header](img/closed-loop/schematic-j10.png)
+![Schematic excerpt: J10 Raspberry Pi header](img/schematic-j10.png)
 
 | Connect | Board point | Module pin | nRF52832 | Notes |
 | --- | --- | --- | --- | --- |
@@ -57,7 +57,8 @@ Things to know before clipping on:
   copies it to the CH2 marker in its interrupt handler, so the timing chain starts at CH2.
 - The marker pins (P0.27, P0.23, P0.13) are unused by the board and the current
   firmware. Part 1 added them (`CONFIG_TWR_MOTION_MARKERS`, `zephyr,user` `twr-mark-gpios` in the overlay).
-- Logic level is 3.4 V (3V4 rail). Set the Saleae digital threshold to 3.3 V.
+- Logic level is 3.4 V (3V4 rail). The Logic 8 has a fixed threshold (no setting); use a
+  200 ns glitch filter on CH0/CH1, as the results did.
 - **J4 is a solder bridge, closed at the factory.** Open it only for PPK2 work. With a
   header on J2, a jumper shunt on J2 restores normal operation without re-soldering.
 
@@ -127,12 +128,12 @@ because step 1 added the `motion` command, hub 7715 were flashed without `--eras
 (calibration kept). The checks found four firmware defects, all fixed and re-tested:
 LIS2DH12 missing at boot, an I2C interrupt storm that could disable detection, a
 marginal 400 kHz bus, and a low-power tag losing its DW1000 after a reboot during
-tracking. Details and every capture: `GeneratedFiles/saleae/RESULTS.md`; the analysis
+tracking. Details: [`saleae-results-2026-11-15.md`](saleae-results-2026-11-15.md); every capture is in `GeneratedFiles/saleae/`, the analysis
 scripts are in `GeneratedFiles/hil/`.
 
 ### Saleae checks
 
-All captures: CH0–CH4 as in the pinout table, 3.3 V threshold, digital 10 MS/s (I2C at
+All captures: CH0–CH4 as in the pinout table, 200 ns glitch filter on CH0/CH1, digital 10 MS/s (I2C at
 400 kHz needs at least 4 MS/s), I2C analyzer SDA = CH0, SCL = CH1.
 
 | Check | How it runs | Pass |
@@ -179,7 +180,7 @@ Stillness checks can't detect a bump, but motion detection can: any CH2 pulse du
 | 3. Saleae checks | `e2d42a7` | A, B, C (50/50) and E pass. They found four defects, fixed and re-tested in the same commit: LIS2DH12 missing at boot (first I2C transfer NACKed; now deferred init plus WHO_AM_I retries), an I2C interrupt storm that could disable detection for good (now not latched, rising edge, hold follows the INT1 level, re-arm safety net), a marginal 400 kHz bus (now 100 kHz), and a low-power tag losing its DW1000 when rebooted while tracking (now woken through chip select at boot). SRS-03 updated for MOT-09. |
 | 3. Check D | `9feea96` | Operator wiggled tag 6b36 for 2-3 s: 3 interrupts, CH3 up 0.62 ms after the first, down 2.30 s after the last (INT1 held high about 0.3 s past its last edge; criterion above reworded accordingly). |
 
-Every capture, CSV and the pass/fail details: [`GeneratedFiles/saleae/RESULTS.md`](../GeneratedFiles/saleae/RESULTS.md);
+The pass/fail details: [`saleae-results-2026-11-15.md`](saleae-results-2026-11-15.md); every capture and CSV: `GeneratedFiles/saleae/`;
 analysis and bench scripts: `GeneratedFiles/hil/`. Host program: motion gating per tag
 (`devices --gating`, the window's **Motion gating** checkbox), applied by `track` through
 the hub's `motion` command each time a tag shows up, and the SRS-03 "still" rule in the
@@ -223,8 +224,10 @@ tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d dwm1001
 tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d dwm1001_twr\b_lptag   dwm1001_twr -- -DCONFIG_TWR_ROLE_TAG=y
 ```
 
-`VERSION` is still 1.4.0. To ship the low-power build over the air instead of J-Link,
-raise it (for example 1.5.0) first, because nRF Cloud does not offer the same version again.
+(Sizes and versions above are those of 2026-11-15, dwm1001_twr 1.4.0. The firmware is
+now 1.6 with a patch level per role, and the current sizes are in
+[`fleet/README.md`](../../fleet/README.md#flash-budget). A new OTA release needs a higher
+`VERSION_MINOR`, because nRF Cloud does not offer the same version again.)
 
 ### What the measurements must show
 
@@ -277,7 +280,7 @@ Then `python tools/ppk2_profile.py compare GeneratedFiles/ppk2/base-track.json G
 (and the same for idle). Commit `GeneratedFiles/ppk2/` with the results and paste the
 tables into the README for the assignment's before/after metrics.
 
-A prompt for that session: *"Read docs/closed-loop-hil-plan.md, Part 2 runbook. Run the
+A prompt for that session: *"Read docs/hil/closed-loop-hil-plan.md, Part 2 runbook. Run the
 measurement matrix with the PPK2, check the pass conditions, commit the results, and if
 lp-track does not beat base-track by at least 30 %, find out why from the CSV (wake-up
 length, missed polls) and iterate on the firmware."*
@@ -288,7 +291,7 @@ Anchors used to receive all the time (about 130 mA, the warmest board). Now, whi
 tracks, it broadcasts a schedule (`UWB_SCHED`) with every tag's slot. Each anchor keeps its
 DW1000 in deep sleep and wakes only for those slots and for a re-sync every 5 s. It goes back
 to receiving all the time when tracking ends, or within 15 s if the hub disappears. At boot
-it always receives, as before. Design: `docs/superpowers/specs/2026-11-16-anchor-low-power-design.md`.
+it always receives, as before. Design: [`anchor-low-power-design.md`](../low-power/anchor-low-power-design.md).
 
 - Firmware: `CONFIG_TWR_LOW_POWER` is now on for anchors too. `CONFIG_TWR_LP_ANCHOR_SYNC=n` is
   the "always listening" baseline.
@@ -334,5 +337,6 @@ Hardware check (all three boards flashed with the new firmware):
 3. **UART console.** The nRF52's UART receiver keeps its high-frequency clock running
    (~0.5–1 mA). Turning the console off on production tags is a candidate, but suspending
    it at runtime needs care so printk cannot block. Measure first.
-4. **Not yet run on hardware.** Both builds compile; the deep-sleep path has not been
-   exercised yet. Run `uwb sleeptest` on a tag before anything else in the PPK2 session.
+4. **Not yet measured.** The deep-sleep path has run on hardware (Saleae check E, and
+   tracking on the five-board set with dwm1001_twr 1.5), but no current has been
+   measured. Run `uwb sleeptest` on a tag before anything else in the PPK2 session.

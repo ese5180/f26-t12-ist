@@ -23,7 +23,7 @@ enum fleet_power_source {
 
 /* Per-board UWB calibration, kept in the settings partition so it survives
  * OTA updates. ant_delay is the per-direction DW1000 antenna delay to program
- * for both TX and RX (computed by host/istcal.py). cal_id identifies the
+ * for both TX and RX (computed by the host program, istcal bench). cal_id identifies the
  * calibration session, e.g. its date as 20261109.
  */
 struct fleet_uwb_cal {
@@ -39,8 +39,10 @@ struct fleet_uwb_cal {
 
 #include <zephyr/toolchain.h>
 
-/* Values shared between threads are plain `volatile` words, with no atomics
- * or locks. That is only safe on a single-core SoC such as the nRF52832.
+/* Values shared between threads are plain `volatile` words, with no atomics;
+ * the one multi-word value (the position) is read and written with interrupts
+ * locked for a few instructions. That is only safe on a single-core SoC such as
+ * the nRF52832.
  */
 BUILD_ASSERT(CONFIG_MP_MAX_NUM_CPUS == 1, "the fleet layer assumes a single-core SoC");
 

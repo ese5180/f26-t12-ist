@@ -163,12 +163,6 @@ bool ble_match(const std::string& want, const std::string& dev_name, const std::
 BleLink::BleLink(const std::string& target_, double timeout, std::unique_ptr<BleTransport> transport)
     : Link("Bluetooth"), target(target_), t_(std::move(transport)) {
     if (!t_) t_ = make_platform_ble();
-    if (!t_) {
-        alive = false;
-        throw LinkError(
-            "Bluetooth is not available in this build (it needs Windows 10 or later); use --port "
-            "for USB, or --sim");
-    }
     try {
         t_->connect(
             target, timeout, [this](std::string_view d) { on_data(d); }, [this] { alive = false; });

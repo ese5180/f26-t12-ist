@@ -1,8 +1,6 @@
-// SMP over Bluetooth LE through WinRT (Windows 10 or later). Other
-// platforms have none.
+// SMP over Bluetooth LE through WinRT (Windows 10 or later).
 #include "smp.hpp"
 
-#if defined(_WIN32) && defined(IST_HAVE_WINRT)
 
 #include <winrt/Windows.Devices.Bluetooth.Advertisement.h>
 #include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
@@ -237,10 +235,3 @@ std::unique_ptr<SmpTransport> make_platform_smp() { return std::make_unique<WinR
 
 }  // namespace ist
 
-#else
-
-namespace ist {
-std::unique_ptr<SmpTransport> make_platform_smp() { return nullptr; }
-}  // namespace ist
-
-#endif

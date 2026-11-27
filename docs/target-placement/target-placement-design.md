@@ -1,11 +1,18 @@
 # Target placement: scenes, captured marks and tag LED guidance
 
-Design, 2026-11-22. Status: approved approach, not yet planned or built.
+Design, 2026-11-22. Implementation plan: [`target-placement-plan.md`](target-placement-plan.md).
+
+**Status (2026-11-26): built in dwm1001_twr 1.6 (protocol 4) and the host.** The host
+side passes its tests against the simulated hub; the firmware builds for all three
+roles, and the bench checks on real boards started on 2026-11-26 (test guide Part B).
+*As built* at the end lists where the code differs from this design. The current
+reference is [`host/README.md`](../../host/README.md#scenes-and-target-placement) and
+[`dwm1001_twr/README.md`](../../dwm1001_twr/README.md#target-placement-leds-and-the-mark-button-tags).
 
 ## Intent
 
 The ist system exists so a prop can be put where it belongs without spike tape on
-the floor ([`host/README.md`](../../../host/README.md)). Today it only *reports*:
+the floor ([`host/README.md`](../../host/README.md)). Today it only *reports*:
 the host shows a tag's position on the map, and a person has to read the map and
 work out which way to push. That is fine at a rehearsal table and useless to the
 stagehand behind a 12 m backdrop in a dark changeover.
@@ -452,7 +459,7 @@ tests can assert on it, and provide a way to inject a button press
 
 ## Tests
 
-The project's bar is the existing 130 passing tests, all against the simulator. Add
+The project's bar was the 130 tests passing then, all against the simulator. Add
 to `host/tests/`:
 
 - `test_scenes.cpp`: load, save, round-trip, a missing file, a corrupt file,
@@ -537,3 +544,36 @@ settled above on my judgement, and are flagged here so they can be overridden:
 - How the Scenes panel behaves while a scene is being renamed mid-track.
 - Whether `scenes.json` holds the direction labels or they belong in `devices.json`
   (this design puts them in `scenes.json`).
+
+## As built (dwm1001_twr 1.6, host as of 2026-11-26)
+
+Where the code differs from the design above, or settles what was left open:
+
+- **"No trusted fix" (0xFF)** is a **100 ms pip of all four LEDs once a second** (10% duty),
+  not a slow even pulse, so that through a single visible LED it cannot be taken for the
+  medium axis rate.
+- **Rates.** Slow 2 s, medium 600 ms, fast 300 ms, all 50% duty, off one 50 ms timer. The
+  host picks slow beyond 20 tolerances (1 m at 5 cm), fast within 5 (25 cm), medium in
+  between (`GUIDE_SLOW_ABOVE_TOL`, `GUIDE_FAST_BELOW_TOL` in `host/src/scenes.hpp`).
+- **Sending.** The host sends a byte when it changes and at least every 1.0 s; the hub
+  appends it to the tag's RESPs for 2 s after the last one and clears it when the session
+  ends. The hub's `guide` code is not behind `CONFIG_TWR_GUIDE` (it is inert until a host
+  sends `guide`); a line for a tag that is not tracked is dropped without an answer.
+- **Button.** A raw GPIO interrupt with a 30 ms delayable debounce, polled every 150 ms
+  while held, latched in one atomic. `gpio-keys` was not used: `CONFIG_INPUT` cost 1.6 KB
+  of flash and 1.5 KB of RAM.
+- **Record / track mode.** The window's switch changes the mode live. In the terminal,
+  `track --record` arms one run; the console's `record on|off` applies to the next
+  `track`, because a running `track` owns the console.
+- **`scenes --capture TAG=X,Y`** types a mark by hand. Such a mark carries no frame stamp
+  and does not stamp the file; only a button press or the window's **Capture** does.
+- **Refusals** added beyond the design: a one-dimensional run (no y), a run with
+  `--cal off` (uncorrected positions), a non-finite fix, and a scenes file that cannot
+  be written.
+- **Versions.** The repository's `VERSION` is 1.6 with the patch level set per role at
+  build time (anchor 1, hub 2, tag 3). The boards on the bench on 2026-11-26 were flashed
+  by cable with one 1.6.1 build per role.
+- **Still open:** which physical LED (D9 to D12) each alias drives, whether the rates read
+  in the dark, and the PPK2 cost of the LEDs: the
+  [bench checklist](../../dwm1001_twr/README.md#bench-checklist-target-placement-not-yet-run)
+  and the [test guide](../testing/test-guide.md) (Parts B, E and G).

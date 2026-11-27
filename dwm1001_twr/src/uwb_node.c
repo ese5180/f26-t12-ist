@@ -12,7 +12,6 @@
 #include <zephyr/app_version.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
-#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
 #include "deca_device_api.h"
 #include "deca_regs.h"
@@ -702,14 +701,18 @@ static void handle_setpos(const struct uwb_rx *rx)
 #define LP_MIN_SLEEP_US (UWB_WAKE_US + 5000)
 #define LP_TX_LEAD_US 800
 
-/* `uwb sleeptest`: run by the radio thread, requested from the shell. */
-static atomic_t sleeptest_req;
-static atomic_t sleeptest_ms;
+/* `uwb sleeptest`: requested from the shell, run by the radio thread. One
+ * writer each (single-core: a volatile word is enough); the cycle count is
+ * written last, so the radio thread never sees it before the sleep time.
+ */
+static volatile uint32_t sleeptest_req;
+static volatile uint32_t sleeptest_ms;
 
 void node_request_sleeptest(uint32_t cycles, uint32_t sleep_ms)
 {
-	atomic_set(&sleeptest_ms, (atomic_val_t)sleep_ms);
-	atomic_set(&sleeptest_req, (atomic_val_t)cycles);
+	sleeptest_ms = sleep_ms;
+	compiler_barrier();
+	sleeptest_req = cycles;
 }
 
 /* Each cycle: sleep, wake, then check the chip ID and that the PHY
@@ -718,8 +721,10 @@ void node_request_sleeptest(uint32_t cycles, uint32_t sleep_ms)
  */
 static void run_sleeptest(void)
 {
-	uint32_t n = (uint32_t)atomic_set(&sleeptest_req, 0);
-	uint32_t ms = (uint32_t)atomic_get(&sleeptest_ms);
+	uint32_t n = sleeptest_req;
+	uint32_t ms = sleeptest_ms;
+
+	sleeptest_req = 0;
 	uint32_t bad = 0;
 	uint32_t ref_chan = (uint32_t)dwt_read32bitreg(CHAN_CTRL_ID);
 	uint16_t ref_ant = (uint16_t)dwt_read16bitoffsetreg(TX_ANTD_ID, 0);
@@ -1371,7 +1376,7 @@ void node_run(void)
 	for (;;) {
 		housekeeping();
 #if defined(CONFIG_TWR_LP_DW_SLEEP)
-		if (atomic_get(&sleeptest_req) != 0) {
+		if (sleeptest_req != 0) {
 			run_sleeptest();
 		}
 #endif

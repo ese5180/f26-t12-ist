@@ -7,25 +7,25 @@ the PC program in [`host/`](../host/README.md). It carries the [fleet layer](../
 so every role image is delivered **over the air** through nRF Cloud and can itself be
 updated again.
 
-The procedure is in the [firmware guide](../README_USER_GUIDE.md): **Part 3** builds
+The procedure is in the [firmware guide](../docs/guides/firmware-guide.md): **Part 3** builds
 the three role images (do not flash them), **Part 4** puts each board in its role's
 cohort and releases and installs the images through nRF Cloud on boards that already run
 overAir from **Part 2**. This file is the
-reference for the firmware and matches the guide's *Reference: dwm1001\_twr roles,
-commands and testing*.
+reference for the firmware; the guide links here instead of repeating it.
 
 **Status:** version 1.6 (anchor `1.6.1`, hub `1.6.2`, tag `1.6.3`, protocol 4) adds
 target placement: the hub's `guide` command, four guidance LEDs and a mark button on
 the tag ([below](#target-placement-leds-and-the-mark-button-tags)). It builds cleanly for
-all three roles with NCS v3.4.0, and **nothing in it has been run on a board**: no
-board was flashed while it was written, and the host program's tests (189, against the
-simulated hub) are the only thing that has exercised it. What is still to do at the
-bench is one ordered list: [*Bench checklist: target placement*](#bench-checklist-target-placement-not-yet-run).
+all three roles with NCS v3.4.0. **Bench checks have only started**: on 2026-11-26 a hub,
+an anchor and a tag were flashed with 1.6.1 by cable and boot with protocol 4 (test
+guide Part B, in progress); before that the host program's 197 tests against the
+simulated hub were all that had exercised it. What is still to do at the bench is one
+ordered list: [*Bench checklist: target placement*](#bench-checklist-target-placement-not-yet-run).
 The PPK2 measurement of what the LEDs cost while guiding has not been taken either.
-Flash is tight: the tag app image is 179,528 B of its 196,272 B slot (91.47%, RAM
-88.04%) and the hub's is 178,748 B (91.07%) with **RAM at 96.41%**, the least headroom
-in the project. (Sizes are the built app images; the signed `.signed.bin` sizes of 1.6
-have not been collected.)
+Flash is tight: the tag app image is 179,232 B of its 196,272 B slot (91.32%, RAM
+87.80%) and the hub's is 178,628 B (91.01%) with **RAM at 96.41%**, the least headroom
+in the project. Signed images (`.signed.bin`, 2026-11-26): hub 178,964 B, tag 179,568 B,
+anchor 171,280 B ([`fleet/README.md`, *Flash budget*](../fleet/README.md#flash-budget)).
 
 Version 1.5 (anchor `1.5.1`, hub `1.5.2`, tag `1.5.3`) added low power on the anchors
 and tags (`lp`), on top of motion gating, the hub's `heartbeat` command (1.4.0) and the
@@ -151,7 +151,7 @@ the board is idle (`@L start`, then `@L done ...`). An anchor prints `@L sync 1 
 A reset of the nRF52 alone can catch the DW1000 in deep sleep, where its reset pin does
 nothing; at boot the firmware then wakes it through chip select (`DW1000 was asleep at
 boot`). The PPK2 measurement procedure is in
-[`docs/closed-loop-hil-plan.md`](../docs/closed-loop-hil-plan.md).
+[`docs/hil/closed-loop-hil-plan.md`](../docs/hil/closed-loop-hil-plan.md).
 
 ### Motion detection (tags) and motion gating
 
@@ -164,7 +164,7 @@ first interrupt until `CONFIG_TWR_MOTION_HOLD_MS` (2 s) after INT1 was last high
 runs at 100 kHz: on the DEV board only the nRF52's internal pull-ups hold it up, and
 400 kHz produced glitches and NACKs. If an interrupt is ever not followed by the driver's
 callback (a failed read), the trigger is re-armed (`@X rearm <rc>`). Saleae results:
-[`GeneratedFiles/saleae/RESULTS.md`](../GeneratedFiles/saleae/RESULTS.md). It prints `@X ok` / `@X missing` at boot
+[`docs/hil/saleae-results-2026-11-15.md`](../docs/hil/saleae-results-2026-11-15.md). It prints `@X ok` / `@X missing` at boot
 (a missing sensor does not stop ranging) and `@X 1` / `@X 0` when `moving` changes, sends
 the state to the hub in its POLL, RESP and HELLO frames, and reports `uwb_moving` and
 `motion_events` in the Memfault heartbeat.
@@ -278,7 +278,7 @@ prints `@L guide <n>`.
 
 **Mounting.** Two of the four LEDs are red, so the pairs are told apart by their
 position in the column, not by colour. A tag must carry a physical index mark on its
-enclosure's upstage end: see [*Mounting a tag*](../README_USER_GUIDE.md#mounting-a-tag-the-index-mark).
+enclosure's upstage end: see [*Mounting a tag*](../docs/guides/firmware-guide.md#mounting-a-tag-the-index-mark).
 
 ### Board layer
 
@@ -298,15 +298,16 @@ serial console (115200 8N1) the boot banner shows the role and version, followed
 identity line once the DW1000 is up:
 
 ```text
-*** ist hub v1.5.2 ***
-@I 6b36 1dd877a33515cdf3 40584058 16445 1500 20261116 hub 3
+*** ist hub v1.6.2 ***
+@I 6b36 1dd877a33515cdf3 40584058 16445 1500 20261116 hub 4
 ```
 
 The `@I` fields are: UWB address, hardware ID (the nRF Cloud device serial), factory
 antenna-delay word from the DW1000 OTP, antenna delay in use, reply delay (UWB µs, the
 first response slot), calibration ID (0 = not calibrated; here the bench calibration of
-2026-11-16), role, protocol version (3). `uwb id` prints the line again; `fleet_info`
-prints `software: ist-hub 1.5.2` (an anchor `ist-anchor 1.5.1`, a tag `ist-tag 1.5.3`).
+2026-11-16), role, protocol version (4 since 1.6, 3 in 1.5). `uwb id` prints the line
+again; `fleet_info` prints `software: ist-hub 1.6.2` (an anchor `ist-anchor 1.6.1`, a tag
+`ist-tag 1.6.3`).
 
 ## How a measurement works
 
@@ -389,7 +390,10 @@ Result lines:
 
 `mm` is the DS-TWR range with the delays in use; `fp1..pacc` are the responder's raw
 receive diagnostics, which the PC turns into first-path and total receive power (a gap
-above about 10 dB flags a blocked path). Other lines: `@E` error, `@W dropped <n> lines`
+above about 10 dB flags a blocked path). Other lines: `@E` error (`@E busy` for a command
+that arrives while another runs; `stop`, `mode`, `id`, `heartbeat`, `lp` and `guide`, and
+during tracking `setpos` and `motion`, are still accepted, and a new `mode` ends the running
+one), `@W dropped <n> lines`
 (the link was slower than the results), `@X <addr> moving <0|1>` (a tag's motion state
 changed; the PC can drop calibration samples taken while it moved), `@X <addr> gating
 <0|1>`, and while tracking with low power: `@Y <addr> sync <0|1>` (an anchor follows the
@@ -424,10 +428,11 @@ right, seen from the hub facing the x anchor). This set-up has been run on hardw
 
 ### Bench checklist: target placement (not yet run)
 
-Nothing below has been done: no board has been flashed with 1.6. It is one ordered
+Started on 2026-11-26: the [test guide](../docs/testing/test-guide.md) walks these items
+in Parts B, C, E and G, and its results go to `docs/testing/results/`. It is one ordered
 session at the bench with a tag, the hub, an anchor, the PC and a stopwatch. Tick each
 as it is done and write the result beside it; the answers to items 2 and 3 go into the
-LED table of [the design](../docs/superpowers/specs/2026-11-22-tag-target-placement-design.md).
+LED table of [the design](../docs/target-placement/target-placement-design.md).
 Items 1 to 10 need only a tag on 1.6. From item 11 on the hub must run 1.6 as well, so
 decide first which board is going to be the hub for the session.
 
@@ -515,7 +520,7 @@ mark for the tag):*
 23. [ ] The same press in track mode (no `--record`): the console says the press was
     ignored, nothing is recorded, the tag does not flash.
 
-*Outstanding, needs the PPK2 rig ([`docs/closed-loop-hil-plan.md`](../docs/closed-loop-hil-plan.md)):*
+*Outstanding, needs the PPK2 rig ([`docs/hil/closed-loop-hil-plan.md`](../docs/hil/closed-loop-hil-plan.md)):*
 
 24. [ ] The tag's current while guiding (worst case: both pairs lit at the fast rate)
     against the same tag on its mark with the LEDs dark. **This has not been measured and
@@ -529,10 +534,12 @@ mark for the tag):*
   sections stay empty on this single-core nRF52832. On the hub, command lines from the
   shell or Bluetooth reach the radio thread through a message queue, and its answers
   leave through a single-producer, single-consumer line queue drained by a low-priority
-  output thread, so a slow UART (about 4 ms per line) never delays a UWB slot. The only
-  atomics are the tag's motion state (`src/motion.c`), written on the system work queue
-  by the accelerometer trigger and read by the radio thread, and the tag's button latch
-  (`src/mark_button.c`), set on the system work queue and read by the radio thread.
+  output thread, so a slow UART (about 4 ms per line) never delays a UWB slot. Every
+  board has one core, so a value shared between threads with one writer is a plain
+  `volatile` word (the tag's motion state in `src/motion.c`, the sleep-test request, the
+  hub's queue indices). The only atomic is the tag's button latch (`src/mark_button.c`),
+  which two threads clear and set; the LED renderer and the guidance dark timeout use a
+  spinlock, which on one core only masks interrupts for a few instructions.
 - **Anchor low power** (`src/uwb_node`): a synced anchor sets its wake-ups from the hub's
   schedule on the CPU clock, measures the drift at each re-sync and widens its windows by
   a guard; the hub's `@Y ... stat` lines carry its counters.
@@ -600,5 +607,5 @@ The bundled driver is copied from [foldedtoad/dwm1001](https://github.com/folded
 commit 9c652504a0bd4794786e56f00b5408d8c45a411d, directory `decadriver`. Vendor source
 files are unchanged and retain original notices; see `LICENSE` and `vendor/disclaimer.txt`.
 The ranging exchange adapts that repository's Decawave/RTLOC examples 05a/05b. The
-calibration design follows `docs/uwb-calibration-algorithms.md` and the
-"Self-Calibrating DWM1001 UWB Network on Zephyr" notes.
+calibration design follows [`docs/research/uwb-calibration-algorithms.md`](../docs/research/uwb-calibration-algorithms.md)
+and [`docs/research/self-calibrating-uwb-network.md`](../docs/research/self-calibrating-uwb-network.md).

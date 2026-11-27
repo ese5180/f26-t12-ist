@@ -2,7 +2,7 @@
 """Measure a DWM1001-DEV's current with a Nordic PPK2, unattended.
 
 Part of the closed-loop (HIL) low-power workflow; see
-docs/closed-loop-hil-plan.md. One run measures one scenario of one firmware
+docs/hil/closed-loop-hil-plan.md. One run measures one scenario of one firmware
 build and writes:
 
   <out>/<label>.csv    1 ms averages: t_s, current_uA[, digital bits]

@@ -11,9 +11,7 @@
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
 
-#ifdef _WIN32
 extern "C" __declspec(dllimport) int __stdcall MessageBeep(unsigned int type);
-#endif
 
 namespace ist::gui {
 
@@ -62,11 +60,7 @@ std::string fmt_ago(double t) {
     if (d < 86400) return std::format("{:.1f} h ago", d / 3600);
     std::time_t tt = static_cast<std::time_t>(t);
     std::tm tm{};
-#ifdef _WIN32
     localtime_s(&tm, &tt);
-#else
-    localtime_r(&tt, &tm);
-#endif
     char buf[32];
     std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", &tm);
     return buf;
@@ -76,11 +70,7 @@ std::string fmt_time(double t) {
     if (t <= 0) return "-";
     std::time_t tt = static_cast<std::time_t>(t);
     std::tm tm{};
-#ifdef _WIN32
     localtime_s(&tm, &tt);
-#else
-    localtime_r(&tt, &tm);
-#endif
     char buf[32];
     std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tm);
     return buf;
@@ -164,14 +154,10 @@ void help_marker(const char* text) {
     }
 }
 
-// The capture chime: the platform beep, and the only place that makes a sound,
-// so a build without one (GLFW) can leave it empty. A refusal sounds different.
+// The capture chime: the Windows message beep, and the only place that makes a
+// sound. A refusal sounds different.
 void chime(bool recorded) {
-#ifdef _WIN32
     MessageBeep(recorded ? 0x40u /* MB_ICONASTERISK */ : 0x10u /* MB_ICONHAND */);
-#else
-    (void)recorded;
-#endif
 }
 
 const ImU32 C_TARGET = IM_COL32(64, 200, 220, 255);   // a mark's box, not yet reached

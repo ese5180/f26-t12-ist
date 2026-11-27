@@ -1,9 +1,10 @@
 # ist system test guide: dwm1001_twr firmware and istcal / istgui
 
 A step-by-step guide that covers every feature of the `dwm1001_twr` firmware (hub, anchor,
-tag) and of the host programs (`istcal`, `istgui`). Sources: `host/README.md`,
-`docs/superpowers/specs/2026-11-22-tag-target-placement-design.md` and
-`dwm1001_twr/README.md`.
+tag) and of the host programs (`istcal`, `istgui`). Sources:
+[`host/README.md`](../../host/README.md),
+[`docs/target-placement/target-placement-design.md`](../target-placement/target-placement-design.md)
+and [`dwm1001_twr/README.md`](../../dwm1001_twr/README.md).
 
 The guide moves from no hardware to the full system, so each part only relies on the
 parts before it:
@@ -20,7 +21,10 @@ parts before it:
 | H | Any | Error handling and recovery |
 
 **Record every result.** For each numbered step, write PASS, FAIL (with what you saw) or
-SKIP (with why). Keep the `cal_out\<run>\raw.log` of every failed step.
+SKIP (with why). Keep the `cal_out\<run>\raw.log` of every failed step. Results go to
+[`results/`](results/), one file per part and date (Part A:
+[`results/2026-11-25-part-a.md`](results/2026-11-25-part-a.md)); logs, scripts and
+screenshots stay in `GeneratedFiles/test-guide/`.
 
 ---
 
@@ -38,7 +42,7 @@ SKIP (with why). Keep the `cal_out\<run>\raw.log` of every failed step.
 - A serial terminal (PuTTY, Tera Term or the nRF Terminal), 115200 8N1.
 - A phone with nRF Connect Device Manager (only to confirm it is **disconnected**, and
   for the optional OTA comparison).
-- PPK2 and the rig in `docs/closed-loop-hil-plan.md` for Part G.
+- PPK2 and the rig in [`docs/hil/closed-loop-hil-plan.md`](../hil/closed-loop-hil-plan.md) for Part G.
 
 ### 0.2 Firmware versions
 
@@ -71,8 +75,8 @@ version. Roles move between boards, and the hub holds the calibration.
 
 1. From the repository root, in PowerShell: `host\build.cmd test`.
    **Expect:** `istcal.exe`, `istgui.exe` and `ist_tests.exe` in `host\build\`, and
-   `196 passed, 0 failed` (the count on 2026-11-25; the README says 130 in *Building the
-   window* and 189 in *Status*, both stale).
+   `197 passed, 0 failed` (the count on 2026-11-26; 196 on 2026-11-25, before the
+   `--tags-on-line` test was added).
 2. Run a subset by name: `host\build.cmd test field`, then `host\build.cmd test scenes`.
    **Expect:** only the matching tests run, all pass.
 3. `host\build\istcal.exe --help`. **Expect:** every command in the *Commands* table is
@@ -151,7 +155,9 @@ Use a separate output folder so real calibrations are not overwritten:
 7. `field --layout 3d --order anchor1 anchor2 anchor3 --up -1 --z hub=1 --z anchor1=1 ...`
    with `--sim 3,1,3d`.
 8. `field --dist hub-anchor1=4.000`, `--fixed-only`, `--dry-run`, `--clear`, and in 1D
-   `--tags-on-line`.
+   `--tags-on-line` (`--sim 1,1`, after a bench run). **Expect:** without it the fit is
+   `over 1 links`; with it `over 3 links` (the tag's two ranges join the fit). It did
+   nothing before 2026-11-26 (Part A bug 1).
 9. `status` after each: the bench and field lines match what was stored.
 
 ### A5. devices (no hub needed)
@@ -271,7 +277,9 @@ terminal before `istcal` uses the same port.
 
 1. Reset the board. **Expect:** `*** ist <role> v1.6.x ***`, then
    `@I addr hwid otp delay reply_uus cal_id role proto` with proto `4` on 1.6 (`3` on
-   1.5).
+   1.5). Images built from the 2026-11-26 tree on no longer print the nRF Connect SDK's
+   `*** Booting My Application ... ***` and `*** Using ... ***` lines before it (MCUboot
+   still prints its own).
 2. `uwb id` (hub: `uwb id`) prints the `@I` line again.
 3. `fleet_info`. **Expect:** `software: ist-hub 1.6.2` / `ist-anchor 1.6.1` /
    `ist-tag 1.6.3`.
@@ -671,7 +679,7 @@ the x anchor on the stage's upstage axis. Tape a mark on the floor.
 
 ## Part G: power (PPK2)
 
-Procedure and rig: `docs/closed-loop-hil-plan.md`.
+Procedure and rig: [`docs/hil/closed-loop-hil-plan.md`](../hil/closed-loop-hil-plan.md).
 
 1. Tag on `CONFIG_TWR_LOW_POWER=n` (baseline) vs the default, tracking at 10 Hz: average
    current.

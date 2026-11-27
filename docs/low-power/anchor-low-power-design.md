@@ -1,6 +1,11 @@
 # Anchor low power: hub-scheduled receive windows (design)
 
-Date: 2026-11-16. Extends Part 2 of `docs/closed-loop-hil-plan.md` (tag low power) to anchors.
+Date: 2026-11-16. Extends Part 2 of the [closed-loop HIL plan](../hil/closed-loop-hil-plan.md)
+(tag low power) to anchors. Implementation plan: [`anchor-low-power-plan.md`](anchor-low-power-plan.md).
+
+**Status: built in dwm1001_twr 1.5.** The sections *As built* and *Follow-up* at the end
+record where the code differs from the design above; the current reference is
+[`dwm1001_twr/README.md`](../../dwm1001_twr/README.md#low-power-mode-tags-and-anchors).
 
 ## Intent
 

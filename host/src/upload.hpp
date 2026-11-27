@@ -32,7 +32,7 @@ struct HttpResponse {
 
 using HttpFn = std::function<HttpResponse(const HttpRequest&)>;
 
-// HTTPS through the platform (WinRT on Windows), or empty where there is none.
+// HTTPS through WinRT.
 HttpFn platform_http();
 
 // Percent-encoding for a query parameter.
@@ -49,7 +49,7 @@ struct UploadResult {
 // POST one chunk (without the MDS chunk-number byte).
 using Uploader = std::function<UploadResult(const MdsInfo& mds, const std::string& chunk)>;
 
-// Through platform_http(), or empty where there is none.
+// Through platform_http().
 Uploader platform_uploader();
 // Through the given HTTPS function.
 Uploader http_uploader(HttpFn http);

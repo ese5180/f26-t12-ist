@@ -138,13 +138,14 @@ double SimHub::truth(int a, int b) const {
 
 std::string SimHub::id_line() {
     auto& h = hub();
-    return std::format("@I {:04x} {} {:08x} {} 1500 {} hub 2", h.addr, h.hwid, h.otp, h.delay, h.cal_id);
+    return std::format("@I {:04x} {} {:08x} {} 1500 {} hub {}", h.addr, h.hwid, h.otp, h.delay, h.cal_id, SIM_PROTO);
 }
 
 std::string SimHub::hello(const SimBoard& b) {
     auto pos = b.stored.value_or(std::array<int, 3>{0, 0, 0});
-    return std::format("@N {:04x} {} {:08x} {} {} {} {} {} {} {} {} 2", b.addr, b.hwid, b.otp, b.delay,
-                       b.cal_id, b.role, b.stored ? 1 : 0, pos[0], pos[1], pos[2], SIM_FW_VERSION);
+    int patch = b.role == "anchor" ? 1 : b.role == "hub" ? 2 : 3;
+    return std::format("@N {:04x} {} {:08x} {} {} {} {} {} {} {} {}.{} {}", b.addr, b.hwid, b.otp, b.delay,
+                       b.cal_id, b.role, b.stored ? 1 : 0, pos[0], pos[1], pos[2], SIM_FW_RELEASE, patch, SIM_PROTO);
 }
 
 std::string SimHub::diag(double d, bool nlos) {
