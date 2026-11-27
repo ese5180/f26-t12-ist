@@ -38,6 +38,22 @@ V get_or(const M& m, const K& k, V dflt) {
 
 double dist(const Vec3& a, const Vec3& b) { return norm(sub(a, b)); }
 
+Vec3 PositionAverage::add(double t, const Vec3& pos) {
+    if (!(window_ > 0)) return pos;
+    // Older than the window, or from a clock that went backwards (a new run): gone.
+    std::erase_if(samples_, [&](const auto& s) { return s.first <= t - window_ || s.first > t; });
+    auto mean = [&] {
+        Vec3 m{0, 0, 0};
+        for (auto& [ts, p] : samples_)
+            for (int i = 0; i < 3; ++i) m[i] += p[i];
+        for (auto& c : m) c /= static_cast<double>(samples_.size());
+        return m;
+    };
+    if (!samples_.empty() && dist(mean(), pos) > AVERAGE_JUMP_M) samples_.clear();
+    samples_.emplace_back(t, pos);
+    return mean();
+}
+
 // --------------------------------------------------------------------------
 // Small dense linear algebra
 // --------------------------------------------------------------------------
@@ -137,9 +153,22 @@ PairStats pair_stats(const std::vector<Range>& ranges, int min_samples) {
     for (auto& r : ranges) by_pair[r.pair()].push_back(&r);
     PairStats out;
     for (auto& [pair, rs] : by_pair) {
-        std::vector<double> xs;
-        for (auto r : rs) xs.push_back(r->m());
-        if (static_cast<int>(xs.size()) < min_samples) continue;
+        const int total = static_cast<int>(rs.size());
+        if (total < min_samples) continue;
+        auto blocked = [](const Range* r) {
+            return r->diag.cir > 0 && r->diag.pacc > 0 && r->diag.nlos_db() > NLOS_DROP_DB;
+        };
+        std::vector<double> xs, clear;
+        for (auto r : rs) {
+            xs.push_back(r->m());
+            if (!blocked(r)) clear.push_back(r->m());
+        }
+        const int n_clear = static_cast<int>(clear.size());
+        int n_blocked = 0;
+        if (n_clear < total && n_clear >= min_samples && 2 * n_clear >= total) {
+            n_blocked = total - n_clear;
+            xs = std::move(clear);
+        }
         double med = median(xs);
         std::vector<double> dev;
         for (double x : xs) dev.push_back(std::abs(x - med));
@@ -147,7 +176,7 @@ PairStats pair_stats(const std::vector<Range>& ranges, int min_samples) {
         if (mad == 0.0) mad = 0.01;
         std::vector<double> keep;
         for (double x : xs)
-            if (std::abs(x - med) <= 4 * mad) keep.push_back(x);
+            if (std::abs(x - med) <= SAMPLE_MAD_GATE * mad) keep.push_back(x);
         int n = static_cast<int>(keep.size());
         double mean = std::accumulate(keep.begin(), keep.end(), 0.0) / n;
         double sd = NaN;
@@ -158,7 +187,7 @@ PairStats pair_stats(const std::vector<Range>& ranges, int min_samples) {
         }
         std::vector<double> nl;
         for (auto r : rs) nl.push_back(r->diag.nlos_db());
-        out[pair] = PairStat{n, mean, sd, median(nl), static_cast<int>(xs.size()) - n};
+        out[pair] = PairStat{n, mean, sd, median(nl), total - n, n_blocked};
     }
     return out;
 }
@@ -451,6 +480,93 @@ std::optional<Fix> fix_position(const std::vector<Vec3>& anchors, const std::vec
     return Fix{best->first, best->second, static_cast<int>(ranges.size())};
 }
 
+bool level_plane(const std::vector<Vec3>& boards, double tol) {
+    if (boards.empty()) return false;
+    for (auto& b : boards)
+        if (std::abs(b[2] - boards[0][2]) > tol) return false;
+    return true;
+}
+
+namespace {
+
+// Huber-weighted Gauss-Newton over (x, y, u = height squared) for boards in
+// the level plane at z0. u, not the height: the range is smooth in u right
+// down to u = 0 (in the height it is flat there and the solve stalls), and u
+// >= 0 is the only constraint. The height's sign never enters.
+std::pair<std::array<double, 3>, double> gauss_newton_plane(const std::vector<Vec3>& anchors,
+                                                           const std::vector<double>& ranges,
+                                                           std::array<double, 3> q) {
+    auto rho = [&](const std::array<double, 3>& v, size_t k) {
+        double dx = v[0] - anchors[k][0], dy = v[1] - anchors[k][1];
+        return std::sqrt(std::max(dx * dx + dy * dy + v[2], 1e-12));
+    };
+    auto rms = [&](const std::array<double, 3>& v) {
+        double sq = 0;
+        for (size_t k = 0; k < anchors.size(); ++k) sq += std::pow(rho(v, k) - ranges[k], 2);
+        return std::sqrt(sq / static_cast<double>(anchors.size()));
+    };
+    for (int it = 0; it < 40; ++it) {
+        Mat jtj(3, std::vector<double>(3, 0.0));
+        std::vector<double> jtr(3, 0.0);
+        for (size_t k = 0; k < anchors.size(); ++k) {
+            double d = rho(q, k);
+            double r = d - ranges[k];
+            double w = std::abs(r) < 0.15 ? 1.0 : 0.15 / std::abs(r);
+            double g[3] = {(q[0] - anchors[k][0]) / d, (q[1] - anchors[k][1]) / d, 0.5 / d};
+            for (int i = 0; i < 3; ++i) {
+                jtr[i] += w * g[i] * r;
+                for (int j = 0; j < 3; ++j) jtj[i][j] += w * g[i] * g[j];
+            }
+        }
+        // u pinned at 0 (the ranges are too short to reach the plane): solve x, y alone.
+        const bool pinned = q[2] <= 0 && jtr[2] > 0;
+        if (pinned) jtj[2] = {0, 0, 1}, jtj[0][2] = jtj[1][2] = 0, jtr[2] = 0;
+        for (int i = 0; i < 3; ++i) jtj[i][i] += 1e-9;
+        std::vector<double> step;
+        try {
+            step = solve(jtj, {-jtr[0], -jtr[1], -jtr[2]});
+        } catch (const SolveError&) {
+            break;
+        }
+        double sl = std::hypot(step[0], step[1]);
+        double scale = std::min(1.0, 5.0 / or_tiny(sl));  // never more than 5 m sideways at once
+        for (int i = 0; i < 3; ++i) q[i] += scale * step[i];
+        q[2] = std::max(q[2], 0.0);
+        if (std::abs(step[0]) + std::abs(step[1]) + std::abs(step[2]) < 1e-7) break;
+    }
+    return {q, rms(q)};
+}
+
+}  // namespace
+
+std::optional<Fix> fix_plane(const std::vector<Vec3>& anchors, const std::vector<double>& ranges,
+                             std::optional<Vec3> prev) {
+    if (anchors.size() != ranges.size() || anchors.size() < 3) return std::nullopt;
+    const double z0 = anchors[0][2];
+    // The squared height that best fits the ranges for a given x, y.
+    auto u_at = [&](double x, double y) {
+        double u = 0;
+        for (size_t k = 0; k < anchors.size(); ++k)
+            u += ranges[k] * ranges[k] - std::pow(x - anchors[k][0], 2) - std::pow(y - anchors[k][1], 2);
+        return std::max(u / static_cast<double>(anchors.size()), 0.0);
+    };
+    std::vector<std::array<double, 3>> starts;
+    if (prev) starts.push_back({(*prev)[0], (*prev)[1], std::pow((*prev)[2] - z0, 2)});
+    // Differences of squared ranges are linear in x and y, the height gone:
+    // the closed-form start is unbiased by it (and nearly singular boards on
+    // one line give none).
+    if (auto lin = linear_start(anchors, ranges, {0, 1}, {0.0, 0.0, z0}))
+        starts.push_back({(*lin)[0], (*lin)[1], u_at((*lin)[0], (*lin)[1])});
+    if (starts.empty()) return std::nullopt;
+    std::optional<std::pair<std::array<double, 3>, double>> best;
+    for (auto& st : starts) {
+        auto got = gauss_newton_plane(anchors, ranges, st);
+        if (!best || got.second < best->second - 1e-6) best = got;
+    }
+    auto [q, rms] = *best;
+    return Fix{{q[0], q[1], z0 + std::sqrt(q[2])}, rms, static_cast<int>(ranges.size())};
+}
+
 // --------------------------------------------------------------------------
 // Kalman filter
 // --------------------------------------------------------------------------
@@ -467,13 +583,29 @@ Ekf::Ekf(const std::vector<double>& pos, int dim_, double accel_, double sigma_)
     }
 }
 
+// Free height: its square starts with this variance (m^4) and wanders by this
+// much per second (m^4/s), about 0.1 m of height per second at 1 m.
+constexpr double EKF_HEIGHT_VAR0 = 0.5;
+constexpr double EKF_HEIGHT_Q = 0.05;
+
+void Ekf::free_height(double plane_z, double h0) {
+    if (dim != 2 || hu_ >= 0) return;
+    plane_z_ = plane_z;
+    hu_ = static_cast<int>(s.size());
+    s.push_back(h0 * h0);
+    for (auto& row : p) row.push_back(0.0);
+    p.emplace_back(s.size(), 0.0);
+    p[hu_][hu_] = EKF_HEIGHT_VAR0;
+}
+
 Vec3 Ekf::position(double z) const {
+    if (hu_ >= 0) z = plane_z_ + std::sqrt(std::max(s[hu_], 0.0));
     return {s[0], dim >= 2 ? s[1] : 0.0, dim == 3 ? s[2] : z};
 }
 
 void Ekf::predict(double dt) {
     dt = std::max(dt, 0.0);
-    int d = dim, n = 2 * dim;
+    int d = dim, n = static_cast<int>(s.size());  // the height state, if any, does not move with velocity
     // F = [[I, dt I], [0, I]]
     std::vector<double> ns(n);
     for (int i = 0; i < n; ++i) ns[i] = s[i] + (i < d ? dt * s[d + i] : 0.0);
@@ -492,10 +624,11 @@ void Ekf::predict(double dt) {
         p[d + i][i] += q * std::pow(dt, 3) / 2;
         p[d + i][d + i] += q * dt * dt;
     }
+    if (hu_ >= 0) p[hu_][hu_] += EKF_HEIGHT_Q * dt;
 }
 
 bool Ekf::scalar_update(const std::vector<double>& h, double innov, double var, double gate) {
-    int n = 2 * dim;
+    int n = static_cast<int>(s.size());
     std::vector<double> ph(n, 0.0);
     for (int i = 0; i < n; ++i)
         for (int k = 0; k < n; ++k) ph[i] += p[i][k] * h[k];
@@ -509,19 +642,29 @@ bool Ekf::scalar_update(const std::vector<double>& h, double innov, double var, 
     for (int i = 0; i < n; ++i) s[i] += ph[i] / sv * innov;
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) p[i][j] -= ph[i] / sv * ph[j];
+    if (hu_ >= 0) s[hu_] = std::max(s[hu_], 0.0);  // a squared height
     return true;
 }
 
 bool Ekf::update(const Vec3& anchor, double rng, double z_tag, double gate) {
+    std::vector<double> h(s.size(), 0.0);
+    if (hu_ >= 0) {
+        // The board is in the plane, the tag sqrt(u) above or below it.
+        double dx = s[0] - anchor[0], dy = s[1] - anchor[1];
+        double pred = std::sqrt(std::max(dx * dx + dy * dy + std::max(s[hu_], 0.0), 1e-12));
+        h[0] = dx / pred;
+        h[1] = dy / pred;
+        h[hu_] = 0.5 / pred;
+        return scalar_update(h, rng - pred, sigma * sigma, gate);
+    }
     Vec3 d = sub(position(z_tag), anchor);
     double pred = or_tiny(norm(d));
-    std::vector<double> h(2 * dim, 0.0);
     for (int i = 0; i < dim; ++i) h[i] = d[i] / pred;
     return scalar_update(h, rng - pred, sigma * sigma, gate);
 }
 
 bool Ekf::update_axis(int axis, double value, double var, double gate) {
-    std::vector<double> h(2 * dim, 0.0);
+    std::vector<double> h(s.size(), 0.0);
     h[axis] = 1.0;
     return scalar_update(h, value - s[axis], var, gate);
 }
@@ -610,8 +753,9 @@ void add_g(std::vector<std::pair<int, double>>& g, int p, double v) {
 
 }  // namespace
 
-LayoutResult solve_layout(const std::vector<LayoutLink>& links, const std::vector<Node>& order,
-                          const std::map<Node, double>& heights, const LayoutOptions& opt) {
+// One robust fit over every link given; solve_layout drops the outliers.
+static LayoutResult solve_layout_once(const std::vector<LayoutLink>& links, const std::vector<Node>& order,
+                                      const std::map<Node, double>& heights, const LayoutOptions& opt) {
     const int dim = opt.dim;
     if (dim < 1 || dim > 3) throw SolveError("dim must be 1, 2 or 3");
     const Prior& prior = opt.prior;
@@ -938,6 +1082,79 @@ LayoutResult solve_layout(const std::vector<LayoutLink>& links, const std::vecto
     res.rms = std::sqrt(sq / static_cast<double>(links.size()));
     res.notes = notes;
     res.dim = dim;
+    return res;
+}
+
+LayoutResult solve_layout(const std::vector<LayoutLink>& all_links, const std::vector<Node>& order,
+                          const std::map<Node, double>& heights, const LayoutOptions& opt) {
+    std::vector<LayoutLink> links = all_links;
+    LayoutResult res = solve_layout_once(links, order, heights, opt);
+    // How far each link is off the fit, in its own standard deviations
+    // (residual is in link order).
+    auto z_of = [](const std::vector<LayoutLink>& ls, const LayoutResult& r) {
+        std::vector<double> z;
+        for (size_t k = 0; k < ls.size(); ++k) z.push_back(std::abs(std::get<2>(r.residual[k])) / std::sqrt(ls[k].var));
+        return z;
+    };
+    auto sumsq = [](const std::vector<double>& z) {
+        double c = 0;
+        for (double v : z) c += v * v;
+        return c;
+    };
+    auto name = [&](const Node& k) {
+        std::string s = opt.name ? opt.name(k.addr) : hex4(k.addr);
+        return k.session >= 0 ? std::format("{} (run {})", s, k.session + 1) : s;
+    };
+    std::vector<std::string> left_out;
+    // Leave out a link far off the others (blocked or reflected), but only one
+    // that alone explains the misfit, and only while two spare links remain
+    // afterwards to check the rest. With fewer, or when the misfit is spread
+    // over many links (uncalibrated delays, boards not where the model says),
+    // dropping the "worst" one mostly throws away geometry: keep them all.
+    while (res.spare() >= 3) {
+        auto z = z_of(links, res);
+        const double c_all = sumsq(z);
+        std::vector<size_t> by_z(links.size());
+        for (size_t k = 0; k < by_z.size(); ++k) by_z[k] = k;
+        std::sort(by_z.begin(), by_z.end(), [&](size_t a, size_t b) { return z[a] > z[b]; });
+        if (by_z.empty() || z[by_z[0]] < LINK_Z_GATE) break;
+        // The worst few in turn; keep the removal that leaves the others most
+        // consistent. Each end must keep dim + 1 links, so its position stays
+        // checked by a spare one and a bad link can still be told from a good one.
+        std::map<Node, int> deg;
+        for (auto& ln : links) ++deg[ln.a], ++deg[ln.b];
+        std::optional<size_t> pick;
+        double best_c = 0, best_z = 0;
+        LayoutResult best;
+        for (size_t t = 0; t < std::min<size_t>(3, by_z.size()) && z[by_z[t]] >= LINK_Z_GATE; ++t) {
+            const LayoutLink& ln = links[by_z[t]];
+            if (deg[ln.a] - 1 < opt.dim + 1 || deg[ln.b] - 1 < opt.dim + 1) continue;
+            std::vector<LayoutLink> rest = links;
+            rest.erase(rest.begin() + static_cast<std::ptrdiff_t>(by_z[t]));
+            LayoutResult r;
+            try {
+                r = solve_layout_once(rest, order, heights, opt);
+            } catch (const SolveError&) {
+                continue;
+            }
+            auto zr = z_of(rest, r);
+            double c = sumsq(zr);
+            if (!pick || c < best_c)
+                pick = by_z[t], best_c = c, best_z = *std::max_element(zr.begin(), zr.end()), best = std::move(r);
+        }
+        // Explained: the rest then all fit, or the misfit falls to a quarter.
+        if (!pick || (best_z >= LINK_Z_GATE && best_c > 0.25 * c_all)) break;
+        const LayoutLink ln = links[*pick];
+        links.erase(links.begin() + static_cast<std::ptrdiff_t>(*pick));
+        res = std::move(best);
+        // Off by: what was measured minus what the layout without it gives.
+        double fit = norm(sub(res.pos.at(ln.a), res.pos.at(ln.b))) + get_or(res.b, ln.ba, 0.0) + get_or(res.b, ln.bb, 0.0);
+        left_out.push_back(std::format("{}-{} ({:+.0f} cm)", name(ln.a), name(ln.b), (ln.mean - fit) * 100));
+    }
+    if (!left_out.empty())
+        res.notes.push_back(std::format("left out, far off the other ranges (blocked or reflected line of sight?): {}",
+                                        join(left_out, ", ")));
+    res.left_out = left_out;
     return res;
 }
 

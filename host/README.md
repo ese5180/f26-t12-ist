@@ -432,13 +432,28 @@ How a position is computed:
 - **1D:** x is the foot of the perpendicular from the tag onto the hub–anchor
   line. It comes from the difference of the squared ranges, so a tag beside the
   line still gets the right x.
-- **2D:** least squares on the ranges, with the tag at height `--tag-z` (and the
-  boards at their `--z` heights from the field calibration).
+- **2D, fixed boards in one level plane** (a flat field layout, or `--anchor`
+  positions all at one height): least squares for x, y and the tag's height above
+  or below that plane, the height then dropped. Each range is
+  √(dx² + dy² + h²), and h² is the same in all of them, so it cancels out between
+  the ranges and does not pull x or y. A tag carried 1 m above floor-level boards,
+  or hanging below ceiling-level ones, reads the same x and y as it would in the
+  plane. `--tag-z` is not used. The height's sign cannot be told, so `track.csv`
+  gives it as above the plane. Three boards fit exactly; a fourth adds the check
+  the filter needs to reject a blocked range.
+- **2D, boards at different heights** (`--layout 3d` with `--dim 2`): least squares
+  for x and y with the tag held at height `--tag-z` (and the boards at their `--z`
+  heights from the field calibration).
 - **3D:** least squares for x, y and z. If the fixed boards lie in one plane, both
   mirror images fit; the one nearer the last fix, or else nearer `--tag-z`, is used.
 - A constant-velocity Kalman filter smooths the fixes and, in 2D and 3D, tests each
   range against its prediction, so a blocked path (which reads long) is rejected.
   `--no-ekf` gives independent fixes.
+- The position shown (console and window), the one the LEDs steer by and the one a
+  mark captures is the mean of the last second of fixes, so a tag standing still does
+  not jitter by centimetres. It trails a moving tag by about half the window.
+  `--average 0.5` shortens the window, `--average 0` turns it off. A jump of more than
+  0.5 m starts the average over, and `track.csv` always has every fix as it came.
 
 Other options: `--tags tag1 tag2` tracks only those; `--push` sends each tag its
 position, which it reports to nRF Cloud; `--dim` forces fewer dimensions;
@@ -500,6 +515,26 @@ boards' range offsets b. A weighted least-squares solve, with the factory delay 
 a prior, gives every board's offset, and its new delay is `delay + b / 4.69 mm`.
 Noisy links (spread above 10 cm) and links that disagree with the rest (above 3σ)
 are dropped while enough equations remain.
+
+**Outliers.** `bench` and `field` discard bad data at two levels before anything is
+stored:
+
+1. *Single ranges*, in every pair's mean (the `out` column of the pair table). A
+   range whose receive power is more than 10 dB above its first-path power had its
+   direct path blocked and reads long; it is left out, as long as at least half of
+   the pair's ranges are clear (the count in brackets). Then any range more than 4
+   robust standard deviations (1.4826 × MAD) from the pair's median is dropped as a
+   multipath spike. A pair that is mostly blocked keeps all its ranges and is judged
+   as a whole in step 2; its `rx-fp dB` shows it and the table marks it `multipath?`.
+2. *Whole links*, in the solve. With a tape (`--pos`, `--dist`), the noisy and >3σ
+   links above. In the layout solves (`field`, `bench --self`) a link more than 4σ
+   off the fit is left out when that one link explains the misfit: without it every
+   other link fits within 4σ (or the misfit falls to a quarter), at least two spare
+   links still check the rest, and each of its boards keeps enough links to be
+   placed. The links left out are named in a warning.
+
+A layout with fewer spare links keeps every link, because then a dropped link mostly
+takes geometry with it. Add a tag in range or a tape distance for more checks.
 
 The result is a table, one line per pair:
 
@@ -583,7 +618,8 @@ The result is a table of every pair: measured range, the same distance in the
 layout, and the difference. Warnings name a pair that is off, a y anchor too close
 to the x axis, or ranges that do not fit a flat layout. Tags do not move the
 layout. A tag standing still in range gets a "stood at" position as a check (put
-it on a known mark). Tracking is in 2D (tags at `--tag-z` above the plane), or in
+it on a known mark). Tracking is in 2D (each tag's height off the plane solved and
+ignored, see `track`), or in
 3D with `--dim 3` (three or more anchors; tags assumed above the plane).
 
 | Hub + anchors | Ranges | Unknowns | Spare |
@@ -598,7 +634,8 @@ anchors). The third anchor in the order is above the plane of the first three
 (`--up -1`: below); `--order a b c` sets all three. Heights `--z NAME=M` for
 every fixed board give a level, floor-aligned frame. Do not use it for boards
 lying flat: their heights cannot be solved, and the error spills into x and y. The
-tool warns when the fixed boards are nearly in one plane.
+tool warns when the fixed boards are nearly in one plane. A blocked link is left out
+as described under *Outliers* in `bench`.
 
 `--dist hub-anchor1=4.000` holds a tape-measured distance in the fit. The result
 is stored on the fixed boards and in `layout.json`, with the layout solved from

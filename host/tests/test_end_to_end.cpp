@@ -425,7 +425,9 @@ TEST(tracking_with_and_without_corrections) {
                           }));
     double on = median(track_errors(*r.s, *r.hub, rows, 2, "on"));
     double off = median(track_errors(*r.s, *r.hub, rows, 2, "off"));
-    CHECK_MSG(on < 0.10 && 0.10 < off, std::format("on {:.3f} off {:.3f}", on, off));
+    // Uncorrected ranges read long. In a flat layout the solved tag height takes up the part
+    // all ranges share, so x and y suffer less than they would, but the corrections still win.
+    CHECK_MSG(on < 0.10 && off > 2 * on, std::format("on {:.3f} off {:.3f}", on, off));
     CHECK(contains(cap.out(), "uncorrected"));
     rows = cmd_track(*r.s, args("track", [](Args& a) {
                          a.seconds = 3;

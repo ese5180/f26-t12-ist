@@ -1,4 +1,6 @@
 #include <cmath>
+#include <format>
+#include <limits>
 #include <map>
 #include <random>
 #include <set>
@@ -6,6 +8,9 @@
 #include "check.hpp"
 #include "sim.hpp"
 #include "solve.hpp"
+#include "util.hpp"
+
+static double NaN_d() { return std::numeric_limits<double>::quiet_NaN(); }
 
 using namespace ist;
 
@@ -504,5 +509,220 @@ TEST(plane_three_flat_anchors_with_range_noise) {
         std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({4, 0})}, {3, v3({3.5, 3})}, {4, v3({0.5, 3.2})}};
         auto r = solve_plane(plane_links(pts, 0.02, &rng), {1, 2, 3, 4}, 1);
         CHECK_MSG(plane_worst(r, pts) < 0.08, std::format("seed {}: {:.3f}", seed, plane_worst(r, pts)));
+    }
+}
+
+TEST(average_window_zero_passes_positions_through) {
+    PositionAverage a(0.0);
+    CHECK(a.add(0.0, v3({1, 2})) == v3({1, 2}));
+    CHECK(a.add(0.1, v3({1.2, 2})) == v3({1.2, 2}) && a.size() == 0);
+}
+
+TEST(average_is_the_mean_of_the_last_window) {
+    PositionAverage a(0.25);
+    CHECK(a.add(0.0, v3({0.0})) == v3({0.0}));
+    CHECK(std::abs(a.add(0.1, v3({0.1}))[0] - 0.05) < 1e-12);
+    CHECK(std::abs(a.add(0.2, v3({0.2}))[0] - 0.1) < 1e-12);
+    // t = 0.0 is now a full window old and drops out: (0.1 + 0.2 + 0.3) / 3.
+    CHECK(std::abs(a.add(0.3, v3({0.3}))[0] - 0.2) < 1e-12 && a.size() == 3);
+    // A gap longer than the window leaves only the new fix.
+    CHECK(a.add(2.0, v3({0.31})) == v3({0.31}) && a.size() == 1);
+}
+
+TEST(average_starts_over_after_a_jump) {
+    PositionAverage a(1.0);
+    for (int i = 0; i < 5; ++i) a.add(i * 0.1, v3({1, 1}));
+    CHECK(a.add(0.5, v3({2, 1})) == v3({2, 1}) && a.size() == 1);
+    // A clock that went backwards (a new run) is a fresh start too.
+    CHECK(a.add(0.0, v3({2, 2})) == v3({2, 2}) && a.size() == 1);
+}
+
+TEST(average_steadies_a_still_tag) {
+    Rng rng(7);
+    PositionAverage a(1.0);
+    double raw = 0, avg = 0;
+    for (int i = 0; i < 400; ++i) {
+        Vec3 p = v3({1 + rng.gauss(0, 0.03), 2 + rng.gauss(0, 0.03)});
+        Vec3 m = a.add(i * 0.1, p);
+        if (i < 10) continue;  // the first window is still filling
+        raw = std::max(raw, std::hypot(p[0] - 1, p[1] - 2));
+        avg = std::max(avg, std::hypot(m[0] - 1, m[1] - 2));
+    }
+    CHECK_MSG(avg < raw / 2.5, std::format("worst raw {:.3f} m, averaged {:.3f} m", raw, avg));
+}
+
+// A range between boards 1 and 2 whose receive power is `nlos` dB above its
+// first-path power (NaN: no diagnostics, as in an older file).
+Range range_12(double m, double nlos) {
+    Range r;
+    r.init = 1;
+    r.resp = 2;
+    r.mm = static_cast<int>(std::lround(m * 1000));
+    if (!std::isnan(nlos)) {
+        const long long f = 1000;  // three equal first-path amplitudes
+        r.diag = Diag{f, f, f, std::llround(3.0 * f * f * std::pow(10, nlos / 10) / 131072), 118};
+    }
+    return r;
+}
+
+TEST(pair_stats_drops_blocked_ranges) {
+    Rng rng(3);
+    std::vector<Range> rs;
+    for (int i = 0; i < 20; ++i) rs.push_back(range_12(2.0 + rng.gauss(0, 0.01), 3));
+    for (int i = 0; i < 6; ++i) rs.push_back(range_12(2.15, 13));  // blocked: long, and not a spike to the MAD
+    auto st = pair_stats(rs).at({1, 2});
+    CHECK(std::abs(range_12(0, 13).diag.nlos_db() - 13) < 0.1);
+    CHECK_MSG(st.blocked == 6 && st.dropped >= 6 && std::abs(st.mean - 2.0) < 0.01,
+              std::format("blocked {} dropped {} mean {:.3f}", st.blocked, st.dropped, st.mean));
+}
+
+TEST(pair_stats_keeps_a_mostly_blocked_pair_whole) {
+    std::vector<Range> rs;
+    for (int i = 0; i < 5; ++i) rs.push_back(range_12(2.0, 3));
+    for (int i = 0; i < 15; ++i) rs.push_back(range_12(2.3, 13));
+    auto st = pair_stats(rs).at({1, 2});
+    CHECK(st.blocked == 0);  // judged as a link instead: its mean is off, its rx-fp shows it
+    CHECK(st.nlos_db > NLOS_DROP_DB);
+}
+
+TEST(pair_stats_without_diagnostics_never_calls_a_range_blocked) {
+    std::vector<Range> rs;
+    for (int i = 0; i < 10; ++i) rs.push_back(range_12(2.0 + 0.001 * i, std::numeric_limits<double>::quiet_NaN()));
+    auto st = pair_stats(rs).at({1, 2});
+    CHECK(st.blocked == 0 && st.dropped == 0 && st.n == 10);
+}
+
+TEST(pair_stats_drops_spikes) {
+    Rng rng(4);
+    std::vector<Range> rs;
+    for (int i = 0; i < 50; ++i) rs.push_back(range_12(3.0 + rng.gauss(0, 0.02), 3));
+    rs.push_back(range_12(3.6, 3));
+    rs.push_back(range_12(2.5, 3));
+    auto st = pair_stats(rs).at({1, 2});
+    CHECK(st.dropped == 2 && st.blocked == 0 && std::abs(st.mean - 3.0) < 0.01);
+}
+
+TEST(layout_leaves_out_a_blocked_link) {
+    Rng rng(7);
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({5, 0})}, {3, v3({5, 4})},
+                            {4, v3({0, 4})}, {5, v3({2, 2})}, {6, v3({3, 1})}};
+    auto links = links_for(pts, nullptr, 0.01, &rng);
+    auto clean = links;
+    clean.erase(clean.begin() + 3);
+    links[3].mean += 0.6;  // one multipath link
+    LayoutOptions o;
+    o.name = [](int a) { return std::format("b{}", a); };
+    auto lay = solve_layout(links, nodes({1, 2, 4}), {}, o);
+    auto ref = solve_layout(clean, nodes({1, 2, 4}), {}, o);  // as if that link had never been ranged
+    double err = 0;
+    for (auto& [k, p] : pts) err = std::max(err, dist(lay.pos[Node(k)], ref.pos[Node(k)]));
+    std::string who = std::format("b{}-b{}", links[3].ba, links[3].bb);
+    CHECK_MSG(lay.left_out.size() == 1 && lay.left_out[0].starts_with(who),
+              std::format("left out: {}", join(lay.left_out, "; ")));
+    CHECK_MSG(err < 1e-3, std::format("off the clean fit by {:.4f} m", err));
+    CHECK(lay.residual.size() == links.size() - 1);
+}
+
+TEST(layout_keeps_every_link_without_outliers) {
+    for (int seed = 1; seed <= 10; ++seed) {
+        Rng rng(static_cast<uint64_t>(seed));
+        std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({5, 0})}, {3, v3({5, 4})},
+                                {4, v3({0, 4})}, {5, v3({2, 2})}, {6, v3({3, 1})}};
+        auto lay = solve_layout(links_for(pts, nullptr, 0.01, &rng), nodes({1, 2, 4}), {});
+        CHECK_MSG(lay.left_out.empty(), std::format("seed {}: {}", seed, join(lay.left_out, "; ")));
+    }
+}
+
+TEST(layout_self_calibration_leaves_out_a_blocked_link) {
+    // Delays and layout together (bench --self): a blocked link would otherwise
+    // be split between two boards' delays.
+    Rng rng(11);
+    std::map<int, Vec3> pts{{1, v3({0, 0})}, {2, v3({4, 0})}, {3, v3({4, 3})}, {4, v3({0, 3})},
+                            {5, v3({2, 1.5})}, {6, v3({1, 2.5})}, {7, v3({3, 0.5})}};
+    std::map<int, double> b{{1, 0.10}, {2, 0.12}, {3, 0.09}, {4, 0.11}, {5, 0.10}, {6, 0.13}, {7, 0.08}};
+    auto links = links_for(pts, &b, 0.005, &rng);
+    auto clean = links;
+    for (auto& ln : links)
+        if (ln.ba == 3 && ln.bb == 6) ln.mean += 0.5;
+    LayoutOptions o;
+    o.estimate_delays = true;
+    for (auto& [a, v] : b) o.prior[a] = {0.10, 0.05};
+    auto lay = solve_layout(links, nodes({1, 2, 4}), {}, o);
+    auto ref = solve_layout(clean, nodes({1, 2, 4}), {}, o);
+    double worst_b = 0;
+    for (auto& [a, v] : ref.b) worst_b = std::max(worst_b, std::abs(lay.b[a] - v));
+    CHECK_MSG(lay.left_out.size() == 1 && lay.left_out[0].starts_with("0003-0006"), join(lay.left_out, "; "));
+    CHECK_MSG(worst_b < 0.01, std::format("delays off the clean solve by up to {:.1f} cm", worst_b * 100));
+}
+
+// Boards flat on the floor, a tag carried at some height above (or below) them.
+std::vector<Vec3> floor_boards() { return {v3({0, 0, 0}), v3({4, 0, 0}), v3({4, 3, 0}), v3({0, 3, 0})}; }
+std::vector<double> ranges_to(const std::vector<Vec3>& boards, const Vec3& tag, double noise = 0, Rng* rng = nullptr) {
+    std::vector<double> r;
+    for (auto& b : boards) r.push_back(dist(b, tag) + (rng ? rng->gauss(0, noise) : 0.0));
+    return r;
+}
+
+TEST(level_plane_needs_every_board_at_one_height) {
+    CHECK(level_plane(floor_boards()));
+    auto b = floor_boards();
+    b[2][2] = 0.5;
+    CHECK(!level_plane(b));
+}
+
+TEST(plane_fix_ignores_the_tag_height_above_or_below) {
+    auto boards = floor_boards();
+    for (double h : {0.0, 0.4, 1.2, 2.0, -0.8, -1.5}) {
+        Vec3 tag = v3({1.3, 2.1, h});
+        auto fx = fix_plane(boards, ranges_to(boards, tag));
+        CHECK_MSG(fx && dist2(fx->pos[0], fx->pos[1], 1.3, 2.1) < 1e-6,
+                  std::format("h {}: at {:.4f},{:.4f}", h, fx ? fx->pos[0] : NaN_d(), fx ? fx->pos[1] : NaN_d()));
+        CHECK(fx && std::abs(fx->pos[2] - std::abs(h)) < 1e-4);  // the height, on the + side
+    }
+    // Three boards: an exact fit, still unbiased.
+    std::vector<Vec3> three(boards.begin(), boards.begin() + 3);
+    auto fx = fix_plane(three, ranges_to(three, v3({2.5, 1.0, 1.1})));
+    CHECK(fx && dist2(fx->pos[0], fx->pos[1], 2.5, 1.0) < 1e-6);
+}
+
+TEST(held_height_shifts_xy_but_plane_fix_does_not) {
+    // The bug: in 2D the tag was held at --tag-z (default 0), so a tag carried
+    // 1.2 m up read every range as horizontal and slid off its real spot.
+    auto boards = floor_boards();
+    Vec3 tag = v3({1.0, 0.8, 1.2});
+    auto held = fix_position(boards, ranges_to(boards, tag), 2, 0.0);
+    auto plane = fix_plane(boards, ranges_to(boards, tag));
+    CHECK(held && dist2(held->pos[0], held->pos[1], 1.0, 0.8) > 0.05);
+    CHECK(plane && dist2(plane->pos[0], plane->pos[1], 1.0, 0.8) < 1e-6);
+}
+
+TEST(plane_fix_with_ranges_too_short_to_reach_the_plane) {
+    // Noise can make the ranges fit no height at all: the plane itself, not NaN.
+    auto boards = floor_boards();
+    auto r = ranges_to(boards, v3({2, 1.5, 0}));
+    for (auto& x : r) x -= 0.03;
+    auto fx = fix_plane(boards, r);
+    CHECK(fx && std::isfinite(fx->pos[0]) && std::abs(fx->pos[2]) < 1e-9 && dist2(fx->pos[0], fx->pos[1], 2, 1.5) < 0.05);
+}
+
+TEST(ekf_with_free_height_tracks_xy_of_a_raised_tag) {
+    Rng rng(5);
+    auto boards = floor_boards();
+    for (double h : {1.1, -0.9}) {
+        Vec3 tag = v3({1.5, 1.0, h});
+        auto fx = fix_plane(boards, ranges_to(boards, tag, 0.03, &rng));
+        Ekf k(std::vector<double>(fx->pos.begin(), fx->pos.end()), 2, 2.0, 0.10);
+        k.free_height(0.0, fx->pos[2]);
+        double worst = 0;
+        for (int i = 0; i < 300; ++i) {
+            tag[0] = 1.5 + 0.002 * i;  // pushed slowly along x
+            k.predict(0.1);
+            auto r = ranges_to(boards, tag, 0.03, &rng);
+            for (size_t j = 0; j < boards.size(); ++j) k.update(boards[j], r[j]);
+            Vec3 p = k.position(0.0);
+            if (i > 30) worst = std::max(worst, dist2(p[0], p[1], tag[0], tag[1]));
+        }
+        CHECK_MSG(worst < 0.06, std::format("h {}: worst {:.3f} m", h, worst));
+        CHECK_MSG(std::abs(k.position(0.0)[2] - std::abs(h)) < 0.15, std::format("height {:.2f}", k.position(0.0)[2]));
     }
 }

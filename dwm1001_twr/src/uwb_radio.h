@@ -84,7 +84,8 @@ enum uwb_role {
 #define UWB_MF_LP 0x10     /* POLL only: the tag's DW1000 sleeps between polls */
 #define UWB_MF_MARK 0x20   /* POLL only: the button was pressed since the last poll */
 
-/* The UWB_RESP_GUIDE byte: 2 bits per LED, 0 off, 1 slow, 2 medium, 3 fast,
+/* The UWB_RESP_GUIDE byte: 2 bits per LED, the distance band on that axis:
+ * 0 off, 1 far, 2 medium, 3 near (the tag pulses slower the nearer it is),
  * or one of these reserved values. The host has its own copy of these.
  */
 #define UWB_GUIDE_LOST 0xFF   /* no trusted position fix */

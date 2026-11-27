@@ -157,10 +157,34 @@ static int cmd_uwb_guide(const struct shell *sh, size_t argc, char **argv)
 }
 #endif
 
+#if defined(CONFIG_TWR_GUIDE_PWM)
+/* `uwb bright [1..100]`: the guidance LEDs' peak brightness in percent, until
+ * the next reboot (CONFIG_TWR_GUIDE_BRIGHTNESS at boot). No argument: show it.
+ */
+static int cmd_uwb_bright(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc > 1) {
+		char *end;
+		unsigned long v = strtoul(argv[1], &end, 10);
+
+		if (*argv[1] == '\0' || *end != '\0' || v < 1 || v > 100) {
+			shell_error(sh, "usage: uwb bright [1..100]");
+			return -EINVAL;
+		}
+		leds_set_brightness((uint8_t)v);
+	}
+	shell_print(sh, "@L bright %u", (unsigned int)leds_brightness());
+	return 0;
+}
+#endif
+
 SHELL_STATIC_SUBCMD_SET_CREATE(uwb_cmds,
 	SHELL_CMD_ARG(id, NULL, "Print this board's @I identity line", cmd_uwb_id, 1, 0),
 #if defined(CONFIG_TWR_GUIDE)
 	SHELL_CMD_ARG(guide, NULL, "<byte>: debug only, show an LED state (no dark timeout)", cmd_uwb_guide, 2, 0),
+#endif
+#if defined(CONFIG_TWR_GUIDE_PWM)
+	SHELL_CMD_ARG(bright, NULL, "[1..100]: guidance LED peak brightness in percent", cmd_uwb_bright, 1, 1),
 #endif
 #if defined(CONFIG_TWR_LP_DW_SLEEP)
 	SHELL_CMD_ARG(lp, NULL, "Low-power counters (@L lp ...)", cmd_uwb_lp, 1, 0),

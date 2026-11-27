@@ -159,10 +159,15 @@ std::vector<Cmd> build_commands() {
                          "calibration (the hub is the origin unless given); repeat"),
                   dim_opt(),
                   multi("--tags", &Args::tags, "NAME", "only these tags"),
-                  float_opt("--tag-z", &Args::tag_z, "TAG_Z", "tag height in metres (2D: fixed; 3D: starting value)"),
+                  float_opt("--tag-z", &Args::tag_z, "TAG_Z", "tag height in metres (2D: fixed, unless the fixed boards lie in one plane, when it is "
+                            "solved and ignored; 3D: starting value)"),
                   flag("--no-ekf", &Args::no_ekf, "independent fixes, no filter"),
                   float_opt("--every", &Args::every, "EVERY",
                             "seconds between printed positions per tag (default 1; 0: all)"),
+                  float_opt("--average", &Args::average, "SECONDS",
+                            "average each tag's position over this many seconds before it is shown, "
+                            "steers the LEDs or is captured as a mark (default 1; 0: every fix as it "
+                            "comes; track.csv always has every fix)"),
                   flag("--push", &Args::push, "send each tag its position (reported to nRF Cloud)"),
                   {{"--anchor-lp"}, Kind::Value, "{on,off}",
                    "anchor low power: anchors receive only in the tag slots the hub schedules (hub default: on)",

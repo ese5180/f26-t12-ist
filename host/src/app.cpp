@@ -645,7 +645,9 @@ static std::vector<Range> run_field(Session& s, int rounds) {
 }
 
 static void print_stats(Session& s, const PairStats& stats) {
-    say(std::format("  {:<20} {:>5} {:>9} {:>9} {:>9}", "pair", "n", "mean (m)", "std (cm)", "rx-fp dB"));
+    // n: the ranges in the mean; out: left out as spikes or blocked (the
+    // blocked ones in brackets), see pair_stats.
+    say(std::format("  {:<20} {:>5} {:>9} {:>9} {:>9} {:>9}", "pair", "n", "out", "mean (m)", "std (cm)", "rx-fp dB"));
     std::vector<std::pair<Pair, PairStat>> items(stats.begin(), stats.end());
     std::stable_sort(items.begin(), items.end(), [&](auto& a, auto& b) {
         return std::make_pair(s.name(a.first.first), s.name(a.first.second)) <
@@ -653,8 +655,9 @@ static void print_stats(Session& s, const PairStats& stats) {
     });
     for (auto& [p, st] : items) {
         bool flag = (!std::isnan(st.std) && st.std > 0.10) || st.nlos_db > 10;
-        say(std::format("  {:<20} {:>5} {:>9.3f} {:>9.1f} {:>9.1f}{}", s.name(p.first) + "-" + s.name(p.second),
-                        st.n, st.mean, st.std * 100, st.nlos_db, flag ? "  multipath?" : ""));
+        std::string out = st.blocked ? std::format("{} ({})", st.dropped, st.blocked) : std::to_string(st.dropped);
+        say(std::format("  {:<20} {:>5} {:>9} {:>9.3f} {:>9.1f} {:>9.1f}{}", s.name(p.first) + "-" + s.name(p.second),
+                        st.n, out, st.mean, st.std * 100, st.nlos_db, flag ? "  multipath?" : ""));
     }
 }
 
@@ -882,6 +885,7 @@ std::optional<DelayResult> cmd_bench(Session& s, const Args& args) {
             std::vector<Node> order;
             for (auto f : s.fixed()) order.push_back(Node(f->addr));
             LayoutOptions o;
+            o.name = [&](int a) { return s.name(a); };
             o.dim = dim;
             o.estimate_delays = true;
             o.prior = prior;
@@ -1117,6 +1121,7 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
             }
         }
         LayoutOptions o;
+        o.name = [&](int a) { return s.name(a); };
         o.dim = dim;
         for (auto& [p, d] : known_pairs) o.known[{Node(p.first), Node(p.second)}] = d;
         o.side = args.side;
@@ -1200,7 +1205,8 @@ std::map<std::string, Vec3> cmd_field(Session& s, const Args& args) {
                 rng.push_back(stats.at(key).mean);
             }
             double tz = heights.count(t->addr) ? heights[t->addr] : args.tag_z;
-            auto fx = fix_position(anc, rng, dim, tz);
+            // As in track: over a level plane in 2D the height is solved, not assumed.
+            auto fx = dim == 2 && anc.size() >= 3 && level_plane(anc) ? fix_plane(anc, rng) : fix_position(anc, rng, dim, tz);
             if (!fx) continue;
             std::vector<std::string> parts;
             for (int i = 0; i < std::max(dim, 1); ++i) parts.push_back(std::format("{} {:.3f}", AXES[i], fx->pos[i]));
@@ -1321,10 +1327,13 @@ struct Estimate {
     int n = 0;  // ranges accepted into this estimate; 0: the position is only the filter's guess
 };
 
-// Positions of one tag from its ranges, cycle by cycle.
+// Positions of one tag from its ranges, cycle by cycle. `plane`: 2D over
+// fixed boards in one level plane, so the tag's height is solved and dropped
+// (fix_plane, Ekf::free_height) instead of being held at z.
 class Tracker {
 public:
-    Tracker(int dim, double z, bool use_ekf) : dim_(dim), z_(z), use_ekf_(use_ekf) {}
+    Tracker(int dim, double z, bool use_ekf, bool plane = false)
+        : dim_(dim), z_(z), use_ekf_(use_ekf), plane_(plane && dim == 2) {}
 
     std::optional<Estimate> step(double t, const std::vector<Vec3>& anchors, const std::vector<double>& ranges) {
         double dt = last_t_ ? t - *last_t_ : 0.0;
@@ -1351,9 +1360,12 @@ public:
             prev_ = pos;
             return Estimate{pos, method, NaN, off, used};
         }
-        auto fx = fix_position(anchors, ranges, dim_, z_, prev_);
+        auto fx = plane_ ? fix_plane(anchors, ranges, prev_) : fix_position(anchors, ranges, dim_, z_, prev_);
         if (!fx) return std::nullopt;
-        if (use_ekf_) ekf_.emplace(std::vector<double>(fx->pos.begin(), fx->pos.end()), dim_, 2.0, RANGE_SIGMA);
+        if (use_ekf_) {
+            ekf_.emplace(std::vector<double>(fx->pos.begin(), fx->pos.end()), dim_, 2.0, RANGE_SIGMA);
+            if (plane_) ekf_->free_height(anchors[0][2], fx->pos[2] - anchors[0][2]);
+        }
         prev_ = fx->pos;
         return Estimate{fx->pos, "fix", fx->rms, dim_ == 1 ? fx->off : NaN, fx->n};
     }
@@ -1362,6 +1374,7 @@ private:
     int dim_;
     double z_;
     bool use_ekf_;
+    bool plane_;
     std::optional<Ekf> ekf_;
     std::optional<Vec3> prev_;
     std::optional<double> last_t_;
@@ -1603,6 +1616,14 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
         say("note: no board has a bench calibration, so there are no corrections to take off: both results "
             "are the same");
     auto places = [&](const std::string& v) -> const std::map<int, Vec3>& { return v == "on" ? pl.on : pl.off; };
+    // 2D with every fixed board in one level plane (a flat layout): the tag's
+    // height is solved and ignored, so a tag held above or below the boards
+    // does not shift x or y. Otherwise it is held at --tag-z.
+    auto plane_of = [&](const std::string& v) {
+        std::vector<Vec3> pts;
+        for (auto& [a, p] : places(v)) pts.push_back(p);
+        return dim == 2 && pts.size() >= 3 && level_plane(pts);
+    };
 
     // Low power (hub firmware 1.5.0 or later): set what is asked, and say
     // what the hub will do.
@@ -1650,6 +1671,13 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
             say("  one dimension cannot see y, so no mark can be judged: every tag with a mark shows the lost "
                 "pattern (all four LEDs pip once a second), and no mark can be recorded");
         }
+        if (dim == 2)
+            say(plane_of(variants[0])
+                    ? "  (the fixed boards lie in one plane: each tag's height above or below it is solved and "
+                      "left out, so it does not shift x or y; --tag-z is not needed)"
+                    : std::format("  (tags held at height {:g} m (--tag-z): the fixed boards are not all at one "
+                                  "height)",
+                                  args.tag_z));
         if (std::find(variants.begin(), variants.end(), "on") == variants.end())
             warn("guidance and captures in this run use positions WITHOUT the calibration corrections; "
                  "marks cannot be recorded from them (use --cal on or --cal both)");
@@ -1661,7 +1689,14 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     std::map<std::string, std::map<int, Tracker>> trackers;
     if (dim)
         for (auto& v : variants)
-            for (auto t : tags) trackers[v].emplace(t->addr, Tracker(dim, args.tag_z, !args.no_ekf));
+            for (auto t : tags) trackers[v].emplace(t->addr, Tracker(dim, args.tag_z, !args.no_ekf, plane_of(v)));
+    // What the window, the console, the LEDs and a captured mark see: each
+    // fix averaged over --average seconds, because a still tag's fixes jitter
+    // by centimetres. track.csv and the returned rows keep every fix as it came.
+    std::map<std::string, std::map<int, PositionAverage>> averages;
+    if (dim)
+        for (auto& v : variants)
+            for (auto t : tags) averages[v].emplace(t->addr, PositionAverage(args.average));
     s.last_fix.clear();
     s.marked_left.clear();
     s.run_capture_requests();  // a press left from before this run is refused now, not written into it
@@ -1859,12 +1894,15 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
             }
             auto got = trackers[v].at(tag).step(t_now, anchors, rng);
             if (!got) continue;
-            est.emplace_back(v, *got);
             TrackRow row{t_now, cycle, s.name(tag), v, got->pos, static_cast<int>(anchors.size()), got->rms,
                          got->off, got->method};
             rows.push_back(row);
             f << std::format("{:.3f},{},{},{},{:.3f},{:.3f},{:.3f},{},{:.3f},{:.3f},{}\r\n", row.t, row.cycle, row.tag,
                              row.cal, row.pos[0], row.pos[1], row.pos[2], row.ranges, row.rms, row.off, row.method);
+            // A fix with no range accepted is only the filter's guess (untrusted, so the
+            // LEDs show "lost"): shown as it is and kept out of the average.
+            if (got->n > 0) got->pos = averages[v].at(tag).add(t_now, got->pos);
+            est.emplace_back(v, *got);
         }
         for (auto& [v, e] : est) {
             (v == "on" ? ev.pos : ev.pos_raw) = e.pos;

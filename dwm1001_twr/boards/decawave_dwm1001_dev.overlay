@@ -17,6 +17,36 @@
 	aliases {
 		uwb0 = &ieee802154;
 		accel0 = &lis2dh12;
+		/* The guidance LEDs on PWM0 (CONFIG_TWR_GUIDE_PWM), in the same
+		 * order as led0..led3. The board's own pwm-led0 is the red LED
+		 * on P0.22 (led2); this puts it back in step.
+		 */
+		pwm-led0 = &pwm_led0_red;
+		pwm-led1 = &twr_pwm_led1;
+		pwm-led2 = &twr_pwm_led2;
+		pwm-led3 = &twr_pwm_led3;
+	};
+
+	/* 1 kHz: well above flicker, and 16000 duty steps at the 16 MHz
+	 * clock. The LEDs are active-low, hence the inverted polarity (the
+	 * pulse width is the time lit) and nordic,invert below (the pins idle
+	 * high, dark, while the PWM is stopped).
+	 */
+	pwmleds {
+		twr_pwm_led1: pwm_led_1 {
+			pwms = <&pwm0 1 PWM_USEC(1000) PWM_POLARITY_INVERTED>;
+			label = "Green PWM LED 1";
+		};
+
+		twr_pwm_led2: pwm_led_2 {
+			pwms = <&pwm0 2 PWM_USEC(1000) PWM_POLARITY_INVERTED>;
+			label = "Red PWM LED 2";
+		};
+
+		twr_pwm_led3: pwm_led_3 {
+			pwms = <&pwm0 3 PWM_USEC(1000) PWM_POLARITY_INVERTED>;
+			label = "Blue PWM LED 3";
+		};
 	};
 
 	/* Saleae markers, unused by the board (J7 pins 4, 7, 8):
@@ -68,4 +98,33 @@
 	anym-on-int1;
 	anym-no-latch;
 	int2-gpio-config = <LIS2DH_DT_GPIO_INT_EDGE_RISING>;
+};
+
+/* PWM0 drives the four guidance LEDs, channel n on LED n (see the aliases).
+ * The pins are only handed to the PWM when the driver is built
+ * (CONFIG_PWM, tags); otherwise the gpio-leds nodes stay as they were.
+ */
+&pwm_led0_red {
+	pwms = <&pwm0 0 PWM_USEC(1000) PWM_POLARITY_INVERTED>;
+	label = "Red PWM LED 0";
+};
+
+&pwm0_default {
+	group1 {
+		psels = <NRF_PSEL(PWM_OUT0, 0, 14)>,
+			<NRF_PSEL(PWM_OUT1, 0, 30)>,
+			<NRF_PSEL(PWM_OUT2, 0, 22)>,
+			<NRF_PSEL(PWM_OUT3, 0, 31)>;
+		nordic,invert;
+	};
+};
+
+&pwm0_sleep {
+	group1 {
+		psels = <NRF_PSEL(PWM_OUT0, 0, 14)>,
+			<NRF_PSEL(PWM_OUT1, 0, 30)>,
+			<NRF_PSEL(PWM_OUT2, 0, 22)>,
+			<NRF_PSEL(PWM_OUT3, 0, 31)>;
+		low-power-enable;
+	};
 };

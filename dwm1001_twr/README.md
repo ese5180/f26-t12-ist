@@ -206,12 +206,12 @@ POLL can carry `UWB_MF_MARK` (0x20): the button was pressed since the last poll.
 else changes on the air.
 
 **The LED byte.** Two bits per LED, `led0` in bits 0-1 up to `led3` in bits 6-7: 0 off,
-1 slow, 2 medium, 3 fast. All four LEDs are active-low, on the nRF52's P0.14, P0.30,
+1 far, 2 medium, 3 near (the distance band on that axis). All four LEDs are active-low, on the nRF52's P0.14, P0.30,
 P0.22 and P0.31. The host lights at most one LED of each pair:
 
 | LED | Pin | Colour | Means | Example byte |
 | --- | --- | --- | --- | --- |
-| `led0` | P0.14 | red | push downstage (-x) | `0x01` slow, `0x03` fast |
+| `led0` | P0.14 | red | push downstage (-x) | `0x01` far, `0x03` near |
 | `led1` | P0.30 | green | push upstage (+x) | `0x04`, `0x0c` |
 | `led2` | P0.22 | red | push stage right (-y) | `0x10`, `0x30` |
 | `led3` | P0.31 | blue | push stage left (+y) | `0x40`, `0xc0` |
@@ -222,20 +222,32 @@ An axis that is within tolerance has its LED dark, so both pairs dark is "on the
 
 | Pattern | What it looks like | Byte |
 | --- | --- | --- |
-| Slow | 2 s period, 50% duty | 1 for that LED |
-| Medium | 600 ms period, 50% duty | 2 |
-| Fast | 300 ms period, 50% duty | 3 |
-| No trusted fix | **All four LEDs together**, a 100 ms pip once a second (10% duty) | `0xff` |
+| Far | Quick pulse, 400 ms period | 1 for that LED |
+| Medium | 1 s period | 2 |
+| Near | Slow pulse, 2 s period | 3 |
+| No trusted fix | **All four LEDs together**, a hard 100 ms pip once a second (10% duty, no fade) | `0xff` |
 | Mark recorded | One 100 ms flash of `led1` (green) only, on the edge into the value; the same byte again does not flash again | `0xfe` |
 | Dark | Every LED off | `0x00` |
 
-The pip is deliberately short so it cannot be taken for an axis blinking at a single
-visible LED: the medium rate is a steady 50% blink, the lost-fix pip is mostly dark.
-Both are meant to be told apart through one LED; that has not been looked at on a board.
+The pulse slows as the tag closes in, so the last few centimetres are a calm breath
+rather than a frantic blink. With `CONFIG_TWR_GUIDE_PWM` (on for the DWM1001-DEV) the
+LEDs are on PWM0, channel n on `led`n at 1 kHz, and an axis pulse fades up and down
+(the duty follows a triangle, squared for the eye's response) up to the peak brightness:
+`CONFIG_TWR_GUIDE_BRIGHTNESS` (default 100%) at boot, `uwb bright <1..100>` until the
+next reboot. The pip and the mark flash switch hard at that peak. Without PWM (a board
+with no `pwm-led0..3` aliases) the same periods are even 50% on/off blinks.
 
-One 50 ms `k_timer` drives all four LEDs, so the rates are whole multiples of it and the
-LEDs never drift against each other; a changed byte restarts the phase on a clean edge.
-It runs on the system side, never on the radio thread, and stops when everything is dark.
+The pip is deliberately short and hard so it cannot be taken for an axis pulsing at a
+single visible LED: the medium rate fades up and down, the lost-fix pip snaps on and is
+mostly dark. Both are meant to be told apart through one LED; that has not been looked
+at on a board.
+
+One 20 ms `k_timer` drives all four LEDs. Its expiry function runs in the system timer
+interrupt (RTC1, which also runs in sleep, so no high-frequency clock is held for it),
+every period is a whole number of ticks so the LEDs never drift against each other, and
+a changed byte restarts the phase on a clean edge. It never runs on the radio thread,
+and stops when everything is dark; the PWM peripheral stops whenever every channel is
+at 0%.
 
 **Dark is the resting state.** The tag shows nothing at boot, and goes dark when:
 
@@ -440,22 +452,23 @@ decide first which board is going to be the hub for the session.
 
 1. [ ] Boot: every LED is dark until something is sent.
 2. [ ] **Which physical LED each alias drives.** Send `0x01`, `0x04`, `0x10`, `0x40` in
-   turn (`led0` to `led3` slow). Write down which of D9 to D12 lights each time, its
+   turn (`led0` to `led3` far). Write down which of D9 to D12 lights each time, its
    colour, and its place in the column. The legend depends on this and has not been
    printed; do not print it before this is done.
 3. [ ] Which end of the column the enclosure's index mark belongs at, given that answer
    (see *Mounting a tag* in the guide).
-4. [ ] `0x01`, `0x02`, `0x03` on one LED: slow 2 s, medium 600 ms, fast 300 ms, 50%
-   duty. Are the three readable as three speeds at arm's length in a dark room? If not,
-   the `PERIOD_*` values in `src/leds.c` are the knob.
-5. [ ] `0x30` lights `led2` fast; `0x0f` lights both of the first pair (never produced
+4. [ ] `0x01`, `0x02`, `0x03` on one LED: far 400 ms, medium 1 s, near 2 s, each a
+   smooth fade up and down. Are the three readable as three speeds at arm's length in a
+   dark room? If not, the `PERIOD_*` values in `src/leds.c` are the knob. `uwb bright 20`
+   dims the pulse, `uwb bright` shows the setting.
+5. [ ] `0x30` lights `led2` near (slow); `0x0f` lights both of the first pair (never produced
    by the host).
 6. [ ] `0xff`: all four LEDs pulse together in step, a short pip once a second.
 7. [ ] **Medium and the lost-fix pip tellable apart through one visible LED**: cover
-   three, compare `0x02` (even blink) with `0xff` (a pip, mostly dark).
+   three, compare `0x02` (a fade) with `0xff` (a hard pip, mostly dark).
 8. [ ] `0x00`: every LED fully off (they are active-low).
 9. [ ] `0xfe`: one green flash of about 100 ms. Sending `uwb guide 0xfe` again does
-   **not** flash again. `0x01` then `0xfe` resumes the slow red pattern afterwards;
+   **not** flash again. `0x01` then `0xfe` resumes the far (quick) red pulse afterwards;
    `0xfe`, another byte, then `0xfe` again flashes again.
 10. [ ] A byte sent by hand stays lit with no host (no dark timeout), and `uwb guide 0`
     clears it.
@@ -573,7 +586,7 @@ mark for the tag):*
 | File | Purpose |
 | --- | --- |
 | `CMakeLists.txt` | Picks the role and its Software Type (`ist-<role>`), checks the `uwb0` alias, pulls in `../fleet/fleet.cmake` |
-| `Kconfig` | Role choice, role name, Bluetooth name, hub Bluetooth link, default timing and tracking period, low power (`TWR_LOW_POWER`, `TWR_LP_DW_SLEEP`, `TWR_LP_ANCHOR_SYNC`, `FLEET_BT_SLOW_ADV`), motion detection (`TWR_MOTION_*`), target placement (`TWR_GUIDE`: the LEDs and `uwb guide`; `TWR_GUIDE_MARK_BUTTON`: the mark button; both default on for tags) |
+| `Kconfig` | Role choice, role name, Bluetooth name, hub Bluetooth link, default timing and tracking period, low power (`TWR_LOW_POWER`, `TWR_LP_DW_SLEEP`, `TWR_LP_ANCHOR_SYNC`, `FLEET_BT_SLOW_ADV`), motion detection (`TWR_MOTION_*`), target placement (`TWR_GUIDE`: the LEDs and `uwb guide`; `TWR_GUIDE_PWM`, `TWR_GUIDE_BRIGHTNESS`: fading pulses and `uwb bright`; `TWR_GUIDE_MARK_BUTTON`: the mark button; both default on for tags) |
 | `prj.conf` | App settings: GPIO, SPI, console, shell, stack size, hardware ID |
 | `sysbuild.conf` | Builds MCUboot as well, with the same layout and key as overAir |
 | `VERSION` | Image version: boot banner, MCUboot header, nRF Cloud Software Version. `PATCHLEVEL` is the role: 1 anchor, 2 hub, 3 tag |

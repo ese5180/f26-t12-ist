@@ -116,11 +116,37 @@ config TWR_GUIDE
 	default y if TWR_ROLE_TAG
 	help
 	  Renders the hub's guidance byte on the tag's four LEDs, two bits
-	  each (off / slow / medium / fast): led0 red (P0.14) push downstage,
+	  each (off / far / medium / near): led0 red (P0.14) push downstage,
 	  led1 green (P0.30) push upstage, led2 red (P0.22) push stage right,
-	  led3 blue (P0.31) push stage left. All four pulsing together at
-	  about 1 Hz means no trusted position fix; one short green flash
-	  means a mark was recorded. Adds the `uwb guide <byte>` shell command.
+	  led3 blue (P0.31) push stage left. A lit LED pulses slower the
+	  closer the tag gets (400 ms far, 1 s medium, 2 s near). All four
+	  pipping together once a second means no trusted position fix; one
+	  short green flash means a mark was recorded. Adds the
+	  `uwb guide <byte>` shell command.
+
+config TWR_GUIDE_PWM
+	bool "Guidance LEDs on the PWM peripheral (fading pulses, brightness)"
+	default y
+	depends on TWR_GUIDE
+	depends on $(dt_alias_enabled,pwm-led0) && $(dt_alias_enabled,pwm-led1)
+	depends on $(dt_alias_enabled,pwm-led2) && $(dt_alias_enabled,pwm-led3)
+	select PWM
+	help
+	  Drives the four guidance LEDs from PWM channels (the pwm-led0..3
+	  aliases, in the led0..3 order) instead of switching the GPIOs, so
+	  each pulse fades up and down and the brightness can be set. The
+	  PWM peripheral runs only while an LED is part-way lit. Adds the
+	  `uwb bright <1..100>` shell command. Off: plain on/off blinks.
+
+config TWR_GUIDE_BRIGHTNESS
+	int "Guidance LED peak brightness at boot (percent)"
+	range 1 100
+	default 100
+	depends on TWR_GUIDE_PWM
+	help
+	  The duty cycle at the top of every pulse, pip and flash, before
+	  the eye-response curve. `uwb bright` changes it until the next
+	  reboot.
 
 config TWR_GUIDE_MARK_BUTTON
 	bool "Mark button (tag)"

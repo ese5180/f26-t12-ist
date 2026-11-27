@@ -54,16 +54,28 @@ struct PairStat {
     int n = 0;
     double mean = 0;     // metres, after outlier trimming
     double std = 0;      // metres (NaN with one sample)
-    double nlos_db = 0;  // median receive minus first-path power
-    int dropped = 0;
+    double nlos_db = 0;  // median receive minus first-path power, over every sample
+    int dropped = 0;     // samples left out, both reasons
+    int blocked = 0;     // of those, left out for their receive power (NLOS_DROP_DB)
     // Variance of the mean, with a 5 mm floor for unmodelled bias.
     double var_mean() const;
 };
 
 using PairStats = std::map<Pair, PairStat>;
 
-// Per-pair mean and spread, both directions pooled, with samples more than 4
-// robust deviations from the median dropped (multipath spikes).
+// A range is left out of its pair's mean when it is this many robust standard
+// deviations (1.4826 x MAD) from the pair's median: multipath spikes.
+constexpr double SAMPLE_MAD_GATE = 4.0;
+// ...or when its receive power exceeds its first-path power by more than this
+// (dB): the direct path was blocked and the range reads long. Only while at
+// least half of the pair's ranges, and min_samples, are clear; a pair that is
+// mostly blocked keeps them all and is judged as a link (spread, residual).
+constexpr double NLOS_DROP_DB = 10.0;
+
+// Per-pair mean and spread, both directions pooled, with the blocked ranges
+// and then the spikes dropped (see SAMPLE_MAD_GATE, NLOS_DROP_DB). Ranges
+// without diagnostics (all zero, e.g. from an older file) are never called
+// blocked.
 PairStats pair_stats(const std::vector<Range>& ranges, int min_samples = 3);
 
 // ---- antenna delays from tape-measured distances ----
@@ -115,10 +127,55 @@ struct Fix {
 std::optional<Fix> fix_position(const std::vector<Vec3>& anchors, const std::vector<double>& ranges,
                                 int dim, double z = 0.0, std::optional<Vec3> prev = std::nullopt);
 
+// Whether the boards all lie in one level plane: the same z within `tol` metres.
+// A flat field layout always does (every fixed board at z 0).
+bool level_plane(const std::vector<Vec3>& boards, double tol = 0.02);
+
+// 2D position when the boards lie in one level plane (level_plane): x and y,
+// with the tag's height above or below that plane solved as well and then
+// ignored. Each range is sqrt(dx^2 + dy^2 + h^2); with every board at the same
+// height, h^2 is the same in all of them, so it cancels between ranges and does
+// not pull x or y, whatever the tag's height and on whichever side of the
+// plane. pos[2] is the plane's z plus the height found (always on the + side:
+// the sign cannot be told from the ranges). At least 3 boards not on one line;
+// 3 fit exactly, so a fourth gives the check. `prev` is the start, if known.
+std::optional<Fix> fix_plane(const std::vector<Vec3>& anchors, const std::vector<double>& ranges,
+                             std::optional<Vec3> prev = std::nullopt);
+
+// A jump this large (metres) from the running mean is not jitter: the filter
+// re-seeded, or the tag was picked up and moved. The average starts over there
+// instead of dragging the old position along for a whole window.
+constexpr double AVERAGE_JUMP_M = 0.5;
+
+// Moving average of one tag's positions over the last `window` seconds, so a
+// tag that stands still, or moves slowly, does not jitter about with the
+// ranging noise. The cost is lag: at 10 Hz a 1 s window averages 10 fixes and
+// trails a tag moving at v by about v/2. window <= 0 passes positions through.
+class PositionAverage {
+public:
+    explicit PositionAverage(double window_s) : window_(window_s) {}
+    // Add the position at time t (seconds, non-decreasing) and return the mean
+    // of every position from the last `window` seconds, this one included.
+    Vec3 add(double t, const Vec3& pos);
+    void reset() { samples_.clear(); }
+    size_t size() const { return samples_.size(); }
+
+private:
+    double window_;
+    std::vector<std::pair<double, Vec3>> samples_;  // oldest first; a window holds a handful
+};
+
 // Constant-velocity Kalman filter in 1, 2 or 3 dimensions.
 class Ekf {
 public:
     Ekf(const std::vector<double>& pos, int dim, double accel = 2.0, double sigma = 0.10);
+    // 2D over boards in one level plane at plane_z (see fix_plane): the tag's
+    // squared height above or below it becomes one more state, starting at
+    // height h0, so the ranges are predicted with it and x, y are not pulled
+    // by it. It drifts slowly (a tag is carried at much the same height).
+    void free_height(double plane_z, double h0);
+    bool height_free() const { return hu_ >= 0; }
+    // In free-height mode z_tag is not used: z is the plane plus the height found.
     Vec3 position(double z = 0.0) const;
     void predict(double dt);
     // One range to a board at a known position; false if gated out.
@@ -127,13 +184,15 @@ public:
     bool update_axis(int axis, double value, double var, double gate = 9.0);
 
     int dim;
-    std::vector<double> s;  // state: position, then velocity
+    std::vector<double> s;  // state: position, then velocity, then (free height) the height squared
     Mat p;
     double accel, sigma;
     int rejected = 0;
 
 private:
     bool scalar_update(const std::vector<double>& h, double innov, double var, double gate);
+    int hu_ = -1;           // index of the height-squared state; -1: height given by the caller
+    double plane_z_ = 0.0;  // z of the boards' plane in free-height mode
 };
 
 // ---- layout (and optional delay self-calibration) from ranges alone ----
@@ -167,9 +226,14 @@ struct LayoutResult {
     int unknowns = 0;
     double rms = 0;
     std::vector<std::string> notes;
+    std::vector<std::string> left_out;  // links dropped as outliers, "a-b (+12 cm)"
     int dim = 2;
     int spare() const { return links - unknowns; }
 };
+
+// A link whose residual is this many of its standard deviations is a candidate
+// to be left out of the layout (see solve_layout).
+constexpr double LINK_Z_GATE = 4.0;
 
 struct LayoutOptions {
     int dim = 2;
@@ -181,6 +245,7 @@ struct LayoutOptions {
     std::map<Node, double> z_hint;
     int iters = 80;
     double tape_sigma = 0.01;
+    std::function<std::string(int)> name;  // a board's name for the notes (default: its address)
 };
 
 // Positions of every node in 1, 2 or 3 dimensions, optionally with each
@@ -188,6 +253,11 @@ struct LayoutOptions {
 //   order[0] (the hub) the origin; order[1] on +x; order[2] on the +y side
 //   (side -1: -y), dim >= 2; order[3] above the plane of the first three
 //   (up -1: below), dim 3.
+// Bad links are down-weighted during the fit, and then left out one at a
+// time while three or more spare links remain: the worst link off by more than
+// LINK_Z_GATE sigmas, if without it every other link fits within LINK_Z_GATE
+// (or the misfit falls to a quarter), with each end keeping dim + 1 links. They are listed in left_out and in a
+// note; residual covers the links kept.
 // Throws SolveError.
 LayoutResult solve_layout(const std::vector<LayoutLink>& links, const std::vector<Node>& order,
                           const std::map<Node, double>& heights, const LayoutOptions& opt = {});

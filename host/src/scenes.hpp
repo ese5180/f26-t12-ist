@@ -23,12 +23,12 @@ class DeviceRegistry;
 constexpr double DEFAULT_TOLERANCE_M = 0.05;
 constexpr double MIN_TOLERANCE_M = 0.01;
 
-// Guidance: the LED byte sent to a tag (see guide_byte). The blink rate is
-// chosen by how far the axis still has to go; these are the thresholds.
-// Multiples of the tolerance, so "fast" is always just outside the box (at the
-// default 0.05 m these are 1.0 m and 0.25 m).
-constexpr double GUIDE_SLOW_ABOVE_TOL = 20;  // farther than this many tolerances: slow (1)
-constexpr double GUIDE_FAST_BELOW_TOL = 5;   // closer than this: fast (3); between: medium (2)
+// Guidance: the LED byte sent to a tag (see guide_byte). The 2-bit code is
+// the distance band on that axis; these are the thresholds. Multiples of the
+// tolerance, so "near" is always just outside the box (at the default 0.05 m
+// these are 1.0 m and 0.25 m). The tag pulses slower the nearer the band.
+constexpr double GUIDE_SLOW_ABOVE_TOL = 20;  // farther than this many tolerances: far (1)
+constexpr double GUIDE_FAST_BELOW_TOL = 5;   // closer than this: near (3); between: medium (2)
 // An axis that has gone dark lights again only at this multiple of the tolerance.
 constexpr double GUIDE_RELIGHT_FACTOR = 1.5;
 
@@ -57,8 +57,8 @@ struct AxisState {
 bool on_mark(double err_x, double err_y, double tolerance);
 
 // The four-LED byte for an error (target minus tag, so its sign is the
-// direction to push). Two bits per LED, 0 off / 1 slow / 2 medium / 3 fast,
-// blinking faster as the tag closes in:
+// direction to push). Two bits per LED, 0 off / 1 far / 2 medium / 3 near
+// (the tag's pulse slows as it closes in):
 //   bits 0-1 led0_red   push downstage (x error negative)
 //   bits 2-3 led1_green push upstage   (x error positive)
 //   bits 4-5 led2_red   push stage right (y error negative)
