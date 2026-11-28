@@ -1762,6 +1762,23 @@ TEST(sim_hub_reboot_while_asleep_wakes_on_first_scan) {
     CHECK(r.s->roster.size() == 3);
 }
 
+TEST(host_wakes_boards_the_hub_forgot) {
+    // Another hub (or a hub that lost its record) does not know the boards
+    // sleep: the host notices the missing boards and sends `wake` itself.
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    r.s->identify(3, true);
+    cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 1; }));
+    r.hub->forget();
+    std::vector<std::string> ys;
+    watch_y(*r.s, ys);
+    r.s->identify(3, true);
+    CHECK(seen(ys, "wake done"));
+    CHECK(r.s->roster.size() == 3);
+    CHECK(r.s->asleep.empty());
+}
+
 TEST(sim_wake_burst_reports_progress_every_second) {
     TempDir tmp;
     Capture cap;

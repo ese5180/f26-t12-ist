@@ -84,9 +84,11 @@
  * identified anchors and tags. Each board ACKs in its slot, then keeps its
  * DW1000 asleep and listens 2 ms every interval. Before scan, mode
  * track|bench|field, track, pair, ring, setcal, setpos or motion, the hub
- * wakes them with WAKE frames sent back to back for longer than one
- * interval, and does so once after every boot as well, in case it restarted
- * while they slept.
+ * wakes them with WAKE frames, about one per millisecond, for longer than one
+ * interval. It records in flash (before SLEEP goes out) that boards may be
+ * asleep and the interval they were given, so it still wakes them after a
+ * restart; a burst cut short by stop keeps the record and the command does
+ * not run. Only boards whose HELLO says protocol 5 or later are put to sleep.
  *
  * Anchor low power (CONFIG_TWR_LP_ANCHOR_SYNC on the anchors): when tracking
  * starts, the hub broadcasts a UWB_SCHED with every tag's slot and each
@@ -357,7 +359,8 @@ struct node {
 	uint8_t role;
 	uint8_t mf; /* last UWB_MF_* seen from it, 0 = unknown */
 	bool gate;  /* motion gating as last set by the hub */
-	bool asleep; /* acknowledged the hub's SLEEP; awake again after a wake burst */
+	bool asleep; /* acknowledged the hub's SLEEP in this round of SLEEPs */
+	uint8_t proto; /* UWB_PROTO_VERSION from its HELLO; 5 or later can sleep */
 };
 
 static struct node roster[MAX_BOARDS];
@@ -732,7 +735,8 @@ static void cmd_scan(uint32_t rounds)
 			}
 			count++;
 			if (roster_find(rx.src) == NULL && roster_n < MAX_BOARDS) {
-				roster[roster_n] = (struct node){ .addr = rx.src, .role = rx.pl[0] };
+				roster[roster_n] = (struct node){ .addr = rx.src, .role = rx.pl[0],
+								  .proto = rx.pl[32] };
 				roster_n++;
 				emit_hello(rx.src, rx.pl);
 				if (rx.pl_len > UWB_HELLO_MIN) {
@@ -1132,18 +1136,26 @@ static void lp_stop(uint64_t ref)
 
 #define IDLE_LISTEN_US 2000
 #define IDLE_PROGRESS_MS 1000
+#define IDLE_FRAME_US 1000 /* WAKE spacing: two frames in every 2 ms listen, ~1 frame/ms */
+#define IDLE_MIN_PROTO 5   /* boards that understand SLEEP */
 
+/* Stored in flash ("hub/idle": on u8, ms u16, pending u8, given_ms u16), so
+ * a hub that restarts while the boards sleep still wakes them, with the
+ * interval they were given. pending is set before SLEEP goes out (an ACK
+ * may be lost) and cleared only by a completed wake burst.
+ */
 static bool idle_on = true;
 static uint16_t idle_ms = 1000;
-static bool idle_stored;          /* the setting came from flash */
-static bool idle_woke_since_boot; /* a wake burst has run since the hub booted */
-static uint16_t idle_given_ms;    /* the interval the sleeping boards were given */
+static bool idle_pending;         /* boards may be asleep */
+static uint16_t idle_given_ms;    /* the longest interval they may have been given */
+static bool idle_store_ok;        /* the settings could be read: the record is trusted */
+static bool idle_woke_since_boot; /* without a trusted record: one burst after boot */
 static uint8_t idle_burst_id;
 
 #ifdef CONFIG_SETTINGS
 static int idle_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg)
 {
-	uint8_t b[3];
+	uint8_t b[6];
 	const char *next;
 
 	if (!settings_name_steq(name, "idle", &next) || next || len != sizeof(b) ||
@@ -1151,12 +1163,14 @@ static int idle_set(const char *name, size_t len, settings_read_cb read_cb, void
 		return 0;
 	}
 	uint16_t ms = get16(b + 1);
+	uint16_t given = get16(b + 4);
 
 	if (ms >= UWB_SLEEP_MIN_MS && ms <= UWB_SLEEP_MAX_MS) {
 		idle_on = b[0] != 0;
 		idle_ms = ms;
-		idle_stored = true;
 	}
+	idle_pending = b[3] != 0;
+	idle_given_ms = given <= UWB_SLEEP_MAX_MS ? given : UWB_SLEEP_MAX_MS;
 	return 0;
 }
 
@@ -1166,19 +1180,19 @@ SETTINGS_STATIC_HANDLER_DEFINE(hub_idle, "hub", NULL, idle_set, NULL, NULL);
 static void idle_save(void)
 {
 #ifdef CONFIG_SETTINGS
-	uint8_t b[3] = { idle_on ? 1U : 0U };
+	uint8_t b[6] = { idle_on ? 1U : 0U };
 
 	(void)put16(b + 1, idle_ms);
-	if (settings_save_one("hub/idle", b, sizeof(b)) == 0) {
-		idle_stored = true;
-	}
+	b[3] = idle_pending ? 1U : 0U;
+	(void)put16(b + 4, idle_given_ms);
+	(void)settings_save_one("hub/idle", b, sizeof(b));
 #endif
 }
 
 static void idle_load(void)
 {
 #ifdef CONFIG_SETTINGS
-	(void)settings_load_subtree("hub");
+	idle_store_ok = settings_load_subtree("hub") == 0;
 #endif
 }
 
@@ -1202,12 +1216,24 @@ static void idle_sleep_roster(void)
 		q.resp_uus = tm.resp_uus;
 		q.slot_uus = tm.slot_uus;
 		for (int i = 0; i < roster_n && q.na < UWB_SLEEP_MAX_BOARDS; i++) {
-			if (roster[i].role != UWB_ROLE_HUB && !roster[i].asleep) {
+			if (roster[i].role != UWB_ROLE_HUB && roster[i].proto >= IDLE_MIN_PROTO &&
+			    !roster[i].asleep) {
 				q.addr[q.na++] = roster[i].addr;
 			}
 		}
 		if (r == 0) {
 			listed = q.na;
+			for (int i = 0; i < roster_n; i++) {
+				roster[i].asleep = false;
+			}
+			if (q.na > 0) {
+				/* Before anything is sent: a lost ACK or a hub
+				 * restart must not leave boards nobody wakes.
+				 */
+				idle_pending = true;
+				idle_given_ms = MAX(idle_given_ms, idle_ms);
+				idle_save();
+			}
 		}
 		if (q.na == 0) {
 			break;
@@ -1245,9 +1271,6 @@ static void idle_sleep_roster(void)
 		}
 		uwb_idle();
 	}
-	if (acked > 0) {
-		idle_given_ms = MAX(idle_given_ms, idle_ms);
-	}
 	out("@Y sleep %d %d", acked, listed);
 }
 
@@ -1255,7 +1278,7 @@ static void idle_sleep_roster(void)
  * than one listen interval, each saying how long the burst still lasts.
  * `stop` (or another mode) aborts it; the boards then count as still asleep.
  */
-static void idle_wake_burst(uint32_t ms)
+static bool idle_wake_burst(uint32_t ms)
 {
 	uint8_t f[UWB_HDR_LEN + UWB_WAKE_LEN];
 	uint32_t burst = ms + UWB_WAKE_US / 1000U + IDLE_LISTEN_US / 1000U + 5U + ms / 10U;
@@ -1280,41 +1303,53 @@ static void idle_wake_burst(uint32_t ms)
 		}
 		uint16_t len = uwb_frame_header(f, UWB_WAKE, ++seq, UWB_BCAST);
 		uint8_t *p = f + len;
+		int64_t t0 = k_uptime_ticks();
 
 		*p++ = id;
 		p = put32(p, (uint32_t)(end - now) * 1000U);
 		if (uwb_tx(f, (uint16_t)(p - f), 0, false) == 0) {
 			(void)uwb_tx_done(NULL, 2000);
 		}
+		/* About one frame per millisecond (the smart TX power limit). */
+		int64_t used = (int64_t)k_ticks_to_us_floor64((uint64_t)(k_uptime_ticks() - t0));
+
+		if (used < IDLE_FRAME_US) {
+			k_usleep((int32_t)(IDLE_FRAME_US - used));
+		}
 	}
 	uwb_idle();
 	if (aborted) {
 		out("@Y wake stopped");
-		return;
+		return false;
 	}
 	for (int i = 0; i < roster_n; i++) {
 		roster[i].asleep = false;
 	}
-	idle_given_ms = 0;
 	idle_woke_since_boot = true;
+	if (idle_pending || idle_given_ms != 0) {
+		idle_pending = false;
+		idle_given_ms = 0;
+		idle_save();
+	}
 	out("@Y wake done");
+	return true;
 }
 
-/* Before a command that needs the boards: wake them if the hub put them to
- * sleep, and once after boot in any case (the hub may have restarted while
- * they slept), as long as the interval they could have been given.
+/* Before a command that needs the boards: wake them if the hub may have put
+ * them to sleep (the flash record survives a restart), for as long as the
+ * longest interval they may have been given. Without a readable record, one
+ * burst of the longest interval after boot. False if the burst was stopped:
+ * the command must not run, and the record stays for the next one.
  */
-static void idle_wake_if_needed(void)
+static bool idle_wake_if_needed(void)
 {
-	for (int i = 0; i < roster_n; i++) {
-		if (roster[i].asleep) {
-			idle_wake_burst(MAX(idle_given_ms, idle_ms));
-			return;
-		}
+	if (idle_pending) {
+		return idle_wake_burst(idle_given_ms ? idle_given_ms : idle_ms);
 	}
-	if (!idle_woke_since_boot && idle_on) {
-		idle_wake_burst(idle_stored ? idle_ms : UWB_SLEEP_MAX_MS);
+	if (!idle_store_ok && !idle_woke_since_boot) {
+		return idle_wake_burst(UWB_SLEEP_MAX_MS);
 	}
+	return true;
 }
 
 /* lp                          query
@@ -1912,8 +1947,8 @@ static void cmd_mode(char **t, int n)
 		out("@E mode %s: too few identified boards (scan)", t[1]);
 		return;
 	}
-	if (m != MODE_IDLE) {
-		idle_wake_if_needed(); /* sleeping boards first hear the wake burst */
+	if (m != MODE_IDLE && !idle_wake_if_needed()) {
+		return; /* sleeping boards first hear the wake burst; stopped: nothing runs */
 	}
 	if (m != MODE_TRACK) {
 		motion_all_off(); /* MOT-08: calibration and idle run ungated */
@@ -1981,8 +2016,9 @@ static void exec(char *line)
 	if (strcmp(t[0], "id") == 0) {
 		cmd_id();
 	} else if (strcmp(t[0], "scan") == 0) {
-		idle_wake_if_needed();
-		cmd_scan(n > 1 && parse_long(t[1], &a) && a > 0 ? (uint32_t)a : 3U);
+		if (idle_wake_if_needed()) {
+			cmd_scan(n > 1 && parse_long(t[1], &a) && a > 0 ? (uint32_t)a : 3U);
+		}
 	} else if (strcmp(t[0], "mode") == 0) {
 		cmd_mode(t, n);
 	} else if (strcmp(t[0], "pair") == 0) {
@@ -1992,8 +2028,9 @@ static void exec(char *line)
 			return;
 		}
 		if (identified(&x, 1) && identified(&y, 1)) {
-			idle_wake_if_needed();
-			cmd_pair(x, y, (uint32_t)a);
+			if (idle_wake_if_needed()) {
+				cmd_pair(x, y, (uint32_t)a);
+			}
 		}
 	} else if (strcmp(t[0], "ring") == 0) {
 		int nl = n == 3 ? parse_list(t[2], l1, MAX_BOARDS) : -1;
@@ -2003,8 +2040,9 @@ static void exec(char *line)
 			return;
 		}
 		if (identified(l1, nl)) {
-			idle_wake_if_needed();
-			cmd_ring((uint32_t)a, l1, nl);
+			if (idle_wake_if_needed()) {
+				cmd_ring((uint32_t)a, l1, nl);
+			}
 		}
 	} else if (strcmp(t[0], "track") == 0) {
 		int nt = n == 4 ? parse_list(t[2], l1, TRK_MAX) : -1;
@@ -2015,8 +2053,9 @@ static void exec(char *line)
 			return;
 		}
 		if (identified(l1, nt) && identified(l2, na)) {
-			idle_wake_if_needed();
-			cmd_track((uint32_t)a, l1, nt, l2, na);
+			if (idle_wake_if_needed()) {
+				cmd_track((uint32_t)a, l1, nt, l2, na);
+			}
 		}
 	} else if (strcmp(t[0], "setcal") == 0) {
 		if (n < 3 || !parse_addr(t[1], &x) || !parse_long(t[2], &a) ||
@@ -2025,16 +2064,18 @@ static void exec(char *line)
 			return;
 		}
 		if (identified(&x, 1)) {
-			idle_wake_if_needed();
-			cmd_setcal(x, a, b);
+			if (idle_wake_if_needed()) {
+				cmd_setcal(x, a, b);
+			}
 		}
 	} else if (strcmp(t[0], "setpos") == 0) {
-		idle_wake_if_needed();
-		cmd_setpos(t, n);
+		if (idle_wake_if_needed()) {
+			cmd_setpos(t, n);
+		}
 	} else if (strcmp(t[0], "sleep") == 0) {
 		idle_sleep_roster(); /* explicit: also with idle sleep off */
 	} else if (strcmp(t[0], "wake") == 0) {
-		idle_wake_burst(MAX(idle_ms, idle_given_ms));
+		(void)idle_wake_burst(MAX(idle_ms, idle_given_ms));
 	} else if (strcmp(t[0], "timing") == 0) {
 		cmd_timing(t, n);
 	} else if (strcmp(t[0], "raw") == 0) {
@@ -2052,8 +2093,9 @@ static void exec(char *line)
 		cmd_guide(t, n);
 #if defined(CONFIG_TWR_MOTION)
 	} else if (strcmp(t[0], "motion") == 0) {
-		idle_wake_if_needed();
-		cmd_motion(t, n);
+		if (idle_wake_if_needed()) {
+			cmd_motion(t, n);
+		}
 #endif
 	} else if (strcmp(t[0], "stop") == 0) {
 		/* Nothing running. */

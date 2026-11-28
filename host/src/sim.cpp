@@ -266,16 +266,11 @@ Generator<std::string> SimHub::wake_burst(int ms) {
     }
     for (auto& b : boards) b.asleep = false;
     hub_asleep.clear();
-    woke_since_boot = true;
     co_yield "@Y wake done";
 }
 
 Generator<std::string> SimHub::wake_if_needed() {
-    if (!hub_asleep.empty()) {
-        IST_YIELD_FROM(wake_burst(idle_ms));
-    } else if (!woke_since_boot && idle_on) {
-        IST_YIELD_FROM(wake_burst(10000));  // no stored setting in the simulator
-    }
+    if (!hub_asleep.empty()) IST_YIELD_FROM(wake_burst(idle_ms));
 }
 
 // SLEEP to the identified anchors and tags; boards before 1.7 do not answer.

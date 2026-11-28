@@ -109,14 +109,13 @@ public:
     bool lp_tags = true;       // tag low power (`lp tags`)
     bool idle_on = true;       // idle sleep when tracking ends (`lp idle`)
     int idle_ms = 1000;
-    bool woke_since_boot = true;  // false after reboot(): the first board command bursts
-    std::set<int> hub_asleep;     // the boards the hub knows it put to sleep
+    std::set<int> hub_asleep;     // the boards the hub put to sleep (kept in its flash)
 
-    // The hub restarts: it forgets which boards sleep (they keep sleeping).
-    void reboot() {
-        hub_asleep.clear();
-        woke_since_boot = false;
-    }
+    // The hub restarts: its flash record survives, so it still wakes the boards.
+    void reboot() {}
+    // The hub loses its record (another hub, an erased one): the boards keep
+    // sleeping and this hub does not know.
+    void forget() { hub_asleep.clear(); }
 
     SimBoard& hub() { return boards[0]; }
     SimBoard& board(int addr);

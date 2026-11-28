@@ -9,8 +9,14 @@ limit #1 of the [closed-loop HIL plan, Part 2](../hil/closed-loop-hil-plan.md#kn
 [HIL plan](../hil/closed-loop-hil-plan.md#idle-sleep-between-sessions-2026-11-28-dwm1001_twr-17).
 As built: `UWB_PROTO_VERSION` is 5 (it was already 4 before this change); each listen is a
 plain 2 ms receive instead of a preamble-detect timeout (equivalent, since 2 ms holds at
-least two wake frames); a burst cut short by `stop` prints `@Y wake stopped` and the
-boards stay marked asleep.
+least two wake frames, which the hub sends about 1 ms apart, the smart TX power duty
+limit). After the final review: the hub keeps a flash record "boards may be asleep" plus the
+longest interval given, written before SLEEP goes out and cleared only by a completed
+burst, instead of "always burst after boot" (which cost about 11 s on every connect and
+missed boards when idle sleep was then switched off). A burst cut short by `stop` prints
+`@Y wake stopped`, keeps the record and skips the command. SLEEP goes only to boards whose
+HELLO reports protocol 5 or later. If boards that were asleep still do not answer a scan,
+the host sends `wake` and scans once more.
 
 ## Intent
 

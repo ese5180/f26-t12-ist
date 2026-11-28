@@ -344,20 +344,37 @@ std::vector<Board>& Session::identify(int rounds, bool quiet) {
         stop_hub();
         msgs = run(cmd, done, 5.0);
     }
-    std::vector<Board> boards;
-    for (auto& m : msgs) {
-        if (auto b = std::get_if<Board>(&m)) {
-            auto it = std::find_if(boards.begin(), boards.end(), [&](const Board& x) { return x.addr == b->addr; });
-            if (it != boards.end())
-                *it = *b;
-            else
-                boards.push_back(*b);
+    auto boards_of = [](const std::vector<Message>& ms) {
+        std::vector<Board> out;
+        for (auto& m : ms) {
+            if (auto b = std::get_if<Board>(&m)) {
+                auto it = std::find_if(out.begin(), out.end(), [&](const Board& x) { return x.addr == b->addr; });
+                if (it != out.end())
+                    *it = *b;
+                else
+                    out.push_back(*b);
+            }
         }
+        return out;
+    };
+    auto missing = [&](const std::vector<Board>& bs) {
+        std::vector<int> out;
+        for (auto& [addr, on] : was_asleep)
+            if (on && std::none_of(bs.begin(), bs.end(), [&](const Board& b) { return b.addr == addr; }))
+                out.push_back(addr);
+        return out;
+    };
+    std::vector<Board> boards = boards_of(msgs);
+    if (!missing(boards).empty()) {
+        // The hub may not know they sleep (another hub, or it lost its record):
+        // wake them from here, then look again, once.
+        say("boards that were asleep did not answer: sending a wake-up and scanning again");
+        cmd_wake(*this);
+        boards = boards_of(run(cmd, done, 5.0));
     }
-    for (auto& [addr, on] : was_asleep)
-        if (on && std::none_of(boards.begin(), boards.end(), [&](const Board& b) { return b.addr == addr; }))
-            warn(std::format("{}: was asleep and did not answer after the wake-up (still asleep, out of range or off)",
-                             name(addr)));
+    for (int addr : missing(boards))
+        warn(std::format("{}: was asleep and did not answer after the wake-up (still asleep, out of range or off)",
+                         name(addr)));
     roster = boards;
     assign_names(roster);
     devices.seen(roster, now(), link->name);

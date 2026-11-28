@@ -332,7 +332,7 @@ command the hub sends `UWB_WAKE` frames back to back for a little longer than on
 The target is 5 % of an always-listening anchor (about 6.5 mA) for both roles; the
 estimate is about 1.5 mA at 1 s. Design: [`idle-sleep-design.md`](../low-power/idle-sleep-design.md),
 plan: [`idle-sleep-plan.md`](../low-power/idle-sleep-plan.md). Flash 1.7: anchor 171,952 B,
-hub 180,164 B (RAM 96.53 %), tag 182,432 B of 196,272 B.
+hub 180,468 B (RAM 96.63 %), tag 182,432 B of 196,272 B.
 
 Hardware check (all boards on 1.7; flash only after asking whoever owns the bench, since
 the hub carries the calibration):

@@ -297,8 +297,9 @@ sends a wake-up that lasts a little longer than one interval, so pressing **Trac
 up to one interval longer. The hub prints `@Y <addr> asleep 1` and `@Y sleep <acked>
 <listed>` when the boards go to sleep, and `@Y wake <ms left>` every second, then
 `@Y wake done`, while it wakes them. The board list shows *asleep* for those boards.
-The first scan after the hub restarts always sends a wake-up, in case the boards were
-asleep. Expected average draw while asleep: about 1.5 mA at 1 s, against about 130 mA
+The hub keeps a record in flash that it put boards to sleep, so it still wakes them after
+a restart. If boards that were asleep do not answer anyway (another hub, for example),
+`scan` and `track` send a wake-up themselves and scan once more. Expected average draw while asleep: about 1.5 mA at 1 s, against about 130 mA
 when receiving all the time (an estimate; nothing has been measured yet).
 
 The window's **Low power** section has an **Idle sleep** row (On/Off) and the
