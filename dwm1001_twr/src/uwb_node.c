@@ -502,6 +502,41 @@ bool sched_parse(const uint8_t *p, uint16_t len, struct uwb_sched *s)
 	return true;
 }
 
+/* ---- Idle sleep (UWB_SLEEP / UWB_WAKE), shared with the hub ---- */
+
+uint8_t *sleep_put(uint8_t *p, const struct uwb_sleep_req *s)
+{
+	p = put16(p, s->interval_ms);
+	p = put16(p, s->listen_us);
+	p = put16(p, s->resp_uus);
+	p = put16(p, s->slot_uus);
+	*p++ = s->na;
+	for (int i = 0; i < s->na; i++) {
+		p = put16(p, s->addr[i]);
+	}
+	return p;
+}
+
+bool sleep_parse(const uint8_t *p, uint16_t len, struct uwb_sleep_req *s)
+{
+	if (len < 9) {
+		return false;
+	}
+	s->interval_ms = get16(p);
+	s->listen_us = get16(p + 2);
+	s->resp_uus = get16(p + 4);
+	s->slot_uus = get16(p + 6);
+	s->na = p[8];
+	if (s->interval_ms < UWB_SLEEP_MIN_MS || s->interval_ms > UWB_SLEEP_MAX_MS || s->na == 0 ||
+	    s->na > UWB_SLEEP_MAX_BOARDS || len < 9 + 2 * s->na) {
+		return false;
+	}
+	for (int i = 0; i < s->na; i++) {
+		s->addr[i] = get16(p + 9 + 2 * i);
+	}
+	return true;
+}
+
 /* ---- Calibration, identity, metrics ---- */
 
 void node_apply_calibration(void)
@@ -599,7 +634,9 @@ static void housekeeping(void)
 	}
 }
 
-static void send_ack(const struct uwb_rx *rx, uint8_t what, int rc, uint16_t value)
+/* ACK at DW1000 time at (0: at once). */
+static void send_ack_at(const struct uwb_rx *rx, uint8_t what, int rc, uint16_t value,
+			uint64_t at)
 {
 	uint8_t f[UWB_HDR_LEN + 4];
 	uint16_t len = uwb_frame_header(f, UWB_ACK, rx->seq, rx->src);
@@ -608,9 +645,14 @@ static void send_ack(const struct uwb_rx *rx, uint8_t what, int rc, uint16_t val
 	*p++ = what;
 	*p++ = (uint8_t)(int8_t)CLAMP(rc, -128, 127);
 	p = put16(p, value);
-	if (uwb_tx(f, (uint16_t)(p - f), 0, false) == 0) {
-		(void)uwb_tx_done(NULL, 2000);
+	if (uwb_tx(f, (uint16_t)(p - f), at, false) == 0) {
+		(void)uwb_tx_done(NULL, (at ? uwb_us_until(at) : 0) + 2000);
 	}
+}
+
+static void send_ack(const struct uwb_rx *rx, uint8_t what, int rc, uint16_t value)
+{
+	send_ack_at(rx, what, rc, value, 0);
 }
 
 /* DISCOVER: answer with HELLO in a pseudo-random slot (changes per round, so
@@ -1367,6 +1409,112 @@ static void handle_sched(const struct uwb_rx *rx)
 }
 #endif
 
+/* `uwb idle off` (shell thread) to the radio thread: one writer each side. */
+static volatile bool idle_exit_req;
+
+void node_request_idle_exit(void)
+{
+	idle_exit_req = true;
+}
+
+#if defined(CONFIG_TWR_LP_IDLE_SLEEP)
+/* Asleep between sessions: the DW1000 deep-sleeps and is woken every
+ * interval for a listen of listen_us. A WAKE frame heard there says when
+ * the hub's burst ends; the board sleeps until then (so every board comes
+ * up together) and returns to receiving all the time. Also left on a lost
+ * DW1000 (the safe direction) or `uwb idle off`.
+ */
+static void idle_sleep(const struct uwb_sleep_req *s)
+{
+	struct uwb_rx rx;
+	const int64_t iv = (int64_t)s->interval_ms * 1000;
+	int64_t next = cpu_us() + iv;
+	uint32_t listens = 0;
+	uint32_t heard = 0;
+	const char *why = "wake";
+
+	motion_set_gating(false, false); /* MOT-08: no gating outside tracking */
+	fleet_set_tracking_active(false);
+	idle_exit_req = false;
+	printk("@L idle 1 %u\n", (unsigned int)s->interval_ms);
+	for (;;) {
+		housekeeping();
+		if (idle_exit_req) {
+			idle_exit_req = false;
+			why = "shell";
+			break;
+		}
+		uwb_sleep();
+		int64_t w = next - UWB_WAKE_US - cpu_us();
+
+		if (w > 0) {
+			k_usleep((int32_t)MIN(w, (int64_t)INT32_MAX));
+		}
+		if (uwb_wake() != 0) {
+			why = "dw1000";
+			break;
+		}
+		int64_t t0 = cpu_us();
+		int64_t end = t0 + s->listen_us;
+		bool woken = false;
+
+		uwb_lp.idle_listens++;
+		listens++;
+		for (int64_t left = end - t0; left > 0; left = end - cpu_us()) {
+			if (uwb_rx(&rx, (uint32_t)left, true) != 0) {
+				break;
+			}
+			uwb_lp.idle_heard++;
+			heard++;
+			if (rx.type == UWB_WAKE && rx.pl_len >= UWB_WAKE_LEN) {
+				woken = true;
+				break;
+			}
+		}
+		uwb_idle();
+		uwb_lp.idle_awake_ms += (uint64_t)((cpu_us() - t0 + UWB_WAKE_US) / 1000);
+		if (woken) {
+			int64_t burst_end = cpu_us() + (int64_t)get32(rx.pl + 1);
+
+			if (burst_end - cpu_us() > LP_MIN_SLEEP_US) {
+				uwb_sleep();
+				k_usleep((int32_t)MIN(burst_end - UWB_WAKE_US - cpu_us(),
+						      (int64_t)INT32_MAX));
+				if (uwb_wake() != 0) {
+					why = "dw1000";
+					break;
+				}
+			}
+			uwb_lp.idle_wakes++;
+			break;
+		}
+		next += iv;
+		while (next - UWB_WAKE_US < cpu_us()) { /* fixed grid: no creep */
+			next += iv;
+		}
+	}
+	printk("@L idle 0 %s %u %u\n", why, (unsigned int)listens, (unsigned int)heard);
+}
+
+/* SLEEP: a listed board ACKs in its slot, then sleeps. */
+static void handle_sleep(const struct uwb_rx *rx)
+{
+	struct uwb_sleep_req s;
+
+	if (rx->dst != UWB_BCAST || !sleep_parse(rx->pl, rx->pl_len, &s)) {
+		return;
+	}
+	for (int k = 0; k < s.na; k++) {
+		if (s.addr[k] == uwb_self.addr) {
+			send_ack_at(rx, UWB_SLEEP, 0, 0,
+				    uwb_add_uus(rx->ts, s.resp_uus + (uint32_t)k * s.slot_uus));
+			idle_sleep(&s);
+			return;
+		}
+	}
+}
+#endif
+
 void node_run(void)
 {
 	struct uwb_rx rx;
@@ -1399,6 +1547,11 @@ void node_run(void)
 #if defined(CONFIG_TWR_LP_ANCHOR_SYNC)
 		case UWB_SCHED:
 			handle_sched(&rx);
+			break;
+#endif
+#if defined(CONFIG_TWR_LP_IDLE_SLEEP)
+		case UWB_SLEEP:
+			handle_sleep(&rx);
 			break;
 #endif
 		case UWB_SETCAL:

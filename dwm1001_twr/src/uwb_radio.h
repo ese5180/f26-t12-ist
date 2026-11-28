@@ -32,7 +32,7 @@
 #define UWB_MAX_RESP 8
 
 /* Frame format version, printed in @I and sent in HELLO. */
-#define UWB_PROTO_VERSION 4
+#define UWB_PROTO_VERSION 5
 
 /* 1 UWB microsecond (UUS) = 65536 DW1000 time units = 1.0256 us. */
 #define UUS_TO_DTU 65536ULL
@@ -50,7 +50,9 @@ enum uwb_type {
 	UWB_SETPOS = 0x31,   /* hub -> node: position */
 	UWB_MOTION = 0x32,   /* hub -> tag or all: u8 motion gating 0/1 (ACK only if unicast) */
 	UWB_SCHED = 0x33,    /* hub -> anchor or all: receive-window schedule (anchor low power) */
-	UWB_ACK = 0x3f,      /* node -> hub: result of SETCAL / SETPOS / MOTION / SCHED */
+	UWB_SLEEP = 0x34,    /* hub -> all: sleep between sessions, listening every interval */
+	UWB_WAKE = 0x35,     /* hub -> all: wake burst; time left to its end */
+	UWB_ACK = 0x3f,      /* node -> hub: result of SETCAL / SETPOS / MOTION / SCHED / SLEEP */
 };
 
 enum uwb_role {
@@ -224,6 +226,11 @@ struct uwb_lp_stats {
 	uint32_t lease_exp; /* sessions left because the hub's refreshes stopped */
 	int32_t drift_us_last; /* refresh arrival: expected minus actual (CPU clock) */
 	uint32_t drift_us_max; /* largest |drift| */
+	/* Idle sleep between sessions (CONFIG_TWR_LP_IDLE_SLEEP). */
+	uint32_t idle_listens;  /* listen windows opened while asleep */
+	uint32_t idle_heard;    /* frames received in those windows */
+	uint32_t idle_wakes;    /* idle sleeps ended by the hub's wake burst */
+	uint64_t idle_awake_ms; /* DW1000 awake time while in idle sleep */
 };
 extern struct uwb_lp_stats uwb_lp;
 

@@ -182,5 +182,36 @@ struct uwb_sched {
 uint8_t *sched_put(uint8_t *p, const struct uwb_sched *s);
 bool sched_parse(const uint8_t *p, uint16_t len, struct uwb_sched *s);
 
+/* Idle sleep between sessions (UWB_SLEEP, UWB_WAKE), shared with the hub.
+ *
+ * SLEEP payload (broadcast): interval_ms u16, listen_us u16, resp_uus u16,
+ * slot_uus u16, na u8, addr[na] u16. A listed board ACKs (what = UWB_SLEEP)
+ * at its RX time + resp_uus + index * slot_uus, then sleeps and listens for
+ * listen_us every interval_ms.
+ *
+ * WAKE payload (broadcast, sent back to back): burst_id u8, left_us u32
+ * (from this frame to the end of the burst).
+ */
+#define UWB_SLEEP_MAX_BOARDS 32
+#define UWB_SLEEP_MIN_MS 100
+#define UWB_SLEEP_MAX_MS 10000
+#define UWB_WAKE_LEN 5
+
+struct uwb_sleep_req {
+	uint16_t interval_ms;
+	uint16_t listen_us;
+	uint16_t resp_uus;
+	uint16_t slot_uus;
+	uint8_t na;
+	uint16_t addr[UWB_SLEEP_MAX_BOARDS];
+};
+
+/* Encode / decode a SLEEP payload; sleep_parse() is false if malformed. */
+uint8_t *sleep_put(uint8_t *p, const struct uwb_sleep_req *s);
+bool sleep_parse(const uint8_t *p, uint16_t len, struct uwb_sleep_req *s);
+
+/* `uwb idle off`: a sleeping board leaves idle sleep at its next listen. */
+void node_request_idle_exit(void);
+
 /* Anchor and tag main loop; never returns. */
 void node_run(void);

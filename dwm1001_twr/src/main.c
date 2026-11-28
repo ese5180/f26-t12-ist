@@ -13,6 +13,7 @@
  */
 #include <errno.h>
 #include <stdlib.h>
+#include <string.h>
 #include <zephyr/app_version.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
@@ -115,8 +116,28 @@ static int cmd_uwb_lp(const struct shell *sh, size_t argc, char **argv)
 		    (unsigned int)uwb_lp.lease_exp, (int)uwb_lp.drift_us_last,
 		    (unsigned int)uwb_lp.drift_us_max);
 #endif
+#if defined(CONFIG_TWR_LP_IDLE_SLEEP)
+	/* @L idle <listens> <heard> <wakes> <asleep_ms> <awake_ms> */
+	shell_print(sh, "@L idle %u %u %u %llu %llu", (unsigned int)uwb_lp.idle_listens,
+		    (unsigned int)uwb_lp.idle_heard, (unsigned int)uwb_lp.idle_wakes,
+		    (unsigned long long)uwb_lp.asleep_ms, (unsigned long long)uwb_lp.idle_awake_ms);
+#endif
 	return 0;
 }
+
+#if defined(CONFIG_TWR_LP_IDLE_SLEEP)
+/* `uwb idle off`: leave idle sleep at the next listen. */
+static int cmd_uwb_idle(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc != 2 || strcmp(argv[1], "off") != 0) {
+		shell_error(sh, "usage: uwb idle off");
+		return -EINVAL;
+	}
+	node_request_idle_exit();
+	shell_print(sh, "@L idle exit requested");
+	return 0;
+}
+#endif
 
 /* `uwb sleeptest [cycles] [sleep_ms]`: DW1000 deep-sleep/wake self-test. */
 static int cmd_uwb_sleeptest(const struct shell *sh, size_t argc, char **argv)
@@ -190,6 +211,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(uwb_cmds,
 	SHELL_CMD_ARG(lp, NULL, "Low-power counters (@L lp ...)", cmd_uwb_lp, 1, 0),
 	SHELL_CMD_ARG(sleeptest, NULL, "[cycles] [sleep_ms]: DW1000 deep-sleep self-test",
 		      cmd_uwb_sleeptest, 1, 2),
+#endif
+#if defined(CONFIG_TWR_LP_IDLE_SLEEP)
+	SHELL_CMD_ARG(idle, NULL, "off: leave idle sleep at the next listen", cmd_uwb_idle, 2, 0),
 #endif
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(uwb, &uwb_cmds, "UWB commands", NULL);

@@ -101,6 +101,17 @@ config TWR_LP_ANCHOR_SYNC
 	  Without this option the anchor never answers a schedule and the
 	  hub treats it as always listening (the "before" baseline).
 
+config TWR_LP_IDLE_SLEEP
+	bool "Sleep between sessions, woken by the hub's wake burst"
+	default y
+	depends on TWR_LP_DW_SLEEP
+	help
+	  When a tracking session ends, the hub sends UWB_SLEEP: the board
+	  then keeps the DW1000 in deep sleep and listens briefly once per
+	  interval (100-10000 ms, set by the host) for the hub's wake burst,
+	  instead of receiving all the time. Off at boot. =n is the
+	  always-listening baseline (the board never answers SLEEP).
+
 config FLEET_BT_SLOW_ADV
 	bool "Slow Bluetooth advertising (1 s instead of 30-60 ms)"
 	default y
