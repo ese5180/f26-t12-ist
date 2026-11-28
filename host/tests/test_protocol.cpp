@@ -122,6 +122,14 @@ TEST(parse_anchor_low_power_lines) {
     CHECK(lp && as_simple(*lp, 'Y', "lp"));
 }
 
+TEST(parse_idle_sleep_lines) {
+    auto i = parse_line("@Y idle 1 1000");
+    auto y = i ? as_simple(*i, 'Y', "idle") : nullptr;
+    CHECK(y && y->fields.size() == 3 && y->fields[2] == "1000");
+    auto w = parse_line("@Y wake done");
+    CHECK(w && as_simple(*w, 'Y', "wake"));
+}
+
 TEST(protocol_parses_mark_line) {
     auto m = parse_line("@X 1be7 mark 1", 2.0);
     CHECK(m);
@@ -182,10 +190,12 @@ TEST(sim_button_press_emits_mark_line) {
         if (b.role == "anchor") anchor = std::format("{:04x}", b.addr);
     std::string track = std::format("track 3 {:04x} {}", tag, anchor);
     CHECK(count_lines(drain(hub, track), mark) == 0);
-    // Press once tracking is under way (after the session's first line).
+    // Press once tracking is under way (after the session's @A line; the
+    // boards slept after the first track, so a wake burst comes first).
     std::vector<std::string> out;
     auto g = hub.handle(track);
-    out.push_back(*g.next());
+    do out.push_back(*g.next());
+    while (!out.back().starts_with("@A"));
     hub.press_button(tag);
     while (auto l = g.next()) out.push_back(*l);
     CHECK(count_lines(out, mark) == 1);

@@ -1650,3 +1650,130 @@ TEST(uncorrected_run_warns_and_refuses_capture) {
     auto t = s.scenes.target_for("act1", g.hwid);
     CHECK(t && near_eq(t->x, 9));
 }
+
+// ---- Idle sleep between sessions (dwm1001_twr 1.7) ----
+
+namespace {
+// Every @Y line the session sees, as "field0 field1 ...".
+void watch_y(Session& s, std::vector<std::string>& ys) {
+    s.on_message = [&ys](const Message& m) {
+        if (auto y = as_simple(m, 'Y')) ys.push_back(join(y->fields, " "));
+    };
+}
+bool seen(const std::vector<std::string>& ys, const std::string& line) {
+    return std::find(ys.begin(), ys.end(), line) != ys.end();
+}
+}  // namespace
+
+TEST(session_follows_idle_sleep_reports) {
+    TempDir tmp;
+    auto r = session(tmp, 1, 1);
+    Session& s = *r.s;
+    auto feed = [&](const char* line) { s.note_motion(*parse_line(line)); };
+    feed("@Y idle 0 2500");
+    CHECK(s.hub_idle && !s.hub_idle->on && s.hub_idle->interval_ms == 2500);
+    feed("@Y 0042 asleep 1");
+    CHECK(s.asleep.count(0x42) && s.asleep.at(0x42));
+    feed("@Y sleep 1 1");
+    feed("@Y wake 900");
+    CHECK(s.asleep.size() == 1);
+    feed("@Y wake done");
+    CHECK(s.asleep.empty());
+}
+
+TEST(track_end_puts_boards_to_sleep_and_scan_wakes_them) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 2, 1);
+    r.s->identify(3, true);
+    std::vector<std::string> ys;
+    watch_y(*r.s, ys);
+    cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 1; }));
+    CHECK(seen(ys, "sleep 3 3"));
+    for (auto& b : r.hub->boards) {
+        if (b.role == "hub") continue;
+        CHECK(r.s->asleep.count(b.addr) && r.s->asleep.at(b.addr));
+        CHECK(b.asleep);
+    }
+    r.s->identify(3, true);
+    CHECK(seen(ys, "wake done"));
+    CHECK(r.s->asleep.empty());
+    CHECK(r.s->roster.size() == 4);
+    for (auto& b : r.hub->boards) CHECK(!b.asleep);
+}
+
+TEST(idle_sleep_off_keeps_boards_listening) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    r.s->identify(3, true);
+    r.s->run("lp idle off", is_done('Y', "lp"), 3.0);
+    CHECK(r.s->hub_idle && !r.s->hub_idle->on);
+    std::vector<std::string> ys;
+    watch_y(*r.s, ys);
+    cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 1; }));
+    CHECK(r.s->asleep.empty());
+    for (auto& y : ys) CHECK(!y.starts_with("sleep "));
+}
+
+TEST(idle_sleep_with_old_board_firmware) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 2, 1);
+    r.s->identify(3, true);
+    int tag = r.s->tags()[0]->addr;
+    r.hub->board(tag).idle = false;
+    std::vector<std::string> ys;
+    watch_y(*r.s, ys);
+    cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 1; }));
+    CHECK(seen(ys, "sleep 2 3"));
+    CHECK(!r.s->asleep.count(tag));
+    CHECK(!r.hub->board(tag).asleep);
+    for (auto a : r.s->anchors()) CHECK(r.s->asleep.count(a->addr));
+}
+
+TEST(bench_right_after_track_finds_every_board) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 2, 1);
+    r.s->identify(3, true);
+    cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 1; }));
+    CHECK(!r.s->asleep.empty());
+    std::set<std::pair<int, int>> pairs;
+    r.s->on_message = [&](const Message& m) {
+        if (auto g = std::get_if<Range>(&m)) pairs.insert({std::min(g->init, g->resp), std::max(g->init, g->resp)});
+    };
+    r.s->run("mode bench 2", is_done('M', "idle"), 5.0);
+    CHECK(pairs.size() == 6);  // 4 boards: every pair ranged
+}
+
+TEST(sim_hub_reboot_while_asleep_wakes_on_first_scan) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    r.s->identify(3, true);
+    cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 1; }));
+    r.hub->reboot();
+    std::vector<std::string> ys;
+    watch_y(*r.s, ys);
+    r.s->identify(3, true);
+    CHECK(!ys.empty() && ys.front().starts_with("wake 1"));  // the 10 s burst after a boot
+    CHECK(seen(ys, "wake done"));
+    CHECK(r.s->roster.size() == 3);
+}
+
+TEST(sim_wake_burst_reports_progress_every_second) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    r.s->identify(3, true);
+    r.s->run("lp idle on 5000", is_done('Y', "lp"), 3.0);
+    cmd_track(*r.s, args("track", [](Args& a) { a.seconds = 1; }));
+    std::vector<std::string> ys;
+    watch_y(*r.s, ys);
+    r.s->identify(3, true);
+    int progress = 0;
+    for (auto& y : ys)
+        if (y.starts_with("wake ") && y != "wake done") ++progress;
+    CHECK(progress >= 5);
+}

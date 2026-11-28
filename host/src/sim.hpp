@@ -69,6 +69,8 @@ struct SimBoard {
     // Anchors: firmware with anchor low power (CONFIG_TWR_LP_ANCHOR_SYNC);
     // tags: with DW1000 deep sleep (CONFIG_TWR_LP_DW_SLEEP).
     bool lp = true;
+    bool idle = true;    // answers the hub's SLEEP (false: firmware before 1.7)
+    bool asleep = false; // in idle sleep: does not answer until a wake burst
 
     // Position at time t; no t (calibration) means standing still.
     Vec3 where(std::optional<double> t) const;
@@ -105,6 +107,16 @@ public:
     bool lp_on = true;         // anchor low power while tracking (`lp anchors`)
     int lp_sync_ms = 5000;
     bool lp_tags = true;       // tag low power (`lp tags`)
+    bool idle_on = true;       // idle sleep when tracking ends (`lp idle`)
+    int idle_ms = 1000;
+    bool woke_since_boot = true;  // false after reboot(): the first board command bursts
+    std::set<int> hub_asleep;     // the boards the hub knows it put to sleep
+
+    // The hub restarts: it forgets which boards sleep (they keep sleeping).
+    void reboot() {
+        hub_asleep.clear();
+        woke_since_boot = false;
+    }
 
     SimBoard& hub() { return boards[0]; }
     SimBoard& board(int addr);
@@ -133,6 +145,9 @@ private:
     std::string status();
 
     Generator<std::string> dispatch(std::string cmd, std::vector<std::string> args);
+    Generator<std::string> wake_burst(int ms);
+    Generator<std::string> wake_if_needed();
+    Generator<std::string> sleep_boards();
     Generator<std::string> cmd_scan(std::vector<std::string> args);
     Generator<std::string> cmd_mode(std::vector<std::string> args);
     Generator<std::string> cmd_pair(std::vector<std::string> args);

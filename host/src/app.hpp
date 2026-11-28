@@ -58,6 +58,14 @@ struct HubLp {
     bool has_tags = false;  // hubs before the tag switch send only two fields
 };
 
+// The hub's idle sleep setting (@Y idle <on> <interval_ms>, dwm1001_twr
+// 1.7 or later): when tracking ends the boards sleep and listen once per
+// interval for the hub's wake burst.
+struct HubIdle {
+    bool on = true;
+    int interval_ms = 1000;
+};
+
 // Low-power settings to apply while a command runs (the GUI's buttons):
 // -1 leave, 0 off, 1 on. `track` sends them to the hub at the next tag cycle.
 struct LpWant {
@@ -144,6 +152,8 @@ public:
     std::optional<HubLp> hub_lp;
     std::map<int, AnchorLp> anchor_lp;
     std::map<int, bool> tag_lp;  // @Y <tag> sleep <0|1>: its DW1000 sleeps between polls
+    std::optional<HubIdle> hub_idle;
+    std::map<int, bool> asleep;  // @Y <addr> asleep 1, until @Y wake done
     LpWant lp_want;
     // Target placement. The scenes (cal_out/scenes.json) and the mode, which
     // is Track until asked otherwise. Session thread only.

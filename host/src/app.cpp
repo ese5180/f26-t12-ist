@@ -275,8 +275,19 @@ void Session::note_lp(const Message& m) {
         }
         return;
     }
+    if (f[0] == "idle") {  // @Y idle <on> <interval_ms>
+        if (f.size() >= 3) hub_idle = HubIdle{f[1] == "1", to_int(f[2])};
+        return;
+    }
+    if (f[0] == "wake") {  // @Y wake <ms_left> | done | stopped
+        if (f[1] == "done") asleep.clear();
+        return;
+    }
+    if (f[0] == "sleep") return;  // @Y sleep <acked> <listed>
     int addr = to_int(f[0], 16);
-    if (f[1] == "sleep" && f.size() >= 3) {
+    if (f[1] == "asleep" && f.size() >= 3) {
+        asleep[addr] = f[2] == "1";
+    } else if (f[1] == "sleep" && f.size() >= 3) {
         tag_lp[addr] = f[2] == "1";
     } else if (f[1] == "sync" && f.size() >= 3) {
         anchor_lp[addr].synced = f[2] == "1";
@@ -322,6 +333,8 @@ std::vector<Board>& Session::identify(int rounds, bool quiet) {
     anchor_lp.clear();
     tag_lp.clear();
     std::string cmd = std::format("scan {}", rounds);
+    // Boards the hub put to sleep: the scan's wake burst should bring them back.
+    auto was_asleep = asleep;
     std::vector<Message> msgs;
     try {
         msgs = run(cmd, done, 5.0);
@@ -341,6 +354,10 @@ std::vector<Board>& Session::identify(int rounds, bool quiet) {
                 boards.push_back(*b);
         }
     }
+    for (auto& [addr, on] : was_asleep)
+        if (on && std::none_of(boards.begin(), boards.end(), [&](const Board& b) { return b.addr == addr; }))
+            warn(std::format("{}: was asleep and did not answer after the wake-up (still asleep, out of range or off)",
+                             name(addr)));
     roster = boards;
     assign_names(roster);
     devices.seen(roster, now(), link->name);

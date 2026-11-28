@@ -255,7 +255,48 @@ Generator<std::string> SimHub::handle(std::string line) {
     }
 }
 
+// Idle sleep, as the hub firmware does it: a wake burst before a command that
+// needs the boards (scan, mode track|bench|field, track, pair, ring, setcal,
+// setpos, motion) when it put any to sleep, or once after a reboot.
+Generator<std::string> SimHub::wake_burst(int ms) {
+    int burst = ms + 7 + 2 + 5 + ms / 10;
+    for (int left = burst; left > 0; left -= 1000) {
+        co_yield std::format("@Y wake {}", left);
+        if (pace) sleep_s(std::min(left, 1000) / 1000.0);
+    }
+    for (auto& b : boards) b.asleep = false;
+    hub_asleep.clear();
+    woke_since_boot = true;
+    co_yield "@Y wake done";
+}
+
+Generator<std::string> SimHub::wake_if_needed() {
+    if (!hub_asleep.empty()) {
+        IST_YIELD_FROM(wake_burst(idle_ms));
+    } else if (!woke_since_boot && idle_on) {
+        IST_YIELD_FROM(wake_burst(10000));  // no stored setting in the simulator
+    }
+}
+
+// SLEEP to the identified anchors and tags; boards before 1.7 do not answer.
+Generator<std::string> SimHub::sleep_boards() {
+    int listed = 0, acked = 0;
+    for (auto& b : boards) {
+        if (&b == &hub() || !identified.count(b.addr) || hub_asleep.count(b.addr)) continue;
+        ++listed;
+        if (!b.idle) continue;
+        b.asleep = true;
+        hub_asleep.insert(b.addr);
+        ++acked;
+        co_yield std::format("@Y {:04x} asleep 1", b.addr);
+    }
+    co_yield std::format("@Y sleep {} {}", acked, listed);
+}
+
 Generator<std::string> SimHub::dispatch(std::string cmd, std::vector<std::string> args) {
+    static const std::set<std::string> uses_boards{"scan", "track", "pair", "ring", "setcal", "setpos", "motion"};
+    if (uses_boards.count(cmd) || (cmd == "mode" && !args.empty() && args[0] != "idle"))
+        IST_YIELD_FROM(wake_if_needed());
     if (cmd == "id") {
         co_yield id_line();
     } else if (cmd == "scan") {
@@ -287,6 +328,10 @@ Generator<std::string> SimHub::dispatch(std::string cmd, std::vector<std::string
     } else if (cmd == "heartbeat") {
         if (fleet) ++heartbeats;
         co_yield std::format("@H {}", fleet ? 1 : 0);
+    } else if (cmd == "sleep") {
+        IST_YIELD_FROM(sleep_boards());
+    } else if (cmd == "wake") {
+        IST_YIELD_FROM(wake_burst(idle_ms));
     } else if (cmd == "stop") {
         co_return;
     } else {
@@ -299,7 +344,7 @@ Generator<std::string> SimHub::cmd_scan(std::vector<std::string> args) {
     gating_off();
     identified.clear();
     for (size_t i = 1; i < boards.size(); ++i)
-        if (!silent.count(boards[i].addr)) identified.insert(boards[i].addr);
+        if (!silent.count(boards[i].addr) && !boards[i].asleep) identified.insert(boards[i].addr);
     co_yield hello(hub());
     for (int r = 0; r < rounds; ++r) {
         if (r == 0)
@@ -467,6 +512,7 @@ Generator<std::string> SimHub::track(int rounds, std::vector<SimBoard*> tags,
     }
     for (auto tag : tags) tag->gated = false;  // the tracking session ended
     for (auto a : lp_anchors) co_yield std::format("@Y {:04x} sync 0", a->addr);
+    if (idle_on) IST_YIELD_FROM(sleep_boards());  // session over: the boards sleep
     co_yield std::format("@T {}", cyc);
 }
 
@@ -535,8 +581,21 @@ Generator<std::string> SimHub::cmd_guide(std::vector<std::string> args) {
     co_return;
 }
 
-// lp [anchors|tags] [on|off] [sync_ms]: low power while tracking.
+// lp [anchors|tags|idle] [on|off] [ms]: low power while tracking, idle sleep
+// after it. Every form answers @Y idle first and @Y lp last, as the hub does.
 Generator<std::string> SimHub::cmd_lp(std::vector<std::string> args) {
+    if (!args.empty() && args[0] == "idle") {
+        if (args.size() > 1) {
+            if ((args[1] != "on" && args[1] != "off") || args.size() > 3) throw BadArgs{};
+            int ms = args.size() > 2 ? arg_int(args, 2) : idle_ms;
+            if (ms < 100 || ms > 10000) throw BadArgs{};
+            idle_on = args[1] == "on";
+            idle_ms = ms;
+        }
+        co_yield std::format("@Y idle {} {}", idle_on ? 1 : 0, idle_ms);
+        co_yield std::format("@Y lp {} {} {}", lp_on ? 1 : 0, lp_sync_ms, lp_tags ? 1 : 0);
+        co_return;
+    }
     size_t a = 0;
     bool tags = false;
     if (!args.empty() && (args[0] == "anchors" || args[0] == "tags")) {
@@ -558,6 +617,7 @@ Generator<std::string> SimHub::cmd_lp(std::vector<std::string> args) {
     } else if (a == 1) {
         throw BadArgs{};
     }
+    co_yield std::format("@Y idle {} {}", idle_on ? 1 : 0, idle_ms);
     co_yield std::format("@Y lp {} {} {}", lp_on ? 1 : 0, lp_sync_ms, lp_tags ? 1 : 0);
 }
 
