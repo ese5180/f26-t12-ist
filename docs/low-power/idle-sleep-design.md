@@ -4,6 +4,14 @@ Date: 2026-11-27. Follows on from the [anchor low power design](anchor-low-power
 which covers power *during* tracking. This one covers the time *between* sessions: known
 limit #1 of the [closed-loop HIL plan, Part 2](../hil/closed-loop-hil-plan.md#known-limits-and-next-steps-for-the-iteration-loop).
 
+**Status: built in dwm1001_twr 1.7 (2026-11-28), not yet run on hardware.** Plan:
+[`idle-sleep-plan.md`](idle-sleep-plan.md); hardware steps in the
+[HIL plan](../hil/closed-loop-hil-plan.md#idle-sleep-between-sessions-2026-11-28-dwm1001_twr-17).
+As built: `UWB_PROTO_VERSION` is 5 (it was already 4 before this change); each listen is a
+plain 2 ms receive instead of a preamble-detect timeout (equivalent, since 2 ms holds at
+least two wake frames); a burst cut short by `stop` prints `@Y wake stopped` and the
+boards stay marked asleep.
+
 ## Intent
 
 When nothing is being tracked, every anchor and tag keeps its DW1000 receiver on all the time
@@ -110,7 +118,7 @@ shows the floor is higher than estimated.
 
 ## Protocol
 
-Two new frame types. `UWB_PROTO_VERSION` goes to 4. Boards with older firmware ignore both:
+Two new frame types. `UWB_PROTO_VERSION` goes to 5. Boards with older firmware ignore both:
 they never sleep, and the hub reports them as awake.
 
 **`UWB_SLEEP = 0x34` (hub → broadcast).** "Go to sleep." Payload (little-endian):

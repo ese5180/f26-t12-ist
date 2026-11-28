@@ -27,6 +27,11 @@ Flash is tight: the tag app image is 179,232 B of its 196,272 B slot (91.32%, RA
 in the project. Signed images (`.signed.bin`, 2026-11-26): hub 178,964 B, tag 179,568 B,
 anchor 171,280 B ([`fleet/README.md`, *Flash budget*](../fleet/README.md#flash-budget)).
 
+Version 1.7 (anchor `1.7.1`, hub `1.7.2`, tag `1.7.3`) adds idle sleep: when tracking
+stops the hub puts the anchors and tags to sleep, and wakes them before they are used
+again (`lp idle`, below). Update the hub, anchors and tags together for it; boards with
+older firmware keep listening and are not put to sleep.
+
 Version 1.5 (anchor `1.5.1`, hub `1.5.2`, tag `1.5.3`) added low power on the anchors
 and tags (`lp`), on top of motion gating, the hub's `heartbeat` command (1.4.0) and the
 roster and `mode` command (1.3.0). The host program needs **1.4.0 or later on the hub,
@@ -135,6 +140,7 @@ build). Add `-DCONFIG_TWR_LOW_POWER=n` for the baseline of a power measurement
 | --- | --- | --- |
 | `CONFIG_TWR_LP_DW_SLEEP` | tag, anchor | Tag: while tracking, the DW1000 deep-sleeps (about 1 µA instead of 13 mA idle) between the hub-scheduled polls; the schedule is carried across the sleep on the CPU clock. Wake-up takes about 7 ms, so it only sleeps in gaps longer than about 12 ms |
 | `CONFIG_TWR_LP_ANCHOR_SYNC` | anchor | While the hub tracks, it broadcasts a receive-window schedule (`UWB_SCHED` frame) with every tag's slot. An anchor that answers keeps its DW1000 asleep and wakes only for those windows and for the hub's re-sync every `sync_ms` (default 5 s), instead of receiving all the time. Off at boot; the anchor goes back to receiving all the time when the hub ends the session, or once 3 × `sync_ms` pass without a re-sync. An anchor built without it never answers a schedule and the hub treats it as always listening |
+| `CONFIG_TWR_LP_IDLE_SLEEP` | tag, anchor | Between sessions: when tracking ends the hub broadcasts `UWB_SLEEP`; a listed board answers in its slot, then keeps its DW1000 in deep sleep and listens for 2 ms once per interval (100-10000 ms, default 1000, set by the host). Before the next command that needs the boards the hub sends `UWB_WAKE` frames back to back for a little longer than one interval; a board that hears one sleeps until the burst ends and then receives all the time again. Off at boot; a board whose DW1000 fails to wake also goes back to receiving all the time. Estimated average about 1.5 mA at 1 s against about 130 mA receiving (not measured). `=n` never answers SLEEP |
 | `CONFIG_FLEET_BT_SLOW_ADV` | tag, anchor | Bluetooth advertises every 1-1.2 s instead of every 30-60 ms; Device Manager and the OTA take up to about a second longer to find the board |
 
 Both radio savings are switched at run time by the hub's `lp` command (below), and both
@@ -147,6 +153,10 @@ Shell on tags and anchors: `uwb lp` prints the counters, `@L lp <sleeps> <wake_f
 [cycles] [sleep_ms]` (default 20 cycles of 90 ms) runs a deep-sleep/wake self-test while
 the board is idle (`@L start`, then `@L done ...`). An anchor prints `@L sync 1 <hub>
 <epoch>` when it starts following a schedule and `@L sync 0 <why> ...` when it stops.
+With idle sleep, `uwb lp` also prints `@L idle <listens> <heard> <wakes> <asleep_ms>
+<awake_ms>` (awake_ms / (asleep_ms + awake_ms) is the DW1000's duty cycle while asleep), a
+board prints `@L idle 1 <interval_ms>` when it goes to sleep and `@L idle 0 <wake|dw1000|shell>
+<listens> <heard>` when it wakes, and `uwb idle off` wakes it at its next listen.
 
 A reset of the nRF52 alone can catch the DW1000 in deep sleep, where its reset pin does
 nothing; at boot the firmware then wakes it through chip select (`DW1000 was asleep at
@@ -388,7 +398,10 @@ Every address given to `pair`, `ring`, `track`, `setcal` or `setpos` must be the
 | `raw <0\|1>` | Append the four DS-TWR intervals to `@R` lines | `@G ...` |
 | `heartbeat` | Capture a Memfault heartbeat now instead of at the hourly interval; also accepted while a mode runs. The Memfault diagnostic service (MDS) sends it to the Bluetooth central that streams diagnostics (`istcal heartbeat` over `--ble`, or nRF Connect Device Manager), which uploads it to nRF Cloud | `@H 1` (`@H 0`: built without the fleet layer) |
 | `motion <addr\|all> <on\|off>` | Motion gating of a tag, or of every identified tag (`all off` also broadcasts). Also accepted during `track`: the setting then rides in the hub's next response to the tag | `@X addr gating <0\|1>` when the tag confirms; `@X addr missing` (no accelerometer); `@E motion addr: no answer` |
-| `lp [anchors\|tags] [on\|off] [sync_ms]` | Low power while tracking, both on by default: `anchors` receive only in the scheduled tag slots, re-synced every `sync_ms` (500-600000, default 5000); `tags` deep-sleep their DW1000 between polls. `lp on\|off` means the anchors; `lp` alone shows the setting. Also accepted while a mode runs: tags follow at their next poll, anchors at the next re-sync (a new `sync_ms` waits for the next session). Kept until the hub restarts | `@Y lp <anchors> <sync_ms> <tags>` |
+| `lp [anchors\|tags] [on\|off] [sync_ms]` | Low power while tracking, both on by default: `anchors` receive only in the scheduled tag slots, re-synced every `sync_ms` (500-600000, default 5000); `tags` deep-sleep their DW1000 between polls. `lp on\|off` means the anchors; `lp` alone shows the setting. Also accepted while a mode runs: tags follow at their next poll, anchors at the next re-sync (a new `sync_ms` waits for the next session). Kept until the hub restarts | `@Y idle <0\|1> <ms>`, then `@Y lp <anchors> <sync_ms> <tags>` |
+| `lp idle [on\|off] [ms]` | Idle sleep between sessions, on by default every 1000 ms (100-10000): when tracking ends (unless another mode is waiting) the anchors and tags sleep; before `scan`, `mode track\|bench\|field`, `track`, `pair`, `ring`, `setcal`, `setpos` or `motion` the hub wakes them, and also once after every boot. **Stored in flash** | `@Y idle <0\|1> <ms>`, `@Y lp ...` |
+| `sleep` | Put the identified anchors and tags to sleep now | `@Y <addr> asleep 1` per board, `@Y sleep <acked> <listed>` |
+| `wake` | Send a wake burst now | `@Y wake <ms_left>` every second, `@Y wake done` (or `stopped`) |
 | `guide <addr> <byte>` | Hand a tag its LED byte (two hex digits, see *Target placement*). It rides in the hub's next response to that tag. Also accepted during `track`; the hub drops a byte the host has not refreshed within 2 s and clears them when the session ends | none; `@E guide: bad arguments`, `@E <addr> not identified: scan first` |
 | `stop` | Abort the running command |  |
 
@@ -411,11 +424,12 @@ changed; the PC can drop calibration samples taken while it moved), `@X <addr> g
 <0|1>`, and while tracking with low power: `@Y <addr> sync <0|1>` (an anchor follows the
 hub's schedule, or receives all the time again), `@Y <addr> stat <windows> <polls>
 <drift_us> <wake_fail> <lease_exp>` (a synced anchor's counters, at every re-sync) and
-`@Y <addr> sleep <0|1>` (a tag's DW1000 sleeps between polls, or idles). During `track`, a tag whose button was pressed gives `@X <addr> mark 1`, once per press; the PC decides what to do with it (the hub does not know whether the PC is recording).
+`@Y <addr> sleep <0|1>` (a tag's DW1000 sleeps between polls, or idles); with idle sleep,
+`@Y <addr> asleep 1`, `@Y sleep <acked> <listed>`, `@Y wake <ms_left>` and `@Y wake done`. During `track`, a tag whose button was pressed gives `@X <addr> mark 1`, once per press; the PC decides what to do with it (the hub does not know whether the PC is recording).
 
 On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and change the
 stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags also have
-`uwb id`, and with low power `uwb lp` and `uwb sleeptest`; tags have `motion` and `uwb guide <byte>`.
+`uwb id`, and with low power `uwb lp`, `uwb sleeptest` and `uwb idle off`; tags have `motion` and `uwb guide <byte>`.
 
 ## Testing with three boards
 
@@ -612,6 +626,7 @@ mark for the tag):*
 | `@E guide: bad arguments` | `guide` takes a tag's address and **two hex digits** (`guide 1a2b 03`); a sign, a space, a value above `ff`, or the address of the hub or an anchor is refused |
 | A tag's LEDs stay dark during `track --scene` | Check, in this order: the scene has a mark for that tag (`istcal scenes`); `--no-guide` was not given; hub and tag both run 1.6; the tag is not simply on its mark (both pairs dark is the answer then). A tag that goes dark a couple of seconds after the host stopped is the 2.5 s rule working |
 | All four LEDs give a short pip once a second | No trusted fix: the host has no position newer than 0.5 s (1.5 s on a still, gated tag), or the fix has no accepted range, for example because the piece blocks an anchor. This is not "on the mark" |
+| A board does not answer the scan after Stop | It is asleep (idle sleep): the scan's wake-up takes up to one interval. If it still does not answer, its console shows `@L idle 1 ...` while asleep; `uwb idle off` on it, or `wake` on the hub, brings it back; power-cycling the board always does |
 | Pressing the button records nothing | The host must be in record mode (`track --record`, or the window's Record switch) with a scene selected and a trusted 2D fix; a press only travels with a POLL and expires after 10 s; a press made while idle is lost by design. The console says why a press was refused |
 
 ## Source

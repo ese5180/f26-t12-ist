@@ -323,9 +323,44 @@ Hardware check (all three boards flashed with the new firmware):
    15 ms per slot at 10 Hz) instead of all the time. PPK2 on the anchor: compare
    `--anchor-lp on` with `off`.
 
+### Idle sleep between sessions (2026-11-28, dwm1001_twr 1.7)
+
+When tracking stops, the hub puts every identified anchor and tag to sleep (`UWB_SLEEP`).
+A sleeping board keeps its DW1000 in deep sleep and listens for 2 ms once per interval
+(default 1000 ms, `lp idle on <ms>`, stored on the hub). Before the next board-using
+command the hub sends `UWB_WAKE` frames back to back for a little longer than one interval.
+The target is 5 % of an always-listening anchor (about 6.5 mA) for both roles; the
+estimate is about 1.5 mA at 1 s. Design: [`idle-sleep-design.md`](../low-power/idle-sleep-design.md),
+plan: [`idle-sleep-plan.md`](../low-power/idle-sleep-plan.md). Flash 1.7: anchor 171,952 B,
+hub 180,164 B (RAM 96.53 %), tag 182,432 B of 196,272 B.
+
+Hardware check (all boards on 1.7; flash only after asking whoever owns the bench, since
+the hub carries the calibration):
+
+1. [ ] Track for 10 s in the GUI, then Stop. The hub shows `@Y sleep n n`, and every
+   board's console shows `@L idle 1 1000`.
+2. [ ] Wait 60 s, then `uwb lp` on an anchor and on a tag. `@L idle` should show listens
+   ≈ 60 and awake_ms / (asleep_ms + awake_ms) ≈ 0.9 %. Estimated current = that duty
+   cycle × 130 mA + about 1.1 mA floor (Bluetooth, console, nRF52); pass if ≤ 6.5 mA.
+3. [ ] Saleae on P0.13 (J7 pin 8) of a sleeping board: one pulse of about 9 ms per
+   second, matching the counters. During a wake-up, `@L idle 0 wake <listens> <heard>`
+   should show at least one frame heard. If wake-ups are sometimes missed, the 2 ms
+   listen is shorter than twice the hub's WAKE frame spacing: raise `IDLE_LISTEN_US` in
+   `hub.c`.
+4. [ ] Press Track: `@Y wake ...` lines, then `@Y wake done`. The scan finds every board,
+   ranges come in, and each board shows `@L idle 0 wake`. Repeat with
+   `lowpower --idle-ms 10000`: the host does not time out.
+5. [ ] Reset the hub while the boards sleep, then press Track. The first scan sends a
+   burst and finds them all.
+6. [ ] Power-cycle a sleeping tag: it comes back listening and is found without a burst.
+7. [ ] `lowpower --idle off`, Track, Stop: no `@Y sleep`; the boards keep listening.
+8. [ ] Later, with a PPK2: an asleep board against an always-listening one, to replace
+   the estimate.
+
 ### Known limits and next steps (for the iteration loop)
 
-1. **Idle listening dominates.** A tag that is not being tracked keeps its receiver on
+1. **Idle listening dominates** (addressed by idle sleep in 1.7, above; not measured
+   yet). A tag that is not being tracked keeps its receiver on
    (~130 mA) so the hub can reach it. `lp-idle` will be no better than `base-idle`.
    Fixing that needs a protocol change: the hub repeats TRACK/DISCOVER for ~1 s and the
    tag listens with a low duty cycle (DW1000 sniff mode or sleep/listen windows). Like
