@@ -243,6 +243,31 @@ TEST(controller_low_power_buttons) {
     CHECK(!s.tag_lp.empty() && s.tag_lp.begin()->second);
 }
 
+TEST(controller_idle_sleep_buttons) {
+    TempDir tmp;
+    Capture cap;
+    Controller c(tmp.path());
+    CHECK(contains(c.set_idle_sleep(false), "connect"));
+    c.connect(sim("2,1"));
+    CHECK(c.wait_idle(30));
+    c.set_idle_sleep(false);
+    CHECK(c.wait_idle(30));
+    Snapshot s = c.snapshot();
+    CHECK(s.hub_idle && !s.hub_idle->on);
+    c.set_idle_sleep(true, 2000);
+    CHECK(c.wait_idle(30));
+    s = c.snapshot();
+    CHECK(s.hub_idle && s.hub_idle->on && s.hub_idle->interval_ms == 2000);
+    CHECK(c.command("track --seconds 1"));
+    CHECK(c.wait_idle(60));
+    s = c.snapshot();
+    CHECK(s.asleep.size() == 3);
+    for (auto& [addr, on] : s.asleep) CHECK(on);
+    CHECK(c.command("scan"));
+    CHECK(c.wait_idle(60));
+    CHECK(c.snapshot().asleep.empty());
+}
+
 TEST(controller_reports_a_failed_connection) {
     TempDir tmp;
     Capture cap;

@@ -453,7 +453,7 @@ int pick_dim(Session& s, int requested, std::optional<int> n_anchors) {
 // Low power on the hub (dwm1001_twr 1.5.0 or later): set what is given,
 // then return what the hub reports. Nothing from a hub without `lp`.
 static std::optional<HubLp> hub_lp_set(Session& s, const std::string& anchors, const std::string& tags,
-                                       int sync_ms) {
+                                       int sync_ms, const std::string& idle = "", int idle_ms = 0) {
     std::vector<std::string> cmds;
     if (!anchors.empty() || sync_ms > 0) {
         bool on = anchors.empty() ? (!s.hub_lp || s.hub_lp->anchors) : anchors == "on";
@@ -461,8 +461,13 @@ static std::optional<HubLp> hub_lp_set(Session& s, const std::string& anchors, c
         if (sync_ms > 0) cmds.back() += std::format(" {}", sync_ms);
     }
     if (!tags.empty()) cmds.push_back(std::format("lp tags {}", tags));
+    if (!idle.empty() || idle_ms > 0) {
+        bool on = idle.empty() ? (!s.hub_idle || s.hub_idle->on) : idle == "on";
+        cmds.push_back(std::format("lp idle {}", on ? "on" : "off"));
+        if (idle_ms > 0) cmds.back() += std::format(" {}", idle_ms);
+    }
     if (cmds.empty()) cmds.push_back("lp");
-    bool asked = !anchors.empty() || !tags.empty() || sync_ms > 0;
+    bool asked = !anchors.empty() || !tags.empty() || sync_ms > 0 || !idle.empty() || idle_ms > 0;
     for (auto& c : cmds) {
         try {
             s.run(c, is_done('Y', "lp"), 3.0);
@@ -481,21 +486,47 @@ static std::optional<HubLp> hub_lp_set(Session& s, const std::string& anchors, c
     return s.hub_lp;
 }
 
-static std::string lp_text(const HubLp& h) {
+static std::string lp_text(const HubLp& h, const std::optional<HubIdle>& idle = std::nullopt) {
     std::string a = h.anchors ? std::format("on, re-sync every {:g} s", h.sync_ms / 1000.0) : "off";
     std::string t = !h.has_tags ? "(hub firmware without the switch)" : h.tags ? "on" : "off";
-    return std::format("anchor low power {}; tag low power {}", a, t);
+    std::string i = !idle      ? ""
+                    : idle->on ? std::format("; idle sleep on, listening every {:g} s", idle->interval_ms / 1000.0)
+                               : "; idle sleep off";
+    return std::format("anchor low power {}; tag low power {}{}", a, t, i);
 }
 
 std::optional<HubLp> cmd_lowpower(Session& s, const Args& a) {
-    auto h = hub_lp_set(s, a.anchor_lp, a.tag_lp, a.anchor_sync_ms);
+    if (a.idle_ms != 0 && (a.idle_ms < 100 || a.idle_ms > 10000))
+        throw Abort(std::format("--idle-ms {}: the idle listen interval must be 100-10000 ms", a.idle_ms));
+    auto h = hub_lp_set(s, a.anchor_lp, a.tag_lp, a.anchor_sync_ms, a.idle, a.idle_ms);
     if (!h)
         throw Abort("the hub firmware has no low power settings (lp): update the hub, anchors and tags to dwm1001_twr "
                     "1.5.0 or later");
-    say(lp_text(*h));
+    say(lp_text(*h, s.hub_idle));
     say("  anchors: receive only in the tag slots while tracking; tags: radio asleep between polls. "
         "The hub keeps this until it restarts.");
+    if (s.hub_idle)
+        say("  idle sleep: when tracking stops the anchors and tags sleep; the next scan or track wakes them "
+            "(up to one interval). The hub stores this setting.");
     return h;
+}
+
+void cmd_sleep(Session& s) {
+    auto msgs = s.run("sleep", is_done('Y', "sleep"), 5.0);
+    for (auto& m : msgs)
+        if (auto y = as_simple(m, 'Y', "sleep"); y && y->fields.size() >= 3)
+            say(std::format("{} of {} boards asleep", y->fields[1], y->fields[2]));
+}
+
+void cmd_wake(Session& s) {
+    s.run("wake",
+          [](const Message& m) {
+              auto y = as_simple(m, 'Y', "wake");
+              return y && y->fields.size() >= 2 && (y->fields[1] == "done" || y->fields[1] == "stopped");
+          },
+          5.0);
+    say(s.asleep.empty() ? "wake-up sent: every sleeping board in range is listening again"
+                         : "the wake-up was stopped: some boards may still be asleep");
 }
 
 void cmd_status(Session& s, const Args&) {
@@ -1809,6 +1840,14 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
             } catch (const LinkError&) {
             }
         }
+        // Idle sleep: the hub applies it when the session ends; sent once.
+        if (int w = s.lp_want.idle.exchange(-1); w >= 0) {
+            int ms = s.lp_want.idle_ms.exchange(0);
+            try {
+                s.link->send(std::format("lp idle {}{}", w == 1 ? "on" : "off", ms > 0 ? std::format(" {}", ms) : ""));
+            } catch (const LinkError&) {
+            }
+        }
     };
 
     auto on_msg = [&](const Message& m) {
@@ -2312,7 +2351,10 @@ static const char* CONSOLE_HELP = R"(Commands of this program (each takes the op
   ring [...]           range all pairs and print statistics
   idle                 put the hub back in idle
   heartbeat [...]      capture a Memfault heartbeat now and send it to nRF Cloud
-  lowpower [...]       show or set low power: --anchors on|off, --tags on|off
+  lowpower [...]       show or set low power: --anchors on|off, --tags on|off,
+                       --idle on|off, --idle-ms N (sleep between sessions)
+  sleep                put the anchors and tags to sleep now
+  wake                 wake every sleeping anchor and tag now
   ota [...]            firmware update over Bluetooth (--device, --file or --cloud)
   devices [...]        every board ever identified; --name BOARD=NAME names one,
                        --gating TAG=on|off sets motion gating (applied by track)
@@ -2770,6 +2812,10 @@ void dispatch(Session& s, const Args& a, const Parser& parser) {
         cmd_heartbeat(s, a);
     } else if (c == "lowpower") {
         cmd_lowpower(s, a);
+    } else if (c == "sleep") {
+        cmd_sleep(s);
+    } else if (c == "wake") {
+        cmd_wake(s);
     } else if (c == "log") {
         cmd_log(s, a);
     } else if (c == "console") {

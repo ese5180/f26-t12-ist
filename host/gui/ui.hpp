@@ -76,6 +76,7 @@ private:
     float tag_z_ = 0;
     bool no_ekf_ = false;
     int anchor_sync_s_ = 5;
+    int idle_ms_ = 1000;  // idle sleep listen interval, sent with Idle sleep On
     std::string lp_msg_;
     bool push_ = false;
     bool manual_ = false;

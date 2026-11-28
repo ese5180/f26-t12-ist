@@ -70,6 +70,7 @@ struct HubIdle {
 // -1 leave, 0 off, 1 on. `track` sends them to the hub at the next tag cycle.
 struct LpWant {
     std::atomic<int> anchors{-1}, tags{-1};
+    std::atomic<int> idle{-1}, idle_ms{0};  // idle sleep, sent as `lp idle on|off [ms]`
 };
 using OnMsg = std::function<void(const Message&)>;
 
@@ -258,6 +259,10 @@ struct TrackRow {
 void cmd_status(Session& s, const Args& a);
 // `lowpower`: show or set the hub's low-power settings; the hub's answer.
 std::optional<HubLp> cmd_lowpower(Session& s, const Args& a);
+// `sleep` / `wake`: put the identified anchors and tags to sleep now, or wake
+// every sleeping board in range (idle sleep, dwm1001_twr 1.7 or later).
+void cmd_sleep(Session& s);
+void cmd_wake(Session& s);
 
 // `heartbeat`: what the hub captured and where it went.
 struct HeartbeatResult {

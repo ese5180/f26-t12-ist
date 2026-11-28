@@ -126,6 +126,8 @@ std::string power_status(const Snapshot& s, const DeviceRecord& r) {
     std::string src = r.power() == PowerSource::External  ? "External"
                       : r.power() == PowerSource::Battery ? "Battery"
                                                           : "Unknown";
+    if (auto a = s.asleep.find(r.addr); a != s.asleep.end() && a->second && r.role != "hub")
+        return src + " - asleep (wakes at the next Track or scan)";
     if (l == Live::Online && r.role == "hub") return src + " - on (link up)";
     if (l == Live::Online) {
         int a = roster_addr(s, r.hwid);
@@ -604,8 +606,9 @@ void App::controls(const Snapshot& s) {
 
     // ---- low power ----
     if (section("Low power")) {
-        // One row per board type: [On] [Off], the current setting lit up.
-        auto row = [&](const char* label, bool tags, std::optional<bool> cur) {
+        // One row per switch: [On] [Off], the current setting lit up.
+        enum Switch { Anchors, Tags, Idle };
+        auto row = [&](const char* label, Switch which, std::optional<bool> cur) {
             ImGui::PushID(label);
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(label);
@@ -620,7 +623,8 @@ void App::controls(const Snapshot& s) {
                                                                      : ImVec4{0.55f, 0.46f, 0.22f, 1});
                 }
                 if (button(on ? "On" : "Off", s.connected, {w, 0}))
-                    lp_msg_ = ctl_->set_low_power(tags, on == 1, anchor_sync_s_ * 1000);
+                    lp_msg_ = which == Idle ? ctl_->set_idle_sleep(on == 1, idle_ms_)
+                                            : ctl_->set_low_power(which == Tags, on == 1, anchor_sync_s_ * 1000);
                 if (lit) ImGui::PopStyleColor(2);
                 if (on) ImGui::SameLine();
             }
@@ -631,23 +635,35 @@ void App::controls(const Snapshot& s) {
             an = s.hub_lp->anchors;
             if (s.hub_lp->has_tags) tg = s.hub_lp->tags;
         }
-        row("Anchors", false, an);
-        row("Tags", true, tg);
+        std::optional<bool> id;
+        if (s.hub_idle) id = s.hub_idle->on;
+        row("Anchors", Anchors, an);
+        row("Tags", Tags, tg);
+        row("Idle sleep", Idle, id);
         ImGui::SetNextItemWidth(S(90));
         ImGui::InputInt("anchor re-sync (s)", &anchor_sync_s_);
         anchor_sync_s_ = std::clamp(anchor_sync_s_, 1, 600);
+        ImGui::SetNextItemWidth(S(90));
+        ImGui::InputInt("idle listen interval (ms)", &idle_ms_, 100, 1000);
+        idle_ms_ = std::clamp(idle_ms_, 100, 10000);
         help_marker("Anchors: while tracking they keep their radio asleep and receive only in the tag slots the hub "
                     "schedules, re-syncing to the hub every few seconds (sent with Anchors On). Tags: their radio "
                     "sleeps between polls. Both apply while tracking runs too, and the hub keeps them until it "
-                    "restarts (then both are on). Needs dwm1001_twr 1.5.0 or later on the boards.");
+                    "restarts (then both are on). Needs dwm1001_twr 1.5.0 or later on the boards.\n\n"
+                    "Idle sleep: when tracking stops, the anchors and tags sleep and listen for the hub once per "
+                    "interval; Track wakes them first (up to one interval's delay). The hub stores it. Needs "
+                    "dwm1001_twr 1.7 or later.");
         if (button("Read from hub", s.connected && !s.busy, {full - S(30), 0})) ctl_->query_low_power();
         if (!s.connected)
             ImGui::TextDisabled("connect to the hub first");
         else if (!s.hub_lp)
             ImGui::TextDisabled("the hub has not reported its settings yet");
         else
-            ImGui::TextDisabled("hub: anchors %s, tags %s", s.hub_lp->anchors ? "on" : "off",
-                                !s.hub_lp->has_tags ? "(no switch in this firmware)" : s.hub_lp->tags ? "on" : "off");
+            ImGui::TextDisabled("hub: anchors %s, tags %s, idle sleep %s", s.hub_lp->anchors ? "on" : "off",
+                                !s.hub_lp->has_tags ? "(no switch in this firmware)" : s.hub_lp->tags ? "on" : "off",
+                                !s.hub_idle ? "(not in this firmware)"
+                                : s.hub_idle->on ? std::format("on, every {} ms", s.hub_idle->interval_ms).c_str()
+                                                 : "off");
         if (!lp_msg_.empty()) ImGui::TextWrapped("%s", lp_msg_.c_str());
     }
 
@@ -1675,7 +1691,10 @@ void App::devices(const Snapshot& s) {
             ImGui::TableSetColumnIndex(2);
             ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(role_colour(d->role)), "%s", d->role.c_str());
             ImGui::TableSetColumnIndex(3);
-            ImGui::TextUnformatted(power_status(s, *d).c_str());
+            if (auto a = s.asleep.find(d->addr); a != s.asleep.end() && a->second)
+                ImGui::TextDisabled("%s", power_status(s, *d).c_str());
+            else
+                ImGui::TextUnformatted(power_status(s, *d).c_str());
             ImGui::TableSetColumnIndex(4);
             ImGui::TextUnformatted(l == Live::Online ? "now" : fmt_ago(d->last_seen).c_str());
             ImGui::PopID();

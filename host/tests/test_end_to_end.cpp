@@ -1777,3 +1777,34 @@ TEST(sim_wake_burst_reports_progress_every_second) {
         if (y.starts_with("wake ") && y != "wake done") ++progress;
     CHECK(progress >= 5);
 }
+
+TEST(lowpower_command_sets_idle_sleep) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    cmd_lowpower(*r.s, args("lowpower", [](Args& a) { a.idle = "off"; }));
+    CHECK(!r.hub->idle_on);
+    CHECK(contains(cap.out(), "idle sleep off"));
+    cmd_lowpower(*r.s, args("lowpower", [](Args& a) {
+        a.idle = "on";
+        a.idle_ms = 2000;
+    }));
+    CHECK(r.hub->idle_on && r.hub->idle_ms == 2000);
+    CHECK(r.s->hub_idle && r.s->hub_idle->on && r.s->hub_idle->interval_ms == 2000);
+    CHECK(contains(cap.out(), "idle sleep on, listening every 2 s"));
+    CHECK_THROWS(cmd_lowpower(*r.s, args("lowpower", [](Args& a) { a.idle_ms = 50; })), Abort, "100-10000");
+    CHECK(r.hub->idle_ms == 2000);
+}
+
+TEST(sleep_and_wake_commands) {
+    TempDir tmp;
+    Capture cap;
+    auto r = session(tmp, 1, 1);
+    r.s->identify(3, true);
+    cmd_sleep(*r.s);
+    CHECK(r.s->asleep.size() == 2);
+    for (auto& b : r.hub->boards) CHECK(b.role == "hub" || b.asleep);
+    cmd_wake(*r.s);
+    CHECK(r.s->asleep.empty());
+    for (auto& b : r.hub->boards) CHECK(!b.asleep);
+}

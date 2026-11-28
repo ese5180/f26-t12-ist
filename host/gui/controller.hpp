@@ -164,6 +164,8 @@ struct Snapshot {
     std::map<int, AnchorLp> anchor_lp;
     std::optional<HubLp> hub_lp;  // the hub's low-power settings, once it has said
     std::map<int, bool> tag_lp;   // tracked tags: radio asleep between polls
+    std::optional<HubIdle> hub_idle;  // idle sleep between sessions, once the hub has said
+    std::map<int, bool> asleep;       // boards the hub put to sleep, until the next wake-up
     // SRS-03: how old a tag's position may get before it is stale (the
     // session's rule, fix_stale_limit: 0.5 s; 1.5 s for a still gated tag).
     double stale_after(int addr) const;
@@ -234,6 +236,11 @@ public:
     // on|off` (sync_ms > 0: also the anchors' re-sync interval). What happens, for
     // the window.
     std::string set_low_power(bool tags, bool on, int sync_ms = 0);
+    // Idle sleep: when tracking stops the boards sleep until the next scan or
+    // track wakes them. While tracking it goes to the hub at the next tag cycle
+    // (applied when the session ends), otherwise as `lowpower --idle on|off`
+    // (interval_ms > 0: also the listen interval). What happens, for the window.
+    std::string set_idle_sleep(bool on, int interval_ms = 0);
     // Ask the hub for its low-power settings (`lowpower`), if nothing runs.
     void query_low_power();
 

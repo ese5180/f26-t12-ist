@@ -287,6 +287,35 @@ counts and its clock drift. An anchor built without anchor low power
 and tracking works as before. A hub without the `lp` command (before 1.5) gets a warning
 and no switches.
 
+#### Idle sleep between sessions (dwm1001\_twr 1.7)
+
+When tracking stops (**Stop** in the window, Ctrl+C, or the end of `--seconds`), the hub
+puts every identified anchor and tag to sleep. A sleeping board keeps its radio in deep
+sleep and listens for the hub for 2 ms once per interval (default 1000 ms). The next scan
+(which **Track** starts with), mode, `pair`, `ring`, `setcal`, `setpos` or `motion` first
+sends a wake-up that lasts a little longer than one interval, so pressing **Track** takes
+up to one interval longer. The hub prints `@Y <addr> asleep 1` and `@Y sleep <acked>
+<listed>` when the boards go to sleep, and `@Y wake <ms left>` every second, then
+`@Y wake done`, while it wakes them. The board list shows *asleep* for those boards.
+The first scan after the hub restarts always sends a wake-up, in case the boards were
+asleep. Expected average draw while asleep: about 1.5 mA at 1 s, against about 130 mA
+when receiving all the time (an estimate; nothing has been measured yet).
+
+The window's **Low power** section has an **Idle sleep** row (On/Off) and the
+*idle listen interval (ms)* (sent with **Idle sleep On**). In the terminal:
+
+```powershell
+host\build\istcal.exe --ble lowpower --idle off                 # boards keep listening after tracking
+host\build\istcal.exe --ble lowpower --idle on --idle-ms 2000   # listen every 2 s (100-10000)
+host\build\istcal.exe --ble sleep                               # put the boards to sleep now
+host\build\istcal.exe --ble wake                                # wake them now
+```
+
+Unlike the other switches, the hub stores the idle setting in flash. A board with
+firmware older than 1.7 never confirms the sleep, so it keeps listening and is not shown
+as asleep. If a board that was asleep does not answer the scan after the wake-up, `scan`
+and `track` name it.
+
 ### Connecting
 
 | Option | Link |

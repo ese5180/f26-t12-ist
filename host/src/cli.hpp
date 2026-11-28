@@ -52,6 +52,8 @@ struct Args {
     std::string anchor_lp;   // track, lowpower: "on", "off" or "" (leave the hub's setting)
     std::string tag_lp;      // track, lowpower: the same for the tags
     int anchor_sync_ms = 0;  // track, lowpower: re-sync interval, 0: leave it
+    std::string idle;        // lowpower: idle sleep "on", "off" or "" (leave it)
+    int idle_ms = 0;         // lowpower: idle listen interval (100-10000), 0: leave it
     // ota
     std::string device, file, mode = "test-confirm";
     bool cloud = false, confirm = false, check_only = false;

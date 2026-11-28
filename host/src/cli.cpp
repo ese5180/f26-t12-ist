@@ -198,8 +198,21 @@ std::vector<Cmd> build_commands() {
                        a.tag_lp = v;
                    }},
                   int_opt("--sync-ms", &Args::anchor_sync_ms, "MS",
-                          "how often the hub re-syncs the anchors (500-600000, default 5000)")},
+                          "how often the hub re-syncs the anchors (500-600000, default 5000)"),
+                  {{"--idle"}, Kind::Value, "{on,off}",
+                   "idle sleep: when tracking stops the anchors and tags sleep, listening for the hub once "
+                   "per interval; the next scan or track wakes them (hub default: on)",
+                   false,
+                   [](Args& a, const std::string& v) {
+                       choose<std::string>(v, {"on", "off"}, v);
+                       a.idle = v;
+                   }},
+                  int_opt("--idle-ms", &Args::idle_ms, "MS",
+                          "idle sleep: time between listens (100-10000, default 1000; the hub stores it); "
+                          "waking takes up to this long")},
                  {}});
+    c.push_back({"sleep", {}, "put the identified anchors and tags to sleep now (idle sleep)", {}, {}});
+    c.push_back({"wake", {}, "wake every sleeping anchor and tag in range now", {}, {}});
 
     {
         Cmd b{"bench", {"delay"}, "bench calibration mode: each board's antenna delay", ranging_opts(), {}};

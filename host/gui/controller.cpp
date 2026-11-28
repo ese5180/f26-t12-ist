@@ -289,6 +289,8 @@ void Controller::attach(Session& s) {
         snap_.anchor_lp = s.anchor_lp;
         snap_.hub_lp = s.hub_lp;
         snap_.tag_lp = s.tag_lp;
+        snap_.hub_idle = s.hub_idle;
+        snap_.asleep = s.asleep;
         if (auto r = std::get_if<Range>(&m)) {
             snap_.heard[r->init] = t;
             snap_.heard[r->resp] = t;
@@ -605,6 +607,25 @@ std::string Controller::set_low_power(bool tags, bool on, int sync_ms) {
     command(l);
     return std::format("{} low power {}{}", tags ? "tag" : "anchor", on ? "on" : "off",
                        busy() ? " (after the running command)" : "");
+}
+
+std::string Controller::set_idle_sleep(bool on, int interval_ms) {
+    const char* state = on ? "on" : "off";
+    {
+        std::lock_guard lk(mu_);
+        if (!snap_.connected) return "connect to the hub first";
+        if (snap_.tracking && session_) {
+            session_->lp_want.idle_ms = interval_ms;
+            session_->lp_want.idle = on ? 1 : 0;
+            log_.add(LogLine::Kind::Command, std::format("ist> (while tracking) lp idle {}", state));
+            return on ? "idle sleep on: the boards sleep when tracking stops"
+                      : "idle sleep off: the boards keep listening when tracking stops";
+        }
+    }
+    std::string l = std::format("lowpower --idle {}", state);
+    if (on && interval_ms > 0) l += std::format(" --idle-ms {}", interval_ms);
+    command(l);
+    return std::format("idle sleep {}{}", state, busy() ? " (after the running command)" : "");
 }
 
 void Controller::query_low_power() {
