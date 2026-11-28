@@ -176,6 +176,30 @@ bool button(const char* label, bool enabled, ImVec2 size = {0, 0}) {
     return r;
 }
 
+// A bar between two panes, dragged to move the split: how far the mouse moved
+// along it this frame (pixels, 0 when not dragged). Double-click sets *reset.
+float splitter(const char* id, bool vertical, ImVec2 size, bool* reset) {
+    ImGui::InvisibleButton(id, size);
+    bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+    if (hov || act) ImGui::SetMouseCursor(vertical ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS);
+    if (hov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) *reset = true;
+    if (hov || act) {
+        // A visible grip only under the mouse: the panes keep their plain look otherwise.
+        ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        ImU32 col = ImGui::GetColorU32(act ? ImGuiCol_SeparatorActive : ImGuiCol_SeparatorHovered);
+        float t = S(2);
+        if (vertical) {
+            float x = (a.x + b.x) / 2;
+            ImGui::GetWindowDrawList()->AddRectFilled({x - t / 2, a.y}, {x + t / 2, b.y}, col);
+        } else {
+            float y = (a.y + b.y) / 2;
+            ImGui::GetWindowDrawList()->AddRectFilled({a.x, y - t / 2}, {b.x, y + t / 2}, col);
+        }
+    }
+    if (!act) return 0;
+    return vertical ? ImGui::GetIO().MouseDelta.x : ImGui::GetIO().MouseDelta.y;
+}
+
 int history_cb(ImGuiInputTextCallbackData* d) {
     auto* app = static_cast<std::pair<std::vector<std::string>*, int*>*>(d->UserData);
     auto& hist = *app->first;
@@ -303,6 +327,26 @@ void App::run(const std::string& line) {
     scroll_bottom_ = true;
 }
 
+std::optional<double> App::tolerance_input(const std::string& key, double current_m, float width) {
+    ImGui::PushID(key.c_str());
+    const float cur = static_cast<float>(current_m * 100);
+    auto it = tol_buf_.find(key);
+    float cm = it != tol_buf_.end() ? it->second : cur;
+    ImGui::SetNextItemWidth(width);
+    bool changed = ImGui::InputFloat("##tol", &cm, 1.0f, 5.0f, "%.0f cm");
+    bool active = ImGui::IsItemActive();
+    ImGui::PopID();
+    // Held while typed or stepped, written once the field lets go: one save per edit, not per keystroke.
+    if (changed || active) tol_buf_[key] = cm;
+    if (active) return std::nullopt;
+    it = tol_buf_.find(key);
+    if (it == tol_buf_.end()) return std::nullopt;
+    float v = std::clamp(it->second, static_cast<float>(MIN_TOLERANCE_M * 100), 500.0f);
+    tol_buf_.erase(it);
+    if (std::abs(v - cur) < 0.05f) return std::nullopt;
+    return v / 100.0;
+}
+
 std::string App::display_name(const Snapshot& s, int addr) const {
     for (auto& b : s.roster) {
         if (b.addr != addr) continue;
@@ -329,38 +373,61 @@ void App::frame() {
     toolbar(s);
     ImGui::Separator();
 
-    float left_w = S(330), right_w = S(470);
-    float avail_w = ImGui::GetContentRegionAvail().x;
-    float avail_h = ImGui::GetContentRegionAvail().y;
-    float mid_w = std::max(S(300), avail_w - left_w - right_w - 2 * ImGui::GetStyle().ItemSpacing.x);
+    // Five panes: controls | map over console | devices over tags. Every split
+    // is a bar the mouse drags (double-click: back to the default); each pane
+    // keeps a minimum, the window's size wins over the stored split.
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    const float avail_h = ImGui::GetContentRegionAvail().y;
+    const float bar = std::max(S(6), ImGui::GetStyle().ItemSpacing.x);
+    const float min_side = S(200), min_mid = S(260), min_h = S(80);
+    const float room = std::max(avail_w - 2 * bar, 2 * min_side + min_mid);
+    float left_w = std::clamp(S(left_w_), min_side, std::max(min_side, room - S(right_w_) - min_mid));
+    float right_w = std::clamp(S(right_w_), min_side, std::max(min_side, room - left_w - min_mid));
+    float mid_w = std::max(min_mid, room - left_w - right_w);
+    auto split_h = [&](float frac) {  // the lower pane's height in a column
+        return std::clamp(avail_h * frac, min_h, std::max(min_h, avail_h - bar - min_h));
+    };
+    const float console_h = split_h(console_frac_), tags_h = split_h(tags_frac_);
+    const float x1 = o.x + left_w + bar, x2 = x1 + mid_w, x3 = x2 + bar;
+    bool reset = false;
 
+    ImGui::SetCursorScreenPos(o);
     ImGui::BeginChild("controls", {left_w, avail_h}, ImGuiChildFlags_Borders);
     controls(s);
     ImGui::EndChild();
-    ImGui::SameLine();
+    ImGui::SetCursorScreenPos({o.x + left_w, o.y});
+    if (float d = splitter("##split_left", true, {bar, avail_h}, &reset)) left_w_ = (left_w + d) / S(1);
+    if (reset) left_w_ = LEFT_W_DEFAULT, reset = false;
 
-    ImGui::BeginGroup();
-    float console_h = std::max(S(160), avail_h * 0.32f);
-    ImGui::BeginChild("map", {mid_w, avail_h - console_h - ImGui::GetStyle().ItemSpacing.y}, ImGuiChildFlags_Borders,
+    ImGui::SetCursorScreenPos({x1, o.y});
+    ImGui::BeginChild("map", {mid_w, avail_h - console_h - bar}, ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     map(s);
     ImGui::EndChild();
+    ImGui::SetCursorScreenPos({x1, o.y + avail_h - console_h - bar});
+    if (float d = splitter("##split_console", false, {mid_w, bar}, &reset)) console_frac_ = (console_h - d) / avail_h;
+    if (reset) console_frac_ = CONSOLE_FRAC_DEFAULT, reset = false;
+    ImGui::SetCursorScreenPos({x1, o.y + avail_h - console_h});
     ImGui::BeginChild("console", {mid_w, console_h}, ImGuiChildFlags_Borders);
     console(s);
     ImGui::EndChild();
-    ImGui::EndGroup();
-    ImGui::SameLine();
 
-    ImGui::BeginGroup();
-    float tags_h = std::max(S(150), avail_h * 0.30f);
-    ImGui::BeginChild("devices", {right_w, avail_h - tags_h - ImGui::GetStyle().ItemSpacing.y},
-                      ImGuiChildFlags_Borders);
+    ImGui::SetCursorScreenPos({x2, o.y});
+    if (float d = splitter("##split_right", true, {bar, avail_h}, &reset)) right_w_ = (right_w - d) / S(1);
+    if (reset) right_w_ = RIGHT_W_DEFAULT, reset = false;
+
+    ImGui::SetCursorScreenPos({x3, o.y});
+    ImGui::BeginChild("devices", {right_w, avail_h - tags_h - bar}, ImGuiChildFlags_Borders);
     devices(s);
     ImGui::EndChild();
+    ImGui::SetCursorScreenPos({x3, o.y + avail_h - tags_h - bar});
+    if (float d = splitter("##split_tags", false, {right_w, bar}, &reset)) tags_frac_ = (tags_h - d) / avail_h;
+    if (reset) tags_frac_ = TAGS_FRAC_DEFAULT, reset = false;
+    ImGui::SetCursorScreenPos({x3, o.y + avail_h - tags_h});
     ImGui::BeginChild("tags", {right_w, tags_h}, ImGuiChildFlags_Borders);
     tags(s);
     ImGui::EndChild();
-    ImGui::EndGroup();
 
     ImGui::End();
     capture_banner(s);
@@ -1397,6 +1464,22 @@ void App::scenes(const Snapshot& s) {
         ImGui::PopTextWrapPos();
     }
 
+    // ---- every mark's tolerance at once ----
+    if (have && !s.targets.empty()) {
+        double first = s.targets.begin()->second.tolerance;
+        bool mixed = false;
+        for (auto& [h, t] : s.targets) mixed |= std::abs(t.tolerance - first) > 1e-6;
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("On the mark within +-");
+        ImGui::SameLine();
+        if (auto m = tolerance_input("*every*", first, S(118))) scene_msg_ = ctl_->set_tolerance("", *m).value_or("");
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::TextUnformatted("Sets every mark in this scene at once. Each mark below can then differ.");
+            ImGui::EndTooltip();
+        }
+        if (mixed) ImGui::TextDisabled("   the marks differ: a new value here sets them all");
+    }
+
     // ---- one row per tag, then one per mark whose tag is not here ----
     ImGui::Spacing();
     std::vector<const Board*> tagsv;
@@ -1446,7 +1529,23 @@ void App::scenes(const Snapshot& s) {
         if (button("Clear", has && !hwid.empty(), {bw, 0})) scene_msg_ = ctl_->clear_target(hwid).value_or("");
         if (has) {
             const TargetView& t = *tv;
-            ImGui::TextDisabled("   mark x %.2f  y %.2f m  (+-%.0f cm)", t.x, t.y, t.tolerance * 100);
+            ImGui::TextDisabled("   mark x %.2f  y %.2f m", t.x, t.y);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("   on it within +-");
+            if (!hwid.empty()) {
+                ImGui::SameLine();
+                if (auto m = tolerance_input(hwid, t.tolerance, S(118)))
+                    scene_msg_ = ctl_->set_tolerance(hwid, *m).value_or("");
+                if (ImGui::BeginItemTooltip()) {
+                    ImGui::TextUnformatted("How close counts as on the mark, on each axis. Type a value or use - / +;\n"
+                                           "it is saved to the scene when you leave the field, and a running track\n"
+                                           "steers by it from its next cycle (the box on the map follows).");
+                    ImGui::EndTooltip();
+                }
+            } else {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%.0f cm", t.tolerance * 100);
+            }
             if (!here) {
                 ImGui::TextColored(V_GREY, "   not here: its mark is kept");
             } else if (!t.seen) {

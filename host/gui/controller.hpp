@@ -244,6 +244,10 @@ public:
     std::optional<std::string> delete_scene(const std::string& name);
     std::optional<std::string> select_scene(const std::string& name);  // "": none
     std::optional<std::string> clear_target(const std::string& hwid);
+    // How close counts as on the mark (metres; under the 0.01 m floor is raised
+    // to it), for one tag's mark in the selected scene, or with hwid "" for
+    // every mark in it. A running track steers by it from its next cycle.
+    std::optional<std::string> set_tolerance(const std::string& hwid, double metres);
     std::optional<std::string> set_direction_labels(const std::array<std::string, 4>& labels);
     // What the tag's button does: record a mark, or not. Takes effect at once on
     // a running track (the session's mode is atomic), and sticks across connects.

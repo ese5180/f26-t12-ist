@@ -570,3 +570,31 @@ TEST(gui_on_mark_uses_the_box_test) {
     CHECK(!v.fix_pos(7, w + 0.1));  // n == 0
     CHECK(!v.fix_pos(8, w));        // no such tag
 }
+
+TEST(gui_tolerance_is_set_per_mark_and_for_every_mark) {
+    TempDir tmp;
+    Capture cap;
+    Tracking g(tmp.path());
+    CHECK(g.has_fix());
+    CHECK(g.c.set_tolerance(g.hwid, 0.1).has_value());  // no scene selected
+    CHECK(!g.c.new_scene("act1") && !g.c.select_scene("act1"));
+    CHECK(contains(g.c.set_tolerance("", 0.1).value_or(""), "no marks"));
+    g.c.set_mark_mode(MarkMode::Record);
+    g.c.capture(g.tag);
+    CHECK(wait_for([&] { return g.c.snapshot().targets.count(g.hwid) > 0; }));
+    CHECK(std::abs(g.c.snapshot().targets.at(g.hwid).tolerance - DEFAULT_TOLERANCE_M) < 1e-9);
+    // One mark: shown at once, saved to scenes.json, and the position stays.
+    double x = g.c.snapshot().targets.at(g.hwid).x;
+    CHECK(!g.c.set_tolerance(g.hwid, 0.12));
+    auto v = g.c.snapshot().targets.at(g.hwid);
+    CHECK(std::abs(v.tolerance - 0.12) < 1e-9 && v.x == x);
+    if (v.seen) CHECK(v.on_mark == (std::abs(v.ex) < 0.12 && std::abs(v.ey) < 0.12));
+    SceneStore again;
+    again.load(tmp / "scenes.json");
+    CHECK(std::abs(again.target_for("act1", g.hwid)->tolerance - 0.12) < 1e-9);
+    // Every mark; under the floor is raised to it; nonsense is refused.
+    CHECK(!g.c.set_tolerance("", 0.002));
+    CHECK(std::abs(g.c.snapshot().targets.at(g.hwid).tolerance - MIN_TOLERANCE_M) < 1e-9);
+    CHECK(g.c.set_tolerance(g.hwid, -1).has_value() && g.c.set_tolerance(g.hwid, std::nan("")).has_value());
+    CHECK(contains(g.c.set_tolerance("0123456789abcdef", 0.1).value_or(""), "no mark"));
+}

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <sstream>
@@ -664,6 +665,27 @@ std::optional<std::string> Controller::clear_target(const std::string& hwid) {
     auto sel = st.selected();
     if (!sel) return "no scene is selected";
     return scene_error([&] { st.clear_target(*sel, hwid); });
+}
+
+std::optional<std::string> Controller::set_tolerance(const std::string& hwid, double metres) {
+    std::lock_guard lk(mu_);
+    if (auto why = scenes_unwritable()) return why;
+    if (!(metres > 0) || !std::isfinite(metres)) return "the tolerance must be a positive distance";
+    SceneStore& st = scene_store();
+    auto sel = st.selected();
+    if (!sel) return "no scene is selected";
+    std::vector<Target> todo;
+    for (auto& sc : st.snapshot())
+        if (sc.name == *sel)
+            for (auto& t : sc.targets)
+                if (!t.hwid.empty() && (hwid.empty() || t.hwid == hwid)) todo.push_back(t);
+    if (todo.empty()) return hwid.empty() ? "this scene has no marks yet" : "that tag has no mark in this scene";
+    return scene_error([&] {
+        for (auto& t : todo) {
+            t.tolerance = clamp_tolerance(metres);
+            st.set_target(*sel, t);
+        }
+    });
 }
 
 std::optional<std::string> Controller::set_direction_labels(const std::array<std::string, 4>& labels) {

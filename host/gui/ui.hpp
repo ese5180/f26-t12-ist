@@ -5,6 +5,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,9 @@ private:
     void draw_map(ImDrawList* dl, const ImVec2& lo, const ImVec2& hi, const Snapshot& s);
     void run(const std::string& line);
     std::string display_name(const Snapshot& s, int addr) const;
+    // A mark tolerance field in cm (-/+ step 1 cm, ctrl-click 5 cm): the new value in
+    // metres once an edit is finished and differs, otherwise nothing. `key` names the field.
+    std::optional<double> tolerance_input(const std::string& key, double current_m, float width);
 
     GuiOptions opts_;
     std::unique_ptr<Controller> ctl_;
@@ -97,7 +101,15 @@ private:
     std::map<std::string, float> field_z_;
     std::string field_extra_;
 
+    // the panes' split, dragged by the bars between them: widths in unscaled
+    // pixels, the console's and the tag table's height as a share of the window
+    static constexpr float LEFT_W_DEFAULT = 330, RIGHT_W_DEFAULT = 470;
+    static constexpr float CONSOLE_FRAC_DEFAULT = 0.32f, TAGS_FRAC_DEFAULT = 0.30f;
+    float left_w_ = LEFT_W_DEFAULT, right_w_ = RIGHT_W_DEFAULT;
+    float console_frac_ = CONSOLE_FRAC_DEFAULT, tags_frac_ = TAGS_FRAC_DEFAULT;
+
     // scenes
+    std::map<std::string, float> tol_buf_;  // a tolerance being edited (cm), by tag hardware ID
     std::string scene_buf_;       // the name being typed in the New / Rename popups
     std::string scene_msg_;       // the last refusal, in red
     std::array<std::string, 4> dir_buf_;  // the direction labels being edited

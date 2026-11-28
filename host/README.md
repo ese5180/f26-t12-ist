@@ -89,10 +89,15 @@ host\build\istgui.exe --sim 2,1 --demo    # no hardware: field calibration, then
 | Top bar | The link (Bluetooth name or address, USB port, or the simulator), Connect/Disconnect, the hub's mode, the running command and **Stop** (Ctrl+C in the terminal); at the right, **Firmware update ...** (see [Firmware update (OTA)](#firmware-update-ota)) |
 | Left | **Low power** (anchors and tags on or off, the anchors' re-sync time, **Read from hub**), **Track** with its options (`--cal on/off/both`, time, tag height, filter, `--push`, tape-measured `--anchor` positions), **Scan / Status / Idle**, **Send heartbeat to nRF Cloud**, **bench** calibration with a position table per board, **field** calibration (mirror conventions, heights, dry run), **range check** (`ring`), and a field for any further options |
 | Map | The hub, anchors and tags in an **isometric** view: hub at the origin, x and y on the floor grid, z up, each board on a stem over its floor shadow. Drag to pan, wheel to zoom, **Turn left/right** in quarter turns (it stays isometric), **Fit**. Tags leave a trail; *ranges* draws each tag's ranges as circles around the fixed boards (always, when they have no positions); *uncorrected* adds the position without the calibration corrections (`--cal both`). Hover a board for its details, click it to select it in the device list |
-| Scenes (left) | The **Record / Track** switch, the scene list with New, Rename and Delete, a row per tag with its mark, its offset, a tick when it is on the mark, **Capture** and **Clear**, and the four direction labels. The map draws the selected scene (see [Scenes and target placement](#scenes-and-target-placement)) |
+| Scenes (left) | The **Record / Track** switch, the scene list with New, Rename and Delete, a row per tag with its mark, its tolerance (editable), its offset, a tick when it is on the mark, **Capture** and **Clear**, and the four direction labels. The map draws the selected scene (see [Scenes and target placement](#scenes-and-target-placement)) |
 | Console | Everything `istcal` prints, and an `ist>` line that takes exactly what `istcal console` takes (Up/Down for history). Every button shows the command line it ran, so the terminal equivalent is always in view |
 | Devices | Every hub and anchor this PC has identified (tick *tags too* for the tags), whether or not it is on now, with its **status** and **power status**. Select one for its hardware ID, address, firmware, antenna delay, stored position and sightings, and to **name** it or forget it |
 | Tags | Each tag's latest position, fix method and age |
+
+**Pane sizes.** Drag the bars between the panes to resize them: the left and right columns
+sideways, the console and the tag table up or down. The mouse cursor changes over a bar;
+double-click a bar to put that split back to its default. Each pane keeps a minimum size, and
+the split lasts until the window is closed.
 
 Every button runs a console line, so the window writes the same `cal_out\` folders
 (`raw.log`, CSV and JSON) as the terminal.
@@ -722,16 +727,16 @@ requirement; [firmware guide, *Mounting a tag*](../docs/guides/firmware-guide.md
 
 | What you see | Meaning |
 | --- | --- |
-| One LED of a pair blinking slowly (2 s) | Push that way: more than 20 tolerances out on that axis (1 m at the default 5 cm) |
-| Medium (600 ms) | Between 5 and 20 tolerances (25 cm to 1 m) |
-| Fast (300 ms) | Within 5 tolerances (25 cm): nearly there |
+| One LED of a pair pulsing quickly (400 ms) | Push that way: more than 20 tolerances out on that axis (1 m at the default 5 cm) |
+| Medium (1 s) | Between 5 and 20 tolerances (25 cm to 1 m) |
+| Pulsing slowly (2 s) | Within 5 tolerances (25 cm): nearly there |
 | A pair dark | That axis is within tolerance |
 | Both pairs dark | On the mark |
 | **All four together, a 100 ms pip once a second** | No trusted fix: the position is older than 0.5 s (1.5 s on a gated, still tag) or rests on no accepted range, as when the piece blocks an anchor. Dark must never also mean "I cannot see you" |
 | One short green flash | The mark was recorded |
 
-All blinking is 50% duty except the pip (10%), which is how it is told from the medium rate
-through a single visible LED. A tag goes dark by itself 2.5 s after the last byte, so a lost
+Each pulse fades up and down (PWM) and slows as the piece closes in; the pip (10%) snaps on
+and off instead, which is how it is told from the medium rate through a single visible LED. A tag goes dark by itself 2.5 s after the last byte, so a lost
 link never leaves it blinking at a piece that is already set. A tag is also dark at boot, and
 when its target is cleared or the scene deselected (the host sends `00` twice so the LEDs
 snap off).
@@ -740,8 +745,8 @@ snap off).
 at the corner). An axis goes dark at the tolerance and lights again only at 1.5 times it
 (7.5 cm by default), so range jitter does not make it chatter at the boundary. The error is
 target minus the filtered fix, and the window's tick uses the same test as the tag. Expect
-to loosen a tolerance per tag on hardware, with `scenes --tolerance`: the default is tight
-against roughly 3 cm of range jitter.
+to loosen a tolerance per tag on hardware, with `scenes --tolerance` or the window's
+tolerance fields: the default is tight against roughly 3 cm of range jitter.
 
 While a scene is selected, the host turns motion gating **off** for a tag that has a mark
 and is off it (placement needs 10 Hz), and leaves it as `devices.json` has it once the tag
@@ -846,13 +851,19 @@ The **Scenes** section (left) holds the TRACK / RECORD switch, the scene list wi
 Rename and Delete, a row per tag and the direction labels. A row shows the tag's mark, a
 tick when it is on the mark (hollow while placing, a dash with no mark), its offset as a push
 hint, and **Capture** and **Clear**. A mark whose tag is off or has been forgotten is kept
-and listed as *not here*. The map draws the selected scene's marks as **tolerance boxes**
+and listed as *not here*.
+
+**Tolerance.** Each mark's row has an *on it within ±* field in centimetres: type a value or
+use **-** / **+** (1 cm; Ctrl-click for 5 cm). *On the mark within ±*, above the rows, sets
+every mark in the scene at once. A value is saved to `scenes.json` when you leave the field
+(below 1 cm is raised to it), the box on the map follows at once, and a running track steers
+the LEDs by it from its next cycle. It is the same value as `scenes --tolerance`. The map draws the selected scene's marks as **tolerance boxes**
 with a line from each tag to its box, and the capture pins.
 
 ### What the LEDs cost
 
 The tag's LEDs are lit only while someone is placing a piece, so the duty cycle is low, but
-they are not free: while any pattern is lit the 50 ms LED timer keeps the CPU awake, and it
+they are not free: while any pattern is lit the 20 ms LED timer and the PWM keep the CPU and its clock awake, and it
 stops when everything is dark. **The PPK2 measurement has not been taken**: the tag's
 current while guiding (worst case, both pairs lit at the fast rate) against the same tag on
 its mark with the LEDs dark. It needs the rig in
