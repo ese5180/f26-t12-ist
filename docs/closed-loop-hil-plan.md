@@ -5,10 +5,10 @@ Saleae Logic (Logic 2 automation, reached by Claude through the `logic2` MCP ser
 Nordic PPK2 (on a second computer, later). Firmware: `dwm1001_twr` (hub / anchor / tag
 roles, NCS v3.4.0).
 
-| Part | Feature | Verified with | Status |
-| --- | --- | --- | --- |
-| 1 | LIS2DH12 motion detection on the tag; motion gating **off at boot, enabled only by the hub** | Saleae: I2C decode + marker timing; accelerometer self-test; operator wiggle on notification | **done**: Saleae checks A, B, C (50/50), E pass; D detects real motion (hold 2.3 s after the last pulse, by design: it follows the INT1 level). Results: [`GeneratedFiles/saleae/RESULTS.md`](../GeneratedFiles/saleae/RESULTS.md) |
-| 2 | Tag low-power mode: DW1000 deep sleep between polls, slow BLE advertising | PPK2 before/after; Saleae for the poll timing | **firmware done and builds** (commit `3b370ab`), not yet run on hardware |
+| Part | Feature                                                                                            | Verified with                                                                                | Status                                                                                                                                                                                                                                    |
+| ---- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | LIS2DH12 motion detection on the tag; motion gating **off at boot, enabled only by the hub** | Saleae: I2C decode + marker timing; accelerometer self-test; operator wiggle on notification | **done**: Saleae checks A, B, C (50/50), E pass; D detects real motion (hold 2.3 s after the last pulse, by design: it follows the INT1 level). Results: [`GeneratedFiles/saleae/RESULTS.md`](../GeneratedFiles/saleae/RESULTS.md) |
+| 2    | Tag low-power mode: DW1000 deep sleep between polls, slow BLE advertising                          | PPK2 before/after; Saleae for the poll timing                                                | **firmware done and builds** (commit `3b370ab`), run on hardware. Average tag current decreased from 17.10 mA to 4.46 mA                                                                                                          |
 
 ---
 
@@ -34,15 +34,15 @@ module-current measurement point, and red the pins **not** to use.
 
 ![Schematic excerpt: J10 Raspberry Pi header](img/closed-loop/schematic-j10.png)
 
-| Connect | Board point | Module pin | nRF52832 | Notes |
-| --- | --- | --- | --- | --- |
-| Saleae CH0 | **J7 pin 5** | 14 (I2C_SDA) | P0.29 | LIS2DH12 data, address 0x19 |
-| Saleae CH1 | **J7 pin 6** | 15 (I2C_SCL) | P0.28 | LIS2DH12 clock, 100 kHz (400 kHz was marginal on the internal pull-ups) |
-| Saleae CH2 | **J7 pin 4** | 13 (GPIO_27) | P0.27 | firmware marker: pulse on every accelerometer interrupt |
-| Saleae CH3 | **J7 pin 7** | 16 (GPIO_23) | P0.23 | firmware marker: tag's `moving` state |
-| Saleae CH4 / PPK2 D0 | **J7 pin 8** | 17 (GPIO_13) | P0.13 | firmware marker: high while the DW1000 is awake |
-| Saleae GND / PPK2 GND | **J10 pin 9** | GND | | also J10 pins 6, 14, 20, 25 |
-| PPK2 VIN / VOUT | **J2 pin 2 / pin 1**, after opening solder bridge **J4** | 12 (VCC) | | module current only (3V4 rail, about 3.4 V) |
+| Connect               | Board point                                                          | Module pin   | nRF52832 | Notes                                                                   |
+| --------------------- | -------------------------------------------------------------------- | ------------ | -------- | ----------------------------------------------------------------------- |
+| Saleae CH0            | **J7 pin 5**                                                   | 14 (I2C_SDA) | P0.29    | LIS2DH12 data, address 0x19                                             |
+| Saleae CH1            | **J7 pin 6**                                                   | 15 (I2C_SCL) | P0.28    | LIS2DH12 clock, 100 kHz (400 kHz was marginal on the internal pull-ups) |
+| Saleae CH2            | **J7 pin 4**                                                   | 13 (GPIO_27) | P0.27    | firmware marker: pulse on every accelerometer interrupt                 |
+| Saleae CH3            | **J7 pin 7**                                                   | 16 (GPIO_23) | P0.23    | firmware marker: tag's `moving` state                                 |
+| Saleae CH4 / PPK2 D0  | **J7 pin 8**                                                   | 17 (GPIO_13) | P0.13    | firmware marker: high while the DW1000 is awake                         |
+| Saleae GND / PPK2 GND | **J10 pin 9**                                                  | GND          |          | also J10 pins 6, 14, 20, 25                                             |
+| PPK2 VIN / VOUT       | **J2 pin 2 / pin 1**, after opening solder bridge **J4** | 12 (VCC)     |          | module current only (3V4 rail, about 3.4 V)                             |
 
 Things to know before clipping on:
 
@@ -72,6 +72,7 @@ notifications in the tests below can name the board to pick up.
 
 Every DWM1001 module already has an ST LIS2DH12 accelerometer on the nRF52's I2C bus,
 so no extra parts are needed. It serves the product two ways:
+
 - **Calibration quality:** bench and field calibration assume the boards are still. A
   tag that reports motion lets the PC throw out samples taken while someone bumped it.
 - **Power:** a tag on a still performer or a prop on its mark can range less often.
@@ -83,18 +84,18 @@ explicit hub command turns it on, and nothing else does.
 
 ### Requirements (the prompt starts from these)
 
-| ID | Requirement |
-| --- | --- |
-| MOT-01 | On boot the tag shall identify the LIS2DH12 (WHO_AM_I = 0x33 at I2C address 0x19) and print `@X ok` or `@X missing`. A missing sensor shall not stop ranging. |
-| MOT-02 | The tag shall configure the LIS2DH12 for low-power 10 Hz sampling, ±2 g, with the **high-pass filter on the interrupt path** (so gravity does not trip it), and INT1 asserting when any axis exceeds a configurable threshold (default 0.25 g, `CONFIG_TWR_MOTION_THS_MG`). |
-| MOT-03 | The CPU shall not poll the accelerometer: between motion events there shall be no I2C traffic. |
-| MOT-04 | The firmware shall set the tag's `moving` state within 20 ms of the accelerometer interrupt and clear it after `CONFIG_TWR_MOTION_HOLD_MS` (default 2000 ms) without motion. Markers: CH2 pulses on each interrupt, CH3 follows `moving`. |
-| MOT-05 | Motion detection shall run in every mode, gated or not. The tag shall report `moving` to the hub in its RESP/HELLO frames and in the Memfault heartbeat, and print `@X 1` / `@X 0` on change, so the PC can reject calibration samples taken while a board moved. |
-| MOT-06 | **Motion gating shall be disabled at every boot and reset.** The setting shall not be stored in flash or settings, and an OTA update or reboot shall always come up disabled. |
-| MOT-07 | Gating shall be enabled or disabled **only by a hub command** addressed to the tag: hub shell `motion <addr\|all> on\|off`, carried over UWB and acknowledged by the tag (`@X <addr> gating <0\|1>`). No local event (motion, stillness, timeout, BLE) shall enable it. |
-| MOT-08 | The hub shall send `motion all off` when it starts `mode bench`, `mode field`, `mode idle` or `scan`. A tag shall also drop back to disabled when its tracking session ends (hub's `next = 0`, or two missed hub answers). |
+| ID     | Requirement                                                                                                                                                                                                                                                                                                   |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MOT-01 | On boot the tag shall identify the LIS2DH12 (WHO_AM_I = 0x33 at I2C address 0x19) and print `@X ok` or `@X missing`. A missing sensor shall not stop ranging.                                                                                                                                             |
+| MOT-02 | The tag shall configure the LIS2DH12 for low-power 10 Hz sampling, ±2 g, with the **high-pass filter on the interrupt path** (so gravity does not trip it), and INT1 asserting when any axis exceeds a configurable threshold (default 0.25 g, `CONFIG_TWR_MOTION_THS_MG`).                          |
+| MOT-03 | The CPU shall not poll the accelerometer: between motion events there shall be no I2C traffic.                                                                                                                                                                                                                |
+| MOT-04 | The firmware shall set the tag's `moving` state within 20 ms of the accelerometer interrupt and clear it after `CONFIG_TWR_MOTION_HOLD_MS` (default 2000 ms) without motion. Markers: CH2 pulses on each interrupt, CH3 follows `moving`.                                                               |
+| MOT-05 | Motion detection shall run in every mode, gated or not. The tag shall report `moving` to the hub in its RESP/HELLO frames and in the Memfault heartbeat, and print `@X 1` / `@X 0` on change, so the PC can reject calibration samples taken while a board moved.                                       |
+| MOT-06 | **Motion gating shall be disabled at every boot and reset.** The setting shall not be stored in flash or settings, and an OTA update or reboot shall always come up disabled.                                                                                                                           |
+| MOT-07 | Gating shall be enabled or disabled **only by a hub command** addressed to the tag: hub shell `motion <addr\|all> on\|off`, carried over UWB and acknowledged by the tag (`@X <addr> gating <0\|1>`). No local event (motion, stillness, timeout, BLE) shall enable it.                                |
+| MOT-08 | The hub shall send `motion all off` when it starts `mode bench`, `mode field`, `mode idle` or `scan`. A tag shall also drop back to disabled when its tracking session ends (hub's `next = 0`, or two missed hub answers).                                                                        |
 | MOT-09 | While gating is enabled and the tag is still, it shall keep tracking at a reduced rate (default 1 Hz, `CONFIG_TWR_MOTION_STILL_PERIOD_MS`) rather than stop, flag its polls as "still", and return to the hub's full rate within one period of the next interrupt. It shall keep answering every hub frame. |
-| MOT-10 | `motion selftest [ms]` (tag shell, test builds) shall turn on the LIS2DH12 self-test for `ms` milliseconds so the interrupt chain can be exercised without anyone moving the board. |
+| MOT-10 | `motion selftest [ms]` (tag shell, test builds) shall turn on the LIS2DH12 self-test for `ms` milliseconds so the interrupt chain can be exercised without anyone moving the board.                                                                                                                       |
 
 Host-side consequence (not firmware): **SRS-03** marks a position stale after 500 ms.
 With gating enabled, a still tag reports only once a second, so the host must treat a
@@ -116,11 +117,11 @@ host program in the same change as MOT-09.
 
 Step 1 build results (NCS v3.4.0, slot 196,272 B, `CONFIG_TWR_MOTION` default on for tag and hub):
 
-| Build | Command (extra CMake args) | Flash | Before |
-| --- | --- | --- | --- |
-| tag (low power + motion) | `-DCONFIG_TWR_ROLE_TAG=y` → `dwm1001_twr\b_tag` | 177,544 B | 167,536 B |
-| hub | `-DCONFIG_TWR_ROLE_HUB=y` → `dwm1001_twr\b_hub` | 175,732 B | 174,116 B |
-| anchor (no motion) | `-DCONFIG_TWR_ROLE_ANCHOR=y` → `dwm1001_twr\b_anchor` | 166,632 B | |
+| Build                    | Command (extra CMake args)                                 | Flash     | Before    |
+| ------------------------ | ---------------------------------------------------------- | --------- | --------- |
+| tag (low power + motion) | `-DCONFIG_TWR_ROLE_TAG=y` → `dwm1001_twr\b_tag`       | 177,544 B | 167,536 B |
+| hub                      | `-DCONFIG_TWR_ROLE_HUB=y` → `dwm1001_twr\b_hub`       | 175,732 B | 174,116 B |
+| anchor (no motion)       | `-DCONFIG_TWR_ROLE_ANCHOR=y` → `dwm1001_twr\b_anchor` | 166,632 B |           |
 
 (Sizes after the fixes from steps 2-3.) Steps 2-3 were run on 2026-11-15: tag 6b36 and,
 because step 1 added the `motion` command, hub 7715 were flashed without `--erase`
@@ -135,13 +136,13 @@ scripts are in `GeneratedFiles/hil/`.
 All captures: CH0–CH4 as in the pinout table, 3.3 V threshold, digital 10 MS/s (I2C at
 400 kHz needs at least 4 MS/s), I2C analyzer SDA = CH0, SCL = CH1.
 
-| Check | How it runs | Pass |
-| --- | --- | --- |
-| **A. Configuration** (MOT-01, MOT-02) | Capture triggered on the first CH1 falling edge, then reset the tag with `nrfutil device reset` / `west flash` reset; 2 s. Export the I2C table. | read of 0x0F returns 0x33; writes to CTRL_REG1 (0x20), CTRL_REG2 (0x21, HP filter on IA1), CTRL_REG3 (0x22), CTRL_REG4 (0x23), INT1_CFG (0x30), INT1_THS (0x32), INT1_DURATION (0x33) carry the expected values; SCL 100 kHz ±10 % (was 400 kHz; see the results) |
-| **B. Still and quiet** (MOT-03) | 60 s timed capture; nobody touches the board (see notification below). | no I2C frames after start-up, no CH2 pulses, CH3 stays low |
-| **C. Self-test, unattended** (MOT-04, MOT-10) | Capture triggered on CH2 rising; Claude sends `motion selftest 200` on the tag console; repeat 50 times. | the CTRL_REG4 self-test write is followed by a CH2 pulse; CH3 rises within 20 ms of CH2; INT1_SRC read shows the axis flags; CH3 falls 2.0 s ±0.1 s after self-test ends; 50/50 |
-| **D. Real motion, operator on notification** (MOT-04) | See procedure below. | at least one CH2 pulse while you wiggle; CH3 rises within 20 ms of the first pulse and falls 2.0 s ±0.1 s after the motion ends, i.e. after INT1 drops. INT1 is inside the module and a real motion holds it high past its last rising edge, so on the Saleae this shows as CH3 falling at least 2.0 s after the last CH2 pulse (2.0 s + however long INT1 stayed high) |
-| **E. Gating is hub-controlled** (MOT-06..09) | Hub tracking the tag; CH4 (DW1000 awake) shows each poll. Sequence: boot, still 20 s → `motion <addr> on` → still 20 s → wiggle (notification) → `mode bench` → still 20 s → reboot tag → still 20 s. | CH4 at 10 Hz in every phase **except** "on + still" (1 Hz); back at 10 Hz within 1 s of the wiggle; 10 Hz again after `mode bench` and after the reboot (gating came up disabled) |
+| Check                                                       | How it runs                                                                                                                                                                                                      | Pass                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **A. Configuration** (MOT-01, MOT-02)                 | Capture triggered on the first CH1 falling edge, then reset the tag with `nrfutil device reset` / `west flash` reset; 2 s. Export the I2C table.                                                             | read of 0x0F returns 0x33; writes to CTRL_REG1 (0x20), CTRL_REG2 (0x21, HP filter on IA1), CTRL_REG3 (0x22), CTRL_REG4 (0x23), INT1_CFG (0x30), INT1_THS (0x32), INT1_DURATION (0x33) carry the expected values; SCL 100 kHz ±10 % (was 400 kHz; see the results)                                                                                                       |
+| **B. Still and quiet** (MOT-03)                       | 60 s timed capture; nobody touches the board (see notification below).                                                                                                                                           | no I2C frames after start-up, no CH2 pulses, CH3 stays low                                                                                                                                                                                                                                                                                                               |
+| **C. Self-test, unattended** (MOT-04, MOT-10)         | Capture triggered on CH2 rising; Claude sends `motion selftest 200` on the tag console; repeat 50 times.                                                                                                       | the CTRL_REG4 self-test write is followed by a CH2 pulse; CH3 rises within 20 ms of CH2; INT1_SRC read shows the axis flags; CH3 falls 2.0 s ±0.1 s after self-test ends; 50/50                                                                                                                                                                                         |
+| **D. Real motion, operator on notification** (MOT-04) | See procedure below.                                                                                                                                                                                             | at least one CH2 pulse while you wiggle; CH3 rises within 20 ms of the first pulse and falls 2.0 s ±0.1 s after the motion ends, i.e. after INT1 drops. INT1 is inside the module and a real motion holds it high past its last rising edge, so on the Saleae this shows as CH3 falling at least 2.0 s after the last CH2 pulse (2.0 s + however long INT1 stayed high) |
+| **E. Gating is hub-controlled** (MOT-06..09)          | Hub tracking the tag; CH4 (DW1000 awake) shows each poll. Sequence: boot, still 20 s → `motion <addr> on` → still 20 s → wiggle (notification) → `mode bench` → still 20 s → reboot tag → still 20 s. | CH4 at 10 Hz in every phase **except** "on + still" (1 Hz); back at 10 Hz within 1 s of the wiggle; 10 Hz again after `mode bench` and after the reboot (gating came up disabled)                                                                                                                                                                                |
 
 Check C uses the LIS2DH12's built-in self-test: it moves the sensor's proof mass
 electrostatically, so the real MEMS-to-firmware chain is exercised with no one present.
@@ -172,12 +173,12 @@ Stillness checks can't detect a bump, but motion detection can: any CH2 pulse du
 
 ### What was done (2026-11-15)
 
-| Step | Commit | What |
-| --- | --- | --- |
-| 1. Implement | `9f9ecdc` | MOT-01..10 on the tag (`dwm1001_twr/src/motion.c`, `uwb_node.c`), the `motion` command and MOT-08 on the hub (`hub.c`), marker GPIOs and `accel0` in the overlay, all under `CONFIG_TWR_MOTION`. Tag, hub and anchor build and fit the 196,272 B slot. |
-| 2. Flash | `e2d42a7` | Tag 6b36 (J-Link 760228289, COM6) and, because step 1 changed it, hub 7715 (J-Link 760228277, COM5), both without `--erase`; stored calibration kept. |
+| Step             | Commit      | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Implement     | `9f9ecdc` | MOT-01..10 on the tag (`dwm1001_twr/src/motion.c`, `uwb_node.c`), the `motion` command and MOT-08 on the hub (`hub.c`), marker GPIOs and `accel0` in the overlay, all under `CONFIG_TWR_MOTION`. Tag, hub and anchor build and fit the 196,272 B slot.                                                                                                                                                                                                                                                    |
+| 2. Flash         | `e2d42a7` | Tag 6b36 (J-Link 760228289, COM6) and, because step 1 changed it, hub 7715 (J-Link 760228277, COM5), both without `--erase`; stored calibration kept.                                                                                                                                                                                                                                                                                                                                                               |
 | 3. Saleae checks | `e2d42a7` | A, B, C (50/50) and E pass. They found four defects, fixed and re-tested in the same commit: LIS2DH12 missing at boot (first I2C transfer NACKed; now deferred init plus WHO_AM_I retries), an I2C interrupt storm that could disable detection for good (now not latched, rising edge, hold follows the INT1 level, re-arm safety net), a marginal 400 kHz bus (now 100 kHz), and a low-power tag losing its DW1000 when rebooted while tracking (now woken through chip select at boot). SRS-03 updated for MOT-09. |
-| 3. Check D | `9feea96` | Operator wiggled tag 6b36 for 2-3 s: 3 interrupts, CH3 up 0.62 ms after the first, down 2.30 s after the last (INT1 held high about 0.3 s past its last edge; criterion above reworded accordingly). |
+| 3. Check D       | `9feea96` | Operator wiggled tag 6b36 for 2-3 s: 3 interrupts, CH3 up 0.62 ms after the first, down 2.30 s after the last (INT1 held high about 0.3 s past its last edge; criterion above reworded accordingly).                                                                                                                                                                                                                                                                                                                  |
 
 Every capture, CSV and the pass/fail details: [`GeneratedFiles/saleae/RESULTS.md`](../GeneratedFiles/saleae/RESULTS.md);
 analysis and bench scripts: `GeneratedFiles/hil/`. Host program: motion gating per tag
@@ -194,10 +195,10 @@ window's Tags table (see `host/README.md`, *Motion gating*).
 Kconfig `CONFIG_TWR_LOW_POWER` (default **y on tags**, never on the hub, n on anchors),
 with two switches that can be turned off one at a time for A/B measurements:
 
-| Option | What it does | Expected saving (datasheet figures, to be measured) |
-| --- | --- | --- |
-| `CONFIG_TWR_LP_DW_SLEEP` | While tracking, the DW1000 goes into **DEEPSLEEP** (~1 µA) between the hub-scheduled polls instead of **IDLE** (~13 mA). The tag wakes it 7 ms before its slot through SPI chip select, restores the PHY configuration and antenna delay, and maps the next poll time from the CPU's 32 kHz clock back onto the DW1000's restarted clock, so the hub's schedule is kept. Falls back to a full chip reset if the wake-up fails. | ~10 mA at 10 Hz (DW1000 idle ~13 % of the time instead of ~95 %) |
-| `CONFIG_FLEET_BT_SLOW_ADV` | Bluetooth advertising every 1–1.2 s instead of every 30–60 ms (the fleet layer reads this option; overAir and the hub are unchanged). OTA and Device Manager still work, they just take up to ~1 s longer to find the board. | a few hundred µA |
+| Option                       | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                | Expected saving (datasheet figures, to be measured)              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `CONFIG_TWR_LP_DW_SLEEP`   | While tracking, the DW1000 goes into **DEEPSLEEP** (~1 µA) between the hub-scheduled polls instead of **IDLE** (~13 mA). The tag wakes it 7 ms before its slot through SPI chip select, restores the PHY configuration and antenna delay, and maps the next poll time from the CPU's 32 kHz clock back onto the DW1000's restarted clock, so the hub's schedule is kept. Falls back to a full chip reset if the wake-up fails. | ~10 mA at 10 Hz (DW1000 idle ~13 % of the time instead of ~95 %) |
+| `CONFIG_FLEET_BT_SLOW_ADV` | Bluetooth advertising every 1–1.2 s instead of every 30–60 ms (the fleet layer reads this option; overAir and the hub are unchanged). OTA and Device Manager still work, they just take up to ~1 s longer to find the board.                                                                                                                                                                                                              | a few hundred µA                                                |
 
 New tag shell commands, all printing machine-readable `@L` lines:
 
@@ -212,11 +213,11 @@ with Part 1's marker GPIOs, so the PPK2 CSV now shows each wake-up directly.
 
 Build results (NCS v3.4.0, tag role, slot 196,272 B):
 
-| Build | Command (extra CMake args) | Flash |
-| --- | --- | --- |
-| baseline | `-DCONFIG_TWR_ROLE_TAG=y -DCONFIG_TWR_LOW_POWER=n` → `dwm1001_twr\b_basetag` | 166,376 B |
-| low power | `-DCONFIG_TWR_ROLE_TAG=y` → `dwm1001_twr\b_lptag` | 167,536 B |
-| hub (check) | `-DCONFIG_TWR_ROLE_HUB=y` | 174,116 B (unchanged) |
+| Build       | Command (extra CMake args)                                                        | Flash                 |
+| ----------- | --------------------------------------------------------------------------------- | --------------------- |
+| baseline    | `-DCONFIG_TWR_ROLE_TAG=y -DCONFIG_TWR_LOW_POWER=n` → `dwm1001_twr\b_basetag` | 166,376 B             |
+| low power   | `-DCONFIG_TWR_ROLE_TAG=y` → `dwm1001_twr\b_lptag`                            | 167,536 B             |
+| hub (check) | `-DCONFIG_TWR_ROLE_HUB=y`                                                       | 174,116 B (unchanged) |
 
 ```powershell
 tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d dwm1001_twr\b_basetag dwm1001_twr -- -DCONFIG_TWR_ROLE_TAG=y -DCONFIG_TWR_LOW_POWER=n
@@ -228,11 +229,11 @@ raise it (for example 1.5.0) first, because nRF Cloud does not offer the same ve
 
 ### What the measurements must show
 
-| Requirement | Pass condition |
-| --- | --- |
+| Requirement                            | Pass condition                                                                              |
+| -------------------------------------- | ------------------------------------------------------------------------------------------- |
 | HRS-05: tag runs ≥ 4 h on one battery | mean current × 4 h ≤ battery capacity (the script prints PASS/FAIL for `--battery-mah`) |
-| No regression of SRS-01 (10 fixes/s) | hub still reports one `@K` per tag cycle; `@F` rate not higher than baseline |
-| Sleep is safe | `uwb sleeptest 1000 90` → `bad 0 resets 0` |
+| No regression of SRS-01 (10 fixes/s)   | hub still reports one `@K` per tag cycle; `@F` rate not higher than baseline            |
+| Sleep is safe                          | `uwb sleeptest 1000 90` → `bad 0 resets 0`                                             |
 
 ### PPK2 session runbook (for the other computer)
 
@@ -263,15 +264,15 @@ raise it (for example 1.5.0) first, because nRF Cloud does not offer the same ve
 
 **Measurement matrix (each run 30 s, `--battery-mah` = your battery):**
 
-| Run label | Tag build | Scenario | Command |
-| --- | --- | --- | --- |
-| `base-idle` | baseline | tag listening, hub idle | `python tools/ppk2_profile.py measure --label base-idle --mode ampere --voltage-mv 3400` |
-| `base-track` | baseline | hub tracking at 10 Hz | `... --label base-track --mode ampere --voltage-mv 3400 --hub COMx --hub-cmd "uwb scan 3" --hub-cmd "uwb mode track" --settle 5 --hub-stop "uwb stop"` |
-| — | flash `b_lptag` | | `tools\ncs.cmd west flash -d dwm1001_twr\b_lptag` |
-| `lp-idle` | low power | as base-idle | |
-| `lp-track` | low power | as base-track | (also logs `uwb lp` via `--dut COMy`) |
-| `lp-sleeptest` | low power | DW1000 sleeping 90 ms per cycle, no hub | `... --label lp-sleeptest --dut COMy --dut-cmd "uwb sleeptest 300 90"` |
-| `lp-noadv` (optional) | low power + `-DCONFIG_FLEET_BT_SLOW_ADV=n` | as lp-track | isolates the advertising saving |
+| Run label               | Tag build                                    | Scenario                                | Command                                                                                                                                                  |
+| ----------------------- | -------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `base-idle`           | baseline                                     | tag listening, hub idle                 | `python tools/ppk2_profile.py measure --label base-idle --mode ampere --voltage-mv 3400`                                                               |
+| `base-track`          | baseline                                     | hub tracking at 10 Hz                   | `... --label base-track --mode ampere --voltage-mv 3400 --hub COMx --hub-cmd "uwb scan 3" --hub-cmd "uwb mode track" --settle 5 --hub-stop "uwb stop"` |
+| —                      | flash `b_lptag`                            |                                         | `tools\ncs.cmd west flash -d dwm1001_twr\b_lptag`                                                                                                      |
+| `lp-idle`             | low power                                    | as base-idle                            |                                                                                                                                                          |
+| `lp-track`            | low power                                    | as base-track                           | (also logs `uwb lp` via `--dut COMy`)                                                                                                                |
+| `lp-sleeptest`        | low power                                    | DW1000 sleeping 90 ms per cycle, no hub | `... --label lp-sleeptest --dut COMy --dut-cmd "uwb sleeptest 300 90"`                                                                                 |
+| `lp-noadv` (optional) | low power + `-DCONFIG_FLEET_BT_SLOW_ADV=n` | as lp-track                             | isolates the advertising saving                                                                                                                          |
 
 Then `python tools/ppk2_profile.py compare GeneratedFiles/ppk2/base-track.json GeneratedFiles/ppk2/lp-track.json --md GeneratedFiles/ppk2/track.md`
 (and the same for idle). Commit `GeneratedFiles/ppk2/` with the results and paste the
@@ -320,6 +321,26 @@ Hardware check (all three boards flashed with the new firmware):
    15 ms per slot at 10 Hz) instead of all the time. PPK2 on the anchor: compare
    `--anchor-lp on` with `off`.
 
+
+
+### Tag Low-Power Hardware Validation (2026-11-25)
+
+The low-power feature was validated using two DWM1001-DEV boards configured as a hub and a tag. The PPK2 measured the tag current.
+
+The hub was used as the sole ranging responder.
+
+**Measured Results**
+
+|                           | Low Power OFF | Low Power ON |
+| ------------------------- | ------------- | ------------ |
+| Average current           | 17.10 mA      | 4.46 mA      |
+| Peak current              | 192.47 mA     | 191.70 mA    |
+| Time                      | 10 s          | 10 s         |
+| Charge                    | 171.03 mC     | 44.62 mC     |
+| Average current reduction | —            | 73.92%       |
+
+The tag automatically enters deep sleep between scheduled ranging cycles and wakes before the next measurement. The hub continued reporting successful ranging cycles after low-power mode was enabled.
+
 ### Known limits and next steps (for the iteration loop)
 
 1. **Idle listening dominates.** A tag that is not being tracked keeps its receiver on
@@ -334,5 +355,3 @@ Hardware check (all three boards flashed with the new firmware):
 3. **UART console.** The nRF52's UART receiver keeps its high-frequency clock running
    (~0.5–1 mA). Turning the console off on production tags is a candidate, but suspending
    it at runtime needs care so printk cannot block. Measure first.
-4. **Not yet run on hardware.** Both builds compile; the deep-sleep path has not been
-   exercised yet. Run `uwb sleeptest` on a tag before anything else in the PPK2 session.
