@@ -169,7 +169,9 @@ push.**
 | led3 blue | P0.31 | push stage left (+y) |
 
 - At most one LED of each pair is lit: the sign of that axis's error.
-- **Blink rate carries distance on that axis.** Slow far out, faster as it closes.
+- **Pulse rate carries distance on that axis.** Quick far out, slower as it closes
+  (reversed from the first design on 2026-11-26: a calm pulse for the fine last
+  centimetres; the pulse fades on the PWM rather than blinking).
 - An axis within tolerance goes dark. **Both pairs dark = on the mark.**
 - The crew work one axis to dark, then the other.
 
@@ -271,7 +273,7 @@ per role as usual (anchor 1.6.1, hub 1.6.2, tag 1.6.3).
 
 ```
 #define UWB_RESP_GUIDE 0x20   /* u8 LED state follows: 2 bits per LED,
-                               * 0 off, 1 slow, 2 medium, 3 fast.
+                               * 0 off, 1 far, 2 medium, 3 near.
                                * 0xFF is reserved: "no trusted fix",
                                * all four pulsing together at about 1 Hz.
                                * 0xFE is reserved: "mark recorded", one
@@ -575,5 +577,5 @@ Where the code differs from the design above, or settles what was left open:
   by cable with one 1.6.1 build per role.
 - **Still open:** which physical LED (D9 to D12) each alias drives, whether the rates read
   in the dark, and the PPK2 cost of the LEDs: the
-  [bench checklist](../../dwm1001_twr/README.md#bench-checklist-target-placement-not-yet-run)
-  and the [test guide](../testing/test-guide.md) (Parts B, E and G).
+  [ist guide's tests](../guides/ist-guide.md#3-test-procedures) (B4, C18-C21, Part E) and the
+  [HIL plan](../hil/closed-loop-hil-plan.md) (the LED cost).

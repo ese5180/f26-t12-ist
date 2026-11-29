@@ -7,7 +7,7 @@ SoC. The board in use is the **DWM1001-DEV** (`decawave_dwm1001_dev`).
 
 The step-by-step workflow (set-up, flashing overAir, building the role images,
 releasing them through nRF Cloud) is in the
-[firmware guide](../docs/guides/firmware-guide.md). This file is the reference for
+[ist guide](../docs/guides/ist-guide.md#1-build-and-flash-the-firmware). This file is the reference for
 the layer itself; the guide links here instead of repeating it.
 
 * MCUboot image format and the MCUmgr (SMP) Bluetooth transport that receives the
@@ -55,7 +55,7 @@ track. The CMake log prints it as `fleet: software type ...`.
 overAir keeps the default, `ist`: every board is flashed with the same overAir build,
 and the first nRF Cloud update (a release of Software Type `ist`, activated for the
 role's cohort) installs the role image, which from then on reports its role's type
-(guide Parts 2 and 4). overAir can also take a role's type from the command line
+([ist guide](../docs/guides/ist-guide.md#12-flash-overair-on-every-board-cable-once), 1.2 and 1.4). overAir can also take a role's type from the command line
 (under sysbuild with the image-name prefix, `-DoverAir_FLEET_SOFTWARE_TYPE=ist-hub`),
 but the procedure does not use it.
 
@@ -77,8 +77,8 @@ but the procedure does not use it.
 
 The key is compiled into every image. Set `CONFIG_MEMFAULT_NCS_PROJECT_KEY` in
 [`fleet.conf`](fleet.conf) to the 32-character key from nRF Cloud
-**Settings → General → Memfault Project Key** before the first build (guide
-Part 1). It is the device-side ingestion token; never paste an account password
+**Settings → General → Memfault Project Key** before the first build ([ist guide,
+1.1](../docs/guides/ist-guide.md#11-set-up-the-tools)). It is the device-side ingestion token; never paste an account password
 or API token there. overAir and all three dwm1001_twr roles pick it up from this
 one file.
 
@@ -129,25 +129,11 @@ app-specific settings (stack sizes, drivers, device name) in the app and out of
 
 ## Development builds without fleet
 
-In VS Code, add a build configuration to the app as described in its README, with
-these differences:
-
-| Field | Value |
-|---|---|
-| System build (sysbuild) | **No sysbuild** |
-| Extra CMake arguments | `-DFLEET=OFF` (for `dwm1001_twr`, followed by the role, e.g. `-DFLEET=OFF -DCONFIG_TWR_ROLE_HUB=y`) |
-| Build directory name | `build_dev` |
-
-From the command line, in the app's folder, using the nRF Connect SDK toolchain
-(guide, *Reference: command-line builds*):
-
-```powershell
-..\tools\ncs.cmd west build -p always --no-sysbuild -b decawave_dwm1001_dev -d build_dev . -- -DFLEET=OFF
-```
-
-This makes a plain image linked at address 0. Flashing it with the cable **overwrites
-MCUboot**. Flash a normal (sysbuild) build again before testing OTA (guide Part 2).
-`-DFLEET` only works with `--no-sysbuild`; sysbuild builds always include fleet.
+`-DFLEET=OFF` with `--no-sysbuild` builds a plain image with no MCUboot, OTA or Memfault
+(command: [ist guide, 1.7](../docs/guides/ist-guide.md#17-command-line-and-cable-only-builds)). It is linked at
+address 0, so flashing it by cable **overwrites MCUboot**: flash a normal sysbuild build
+again before testing OTA. `-DFLEET` only works with `--no-sysbuild`; sysbuild builds always
+include fleet.
 
 ## Flash budget
 

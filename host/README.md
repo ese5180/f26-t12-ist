@@ -119,7 +119,7 @@ host\build.cmd test
    `cmake -S host -B host\build -G Ninja -DIST_IMGUI_DIR=C:\src\imgui`.
 3. It builds `host\build\istcal.exe`, `host\build\istgui.exe` and
    `host\build\ist_tests.exe`, then (with `test`) runs the tests, which include
-   the window's controller against the simulator. Expect `197 passed, 0 failed`.
+   the window's controller against the simulator. Expect `226 passed, 0 failed`.
 
 Later runs only rebuild what changed. To start over, delete `host\build\`.
 `-DIST_GUI=OFF` builds only the terminal program.
@@ -149,64 +149,9 @@ repository root to share `cal_out\` with `istcal`.
 
 ### Using the window, step by step
 
-Try it first without boards: `host\build\istgui.exe --sim 2,1 --demo` shows a
-simulated 2D system calibrating and then tracking a tag.
-
-With the boards:
-
-1. **Power the hub, anchors and tags.** Only the hub must be in Bluetooth range of
-   the PC; disconnect any phone from it first.
-2. **Connect.** In the top bar choose *Bluetooth* (name `ist-hub`), *USB* (pick the
-   port, or leave it empty to search; *Refresh ports* lists them again) or
-   *Simulator* (`anchors,tags`), and press **Connect**. The green dot and the
-   text beside it show what you are connected to; the hub's mode follows.
-3. **Scan.** *Hub ▸ Scan* identifies the boards. They appear in **Devices** (tick
-   *tags too* for tags) and the line under the buttons says how many anchors and
-   tags there are and the dimension that gives. Select a device to see its details
-   and give it a name (**Save name**); names work in every field that takes a
-   board name.
-4. **Bench calibration** (once per set of boards). Open *Bench calibration
-   (antenna delays)* and follow the numbered steps there (also in [bench](#bench)):
-   boards flat along a tape in a zig-zag, each board ticked with its mark
-   (*along*) and its offset to the left (*left*, 0 or 0.5). Then **Run bench
-   calibration**. Tick *dry run* to solve without storing. *Clear stored delays*
-   undoes it.
-5. **Field calibration** (each time the hub or anchors are set up or moved). Open
-   *Field calibration (anchor positions)*. Leave *flat* selected if the hub and
-   anchors lie in one plane. Pick the **anchor on +x** and the **y anchor** (any
-   other anchor, off the line from the hub to the x anchor), and say whether the y
-   anchor is on the **+y (left)** or **-y (right)** side, seen from the hub facing
-   the x anchor. Press **Run field calibration**. The map redraws with the solved
-   layout. Choose *3D* only for anchors at different heights.
-6. **Track.** Choose the calibration corrections (*on*, *off*, or *both* to see
-   what the calibration is worth), a duration (0 runs until **Stop**), and the tag
-   height, then press **Track**. Tags move on the map with a trail, and the
-   **Tags** table lists each position, fix method and age. Without a field
-   calibration, tick *tape-measured fixed-board positions* and enter them, or the
-   map shows range circles only.
-7. **Stop** (left panel or top bar) ends the running command, like Ctrl+C in the
-   terminal. *Hub ▸ Idle* also stops the hub's mode.
-
-*Hub ▸ Send heartbeat to nRF Cloud* runs [`heartbeat`](#heartbeat-memfault-heartbeat-to-nrf-cloud):
-the hub captures a Memfault heartbeat now and, over Bluetooth, the window uploads
-it to nRF Cloud. The console shows each step and where the chunks were kept.
-
-While a command runs, the other buttons wait for it. *Range check* ranges every
-pair without solving, to check line of sight. *Output* shows the folder the last
-run wrote to.
-
-**The map.** Drag to pan, scroll to zoom (around the mouse pointer), **Turn
-left/right** to rotate a quarter turn, **Fit** to frame all boards. *ranges* draws
-each tag's ranges as circles around the fixed boards, *uncorrected* adds the
-position without the calibration corrections, *Clear trails* starts the trails
-again. Hover a board for its details; click it to select it in **Devices**.
-
-**The console** at the bottom takes everything `istcal console` takes: this
-program's commands (`track --cal both --seconds 30`, `field --dry-run`, ...) and
-raw hub commands (`mode`, `timing ...`), with Up/Down for history. Each button
-prints the command line it ran, so whatever you do in the window can be repeated
-with `istcal`. *Show every hub line (verbose)* shows the raw `@` lines; **Copy**
-puts the console on the clipboard.
+The tutorial (connect, scan, bench, field, track, low power, scenes, heartbeat, firmware
+update) is in the [ist guide, section 2](../docs/guides/ist-guide.md#2-use-the-host-application). Try it first
+without boards: `host\build\istgui.exe --sim 2,1 --demo`.
 
 ### Devices, names and power status
 
@@ -335,61 +280,16 @@ Bluetooth notes:
   power; the hub talks to them over UWB.
 - If the PC disconnects, the hub stops the mode it was running.
 
-## Quick start: the three-board test setup over Bluetooth
+## Quick start
 
-Power the hub, one anchor and one tag. Then open the console, which keeps one
-connection and takes commands until `quit`:
-
-```powershell
-host\build\istcal.exe --ble console
-```
-
-```text
-connecting to ist-hub over Bluetooth ...
-connected to F3:5A:11:22:33:44 (MTU 247)
-3 boards identified:
-  name      addr  role    hardware id        delay factory  bench cal  field position (mm)
-  hub       3265  hub     c386bbc4cd613e30   16436   16460          -  -
-  anchor    17c7  anchor  612e7696a6cecc1b   16436   16460          -  -
-  tag       1be7  tag     e4b06ce60741c7a8   16436   16470          -  -
-  1 anchor(s), 1 tag(s): calibration and tracking in 1D (a line)
-
-hub mode: idle   (hub firmware reports 1 dimension(s), 1 anchor(s), 1 tag(s))
-bench calibration (antenna delays): 0 of 3 boards; not calibrated: hub, anchor, tag
-field calibration (anchor positions): none
-ist> track
-```
-
-Typical session, in the order that makes sense for new boards:
-
-| Type | What happens |
-| --- | --- |
-| `scan` | The hub identifies the boards in range. |
-| `track` | Tracking mode. Before any calibration it shows the ranges only. Ctrl+C stops. |
-| `track --anchor anchor=2.0` | Tracking with a tape-measured anchor position instead of a field calibration. |
-| `bench --pos hub=0 --pos anchor=1,0.5 --pos tag=2` | Bench calibration mode: antenna delays, boards flat along a tape measure. |
-| `field --x-anchor anchor1 --y-anchor anchor2 --side -1` | Field calibration mode: where the hub and anchors are (hub at the origin, anchor1 on +x, anchor2 on the -y side). |
-| `track --cal both` | Tracking, each position with and without the calibration corrections. |
-| `lowpower --anchors on --tags on` | Low power on the anchors and tags while tracking (on is the hub's default). |
-| `mode track` | Anything that is not a command of this program goes to the hub as typed; its raw lines are shown. |
-| `verbose on` | Show every line sent to and received from the hub. |
-| `quit` | Leave (the hub stops its mode when the connection closes). |
-
-Every command also works on its own, one connection per command:
-
-```powershell
-host\build\istcal.exe --ble scan
-```
-
-```powershell
-host\build\istcal.exe --ble track --seconds 30
-```
-
-Rehearse all of it without boards:
-
-```powershell
-host\build\istcal.exe --sim 1,1 all --pos hub=0 --pos anchor=4 --pos tag=1.2
-```
+Power the hub, one anchor and one tag, then `host\build\istcal.exe --ble console` (one
+connection, commands until `quit`). New boards, in order: `scan`, `track` (ranges only),
+`bench --pos hub=0 --pos anchor=1,0.5 --pos tag=2`, `field`, `track --cal both`. Anything
+that is not a command of this program (`mode track`, `timing`) goes to the hub as typed;
+`verbose on` shows every line. Every command also runs on its own
+(`host\build\istcal.exe --ble track --seconds 30`), and `--sim 1,1 all --pos hub=0 --pos
+anchor=4 --pos tag=1.2` rehearses it with no boards. Step by step:
+[ist guide, section 2](../docs/guides/ist-guide.md#2-use-the-host-application); tests: [section 3](../docs/guides/ist-guide.md#3-test-procedures).
 
 ## Identification comes first
 
@@ -746,7 +646,7 @@ record. How to switch it:
 The column of four reads as two pairs, one per axis, and **the lit LED is the way to push**.
 Two LEDs are red, so the pairs are told apart by position in the column: the tag carries a
 physical index mark on its upstage end and a legend printed relative to it (build
-requirement; [firmware guide, *Mounting a tag*](../docs/guides/firmware-guide.md#mounting-a-tag-the-index-mark)).
+requirement; [ist guide, *Mount a tag*](../docs/guides/ist-guide.md#211-mount-a-tag-the-index-mark)).
 
 | LED | Colour | Lit means |
 | --- | --- | --- |
@@ -895,12 +795,10 @@ with a line from each tag to its box, and the capture pins.
 The tag's LEDs are lit only while someone is placing a piece, so the duty cycle is low, but
 they are not free: while any pattern is lit the 20 ms LED timer and the PWM keep the CPU and its clock awake, and it
 stops when everything is dark. **The PPK2 measurement has not been taken**: the tag's
-current while guiding (worst case, both pairs lit at the fast rate) against the same tag on
+current while guiding (both pairs lit) against the same tag on
 its mark with the LEDs dark. It needs the rig in
 [`docs/hil/closed-loop-hil-plan.md`](../docs/hil/closed-loop-hil-plan.md). Until it is, the battery
-cost of guidance is unknown and no number is given here. The firmware's
-[bench checklist](../dwm1001_twr/README.md#bench-checklist-target-placement-not-yet-run)
-(item 24) lists it.
+cost of guidance is unknown and no number is given here.
 
 ## heartbeat: Memfault heartbeat to nRF Cloud
 
@@ -1125,7 +1023,7 @@ calibration should stay here.
 ## Status
 
 - The host program is tested against the simulated hub: `host\build.cmd test`
-  (197 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
+  (226 tests: parser, a port of the firmware's integer range math, the solvers in 1D,
   2D and 3D, the whole flow with 1, 2, 3 and 4 anchors, the device list, the
   window's controller and isometric projection, motion gating, low power, `heartbeat`,
   firmware updates, and scenes: the store, the guidance byte and its hysteresis, record
@@ -1139,13 +1037,13 @@ calibration should stay here.
   `scan`, bench and field calibration and 2D tracking work.
 - **Scenes, guidance and the mark button (dwm1001_twr 1.6): bench checks have only
   started.** On 2026-11-26 a hub, an anchor and a tag were flashed with 1.6.1 by cable;
-  they boot with protocol 4 and the tag's motion detection works (test guide Part B, in
-  progress). The host side runs against the simulator, which accepts `guide` and can
+  they boot with protocol 4 and the tag's motion detection works (ist guide Part B, in
+  progress). Idle sleep (1.7, protocol 5) has not been run on hardware. The host side runs against the simulator, which accepts `guide` and can
   inject a button press. Not yet seen on a board: the LEDs themselves (which physical LED
   is which, whether the three rates read in the dark, whether the pip is told from the
   medium rate), the 2.5 s dark timeout, one press giving exactly one report, and any of
-  the window's banner, chime and pins against a real tag. The ordered list is in
-  [`dwm1001_twr/README.md`](../dwm1001_twr/README.md#bench-checklist-target-placement-not-yet-run).
+  the window's banner, chime and pins against a real tag. The steps are in the
+  [ist guide](../docs/guides/ist-guide.md#3-test-procedures) (B4, Part E).
   The PPK2 measurement of what the LEDs cost has not been taken. The warning when the layout has
   changed since the marks were captured (see *The calibration frame*) is tested against
   the simulator only. The hub image has the least headroom in the project: RAM 96.41% and

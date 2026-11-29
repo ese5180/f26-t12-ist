@@ -6,10 +6,9 @@ service (MCUmgr/SMP), the Memfault SDK and the MDS diagnostics relay. After that
 the hub, anchor and tag firmware from [`dwm1001_twr`](../dwm1001_twr) reaches the
 board over Bluetooth through nRF Cloud.
 
-The full procedure is in the [firmware guide](../docs/guides/firmware-guide.md):
-**Part 2** builds overAir once and flashes it to every board, **Part 4** installs the
-role images through nRF Cloud. This file is the reference for overAir and keeps the
-manual OTA demo; the guide links here instead of repeating it.
+Flashing it, and the role images that follow over nRF Cloud, are step by step in the
+[ist guide, section 1](../docs/guides/ist-guide.md#1-build-and-flash-the-firmware). This file is the reference
+for overAir; the guide links here instead of repeating it.
 
 overAir shows over-the-air (OTA) firmware updates on the **Qorvo/Decawave DWM1001C**
 (on the **DWM1001-DEV** board), using **MCUboot** as the bootloader and **MCUmgr (SMP)
@@ -36,51 +35,19 @@ to see:
   | 1.2.0   | red (P0.22)     |
   | 1.3.0   | **blue** (P0.31) |
 
-## One build for every board (guide Part 2)
+## One build for every board
 
-Every board gets the same cable flash: MCUboot plus the plain overAir build, which
-reports Software Type `ist`. The board's role is not in overAir. It comes with the
-first nRF Cloud update: that release has Software Type `ist` (so overAir boards are
-offered it), is activated for the role's cohort (`hubs`, `anchors`, `tags`), and
-holds the role's dwm1001\_twr image. That image reports its role's own Software Type
-(`ist-hub`, `ist-anchor` or `ist-tag`), so `fleet_info`, nRF Cloud and the host
-program can tell which board runs what, and every later release matches both the
-role's cohort and its Software Type (guide Part 4).
+Every board gets the same cable flash: MCUboot plus the plain overAir build, which reports
+Software Type `ist` (procedure: [ist guide, 1.2](../docs/guides/ist-guide.md#12-flash-overair-on-every-board-cable-once)).
+The role comes with the first nRF Cloud update, a release of Software Type `ist` activated
+for the role's cohort; the role image then reports `ist-hub`, `ist-anchor` or `ist-tag`.
 
-In VS Code: **APPLICATIONS → overAir → + Add build configuration**, board target
-`decawave_dwm1001_dev`, base configuration `prj.conf`, **Use sysbuild**, no Extra
-CMake argument, build directory `build`. From the command line, at the repository
-root:
-
-```powershell
-tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build overAir
-```
-
-Check the Software Type in the build log (`overAir software type: ist`), on the serial
-console (the `software type:` line after the boot banner), or with `fleet_info`.
-
-`CMakeLists.txt` also accepts `-DoverAir_FLEET_SOFTWARE_TYPE=ist-hub` (`ist-anchor`,
-`ist-tag`; without sysbuild `-DFLEET_SOFTWARE_TYPE=...`), which makes overAir report a
-role's type from the start. The procedure does not use it. Any other value stops the
-build with `overAir: unknown FLEET_SOFTWARE_TYPE`.
-
-Every board advertises as `overAir` and blinks the green LED until its role image is
-installed, so label the boards.
-
-Flash each board (**Erase and Flash to Board** the first time; with several boards
-connected, pick the J-Link), then confirm all of them at once:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\make_nrfcloud_csv.ps1
-```
-
-It prints one line per J-Link serial port, for example
-`COM7: 1dd877a33515cdf3  ist 1.1.0  dwm1001c-rev1`, and writes
-`nrfcloud_devices.csv` at the repository root for nRF Cloud (guide Part 4.2). Close
-every serial terminal first. The script marks a plain `ist` line `<- no role`: on a
-board that has just been flashed with overAir that is expected, because the role
-arrives with the first update. After Part 4 every board shows its role's type and
-version, for example `COM8: 1dd877a33515cdf3  ist-hub 1.6.2  dwm1001c-rev1`.
+The build log shows `overAir software type: ist`, and so do the console's `software type:`
+line and `fleet_info`. `CMakeLists.txt` also accepts `-DoverAir_FLEET_SOFTWARE_TYPE=ist-hub`
+(`ist-anchor`, `ist-tag`; without sysbuild `-DFLEET_SOFTWARE_TYPE=...`), which the procedure
+does not use; any other value stops the build with `overAir: unknown FLEET_SOFTWARE_TYPE`.
+`tools\make_nrfcloud_csv.ps1` prints each port's hardware ID, Software Type and version and
+writes `nrfcloud_devices.csv`.
 
 ## Target board
 
@@ -136,106 +103,16 @@ reports real UWB ranges.
 | `src/main.c` | Starts BLE advertising, prints the version and Software Type, blinks the version LED |
 | `../fleet/` | Shared layer: MCUmgr/BLE SMP, Memfault, coredump partition, size trims, metrics. See [its README](../fleet/README.md) |
 
-## Manual OTA demo
+## Manual OTA demo and fleet checkoff
 
-This demo moves one board between overAir versions by hand, without nRF Cloud. It
-uses the plain `build` configuration (no Extra CMake argument). Build it in VS Code as
-in *One build for every board*, or with
-`tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build overAir`.
-
-**1. Build and flash version 1.0.0.** Set `VERSION_MINOR = 0` in `VERSION`, build the
-`build` configuration and flash it. Flashing writes both images, MCUboot and the signed
-app, over USB/SWD. **This is the only time you need the cable.** After this, every
-update goes over Bluetooth.
-
-Result: **the red LED (P0.14) blinks**, and the serial console shows something like:
-
-```text
-*** Booting MCUboot ... ***
-...
-*** Booting Zephyr OS build ... ***
-*** overAir firmware v1.0.0 (LED1), built Nov  2 2026 10:00:00 ***
-software type: ist
-uart:~$
-```
-
-**2. Build version 1.1.0, the "new" firmware.** Edit `VERSION` and change the minor
-version:
-
-```text
-VERSION_MINOR = 1
-```
-
-Build it into a **separate** build folder, so the 1.0.0 build stays available for a
-downgrade later: add a second build configuration with the same settings but build
-directory `build-v1.1`, and click **Generate and Build**. (Command line:
-`tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d overAir\build-v1.1 overAir`.)
-
-**Do not flash this build.** The file you will send over the air is:
-
-```text
-overAir\build-v1.1\overAir\zephyr\zephyr.signed.bin
-```
-
-Copy it to your phone (e-mail, cloud drive, USB), or keep it on the PC if you use
-`smpmgr`. To deliver it through nRF Cloud instead, see guide Part 4.
-
-**3a. OTA update from a phone (nRF Connect Device Manager).**
-
-1. Open **nRF Connect Device Manager** and pick **`overAir`** from the scan list.
-2. Open the **Image** tab. The current image shows version **1.0.0** in slot 0.
-3. Under *Firmware Upgrade*, tap **Select File** and pick `zephyr.signed.bin` (v1.1.0).
-4. Tap **Start** and choose **Test and Confirm**.
-5. Watch the progress bar. The upload (~180 KB) takes about 30–90 s, depending on the phone.
-6. The app resets the board. MCUboot swaps the images. This takes a few seconds and the
-   LEDs are dark while it runs.
-7. **The green LED now blinks.** The console shows `overAir firmware v1.1.0 (LED2)`,
-   and the Image tab shows 1.1.0 as *active, confirmed*.
-
-**3b. OTA update from a PC (smpmgr).**
-
-```powershell
-pip install smpmgr
-smpmgr --ble overAir image state-read
-smpmgr --ble overAir upgrade overAir\build-v1.1\overAir\zephyr\zephyr.signed.bin
-smpmgr --ble overAir image state-read
-```
-
-`--ble` takes the advertised name (`overAir`) or the board's Bluetooth address.
-`upgrade` uploads the image, marks it for test and resets the board. To keep it
-permanently, confirm it afterwards; see `smpmgr image --help`. If you skip this, the
-board reverts on the next reset, as shown in step 4.
-
-**4. (Optional) Show the automatic rollback.** A new image that is never confirmed is
-thrown away.
-
-1. Change `VERSION` to `VERSION_MINOR = 3` and build it in a third build configuration
-   with build directory `build-v1.3` (as in step 2).
-2. Upload `build-v1.3\overAir\zephyr\zephyr.signed.bin` with **Test only** (Device
-   Manager) or `smpmgr ... upgrade` without confirming.
-3. After the reset, **the blue LED blinks**. v1.3.0 is running in *test* mode and is not
-   confirmed.
-4. Reset the board again (the **RESET** button on the DEV board, or *Reset* in Device
-   Manager).
-5. MCUboot sees the unconfirmed image and **reverts**. **The green LED blinks again**
-   (v1.1.0).
-
-You can also send the original `overAir\build\overAir\zephyr\zephyr.signed.bin`
-(v1.0.0) to show a downgrade. MCUboot does not block downgrades by default (nRF Cloud
-does; see guide Part 4).
-
-**Put `VERSION` back to 1.1.0 afterwards.** Guide Part 2 expects overAir 1.1.0, and
-every dwm1001_twr role image must carry a higher version.
-
-## Fleet monitoring and checkoff
-
-What the fleet layer collects, and the in-class checkoff (`fleet_info`,
-`fleet_sample 4250`, `fleet_heartbeat`, `fleet_crash`), are in guide Part 4.11.
-overAir is USB-powered, so it reports `power_source=1` and `tracking_active=0`.
-
-Upload `overAir\build\overAir\zephyr\zephyr.elf` under **Software → Symbol
-Files** in nRF Cloud for each overAir version you flashed, so its coredumps and
-metrics decode (guide Part 4.3).
+The demo (version LEDs, test, confirm and the automatic rollback by hand) is in the
+[ist guide, 1.9](../docs/guides/ist-guide.md#19-manual-ota-demo-overair-only); the fleet checkoff (`fleet_info`,
+`fleet_sample 4250`, `fleet_heartbeat`, `fleet_crash`) in [1.8](../docs/guides/ist-guide.md#18-fleet-checkoff-memfault).
+With `smpmgr` (`pip install smpmgr`), `smpmgr --ble overAir upgrade <file>` uploads, marks
+the image for test and resets; confirm it afterwards (`smpmgr image --help`) or it reverts
+at the next reset. overAir is USB-powered, so it reports `power_source=1` and
+`tracking_active=0`. Upload `overAir\build\overAir\zephyr\zephyr.elf` as a symbol file for
+each overAir version you flash. **Leave `VERSION` at 1.1.0**: every role image must be newer.
 
 ## Notes
 

@@ -5,7 +5,7 @@ CSV and console log named below is in
 [`GeneratedFiles/saleae/`](../../GeneratedFiles/saleae/); the analysis scripts
 (`i2c_txn.py`, `edges.py`, `check_c.py`, `check_e.py`, `check_e.ps1`) are in
 [`GeneratedFiles/hil/`](../../GeneratedFiles/hil/). Board roles have moved since
-(see the bench notes in the [test guide](../testing/test-guide.md)): the IDs below
+(see the bench notes in the [ist guide](../guides/ist-guide.md#30-before-you-start)): the IDs below
 are the ones of that day.
 
 Bench: tag 6b36 (J-Link 760228289, COM6) with the Saleae Logic 8 on J7

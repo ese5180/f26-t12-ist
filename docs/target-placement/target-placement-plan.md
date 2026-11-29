@@ -5,8 +5,8 @@
 > [*As built*](target-placement-design.md#as-built-dwm1001_twr-16-host-as-of-2026-11-26)
 > section says so. The bench steps of Tasks 8 to 11 (LEDs, button, three-board run)
 > and the PPK2 step of Task 12 are tracked in the
-> [bench checklist](../../dwm1001_twr/README.md#bench-checklist-target-placement-not-yet-run).
-> `README_USER_GUIDE.md` is now [`docs/guides/firmware-guide.md`](../guides/firmware-guide.md).
+> [bench tests](../guides/ist-guide.md#3-test-procedures) (B4, C18-C21, Part E).
+> `README_USER_GUIDE.md` is now [`docs/guides/ist-guide.md`](../guides/ist-guide.md) (the firmware guide was merged into it on 2026-11-29).
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

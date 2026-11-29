@@ -7,38 +7,30 @@ the PC program in [`host/`](../host/README.md). It carries the [fleet layer](../
 so every role image is delivered **over the air** through nRF Cloud and can itself be
 updated again.
 
-The procedure is in the [firmware guide](../docs/guides/firmware-guide.md): **Part 3** builds
-the three role images (do not flash them), **Part 4** puts each board in its role's
-cohort and releases and installs the images through nRF Cloud on boards that already run
-overAir from **Part 2**. This file is the
+Building, flashing and releasing the images, and testing them, are step by step in the
+[ist guide](../docs/guides/ist-guide.md) (section 1 and section 3). This file is the
 reference for the firmware; the guide links here instead of repeating it.
 
-**Status:** version 1.6 (anchor `1.6.1`, hub `1.6.2`, tag `1.6.3`, protocol 4) adds
-target placement: the hub's `guide` command, four guidance LEDs and a mark button on
-the tag ([below](#target-placement-leds-and-the-mark-button-tags)). It builds cleanly for
-all three roles with NCS v3.4.0. **Bench checks have only started**: on 2026-11-26 a hub,
-an anchor and a tag were flashed with 1.6.1 by cable and boot with protocol 4 (test
-guide Part B, in progress); before that the host program's 197 tests against the
-simulated hub were all that had exercised it. What is still to do at the bench is one
-ordered list: [*Bench checklist: target placement*](#bench-checklist-target-placement-not-yet-run).
-The PPK2 measurement of what the LEDs cost while guiding has not been taken either.
-Flash is tight: the tag app image is 179,232 B of its 196,272 B slot (91.32%, RAM
-87.80%) and the hub's is 178,628 B (91.01%) with **RAM at 96.41%**, the least headroom
-in the project. Signed images (`.signed.bin`, 2026-11-26): hub 178,964 B, tag 179,568 B,
-anchor 171,280 B ([`fleet/README.md`, *Flash budget*](../fleet/README.md#flash-budget)).
+**Status:** version 1.7 (anchor `1.7.1`, hub `1.7.2`, tag `1.7.3`, **protocol 5**) adds
+idle sleep: when tracking stops the hub puts the anchors and tags to sleep and wakes them
+before they are used again (`lp idle`, below). It builds for all three roles with NCS
+v3.4.0 and the host's 226 tests pass against the simulated hub; **it has not been run on
+hardware yet** (ist guide D8, HIL plan). Update the hub, anchors and tags together; boards
+with older firmware keep listening and are never put to sleep.
 
-Version 1.7 (anchor `1.7.1`, hub `1.7.2`, tag `1.7.3`) adds idle sleep: when tracking
-stops the hub puts the anchors and tags to sleep, and wakes them before they are used
-again (`lp idle`, below). Update the hub, anchors and tags together for it; boards with
-older firmware keep listening and are not put to sleep.
+Flash is tight. 1.7 app images: tag 182,432 B, hub 180,468 B (**RAM 96.63%**, the least
+headroom in the project), anchor 171,952 B, of the 196,272 B slot
+([`fleet/README.md`, *Flash budget*](../fleet/README.md#flash-budget) has the 1.6 signed
+sizes).
 
-Version 1.5 (anchor `1.5.1`, hub `1.5.2`, tag `1.5.3`) added low power on the anchors
-and tags (`lp`), on top of motion gating, the hub's `heartbeat` command (1.4.0) and the
-roster and `mode` command (1.3.0). The host program needs **1.4.0 or later on the hub,
-the anchors and the tags**, 1.5 for the low power switches and 1.6 for scenes and
-guidance. Update the hub and the tags together for 1.6. Everything up to 1.5 runs on a
-set of five boards (one hub, three anchors, one tag): `scan`, bench and field
-calibration and 2D tracking work with them.
+Earlier versions: 1.6 (`1.6.1`/`.2`/`.3`, protocol 4) added target placement: the hub's
+`guide` command, four guidance LEDs and a mark button on the tag
+([below](#target-placement-leds-and-the-mark-button-tags)); bench checks of it started on
+2026-11-26 (boot, protocol, motion). 1.5 added low power on the anchors and tags (`lp`),
+1.4.0 the hub's `heartbeat`, 1.3.0 the roster and `mode`. The host program needs **1.4.0 or
+later on the hub, the anchors and the tags**, 1.5 for the low power switches, 1.6 for scenes
+and guidance and 1.7 for idle sleep. Up to 1.5, a set of five boards (one hub, three
+anchors, one tag) has run `scan`, bench and field calibration and 2D tracking.
 
 ## Roles
 
@@ -63,7 +55,7 @@ After the first install a board reports its role's type, so it is only offered t
 role's releases, and a hub image is never offered to a tag. Changing a board's role (a
 tag into an anchor, say) means moving it to the new cohort and installing the new role's
 `.signed.bin` once by hand, because a board that reports `ist-tag` is not offered an
-`ist-anchor` release; no cable and no new overAir build (guide Part 4.8 and 4.9).
+`ist-anchor` release; no cable and no new overAir build ([ist guide, 1.6](../docs/guides/ist-guide.md#16-later-releases-role-changes-and-rollback)).
 
 The smallest set is **three boards: one hub, one anchor, one tag**. Every command works
 with it, and more anchors and tags only add data: the calibration and layout solves on
@@ -74,61 +66,16 @@ same role need no configuration. `scan` identifies them, and the hub only works 
 boards it has identified. One anchor gives one dimension, each further anchor one more,
 up to three.
 
-## Building (guide Part 3)
+## Building
 
-The version is in [`VERSION`](VERSION), and each role has its own **patch level**:
-anchor `1`, hub `2`, tag `3` (for example 1.6.1, 1.6.2, 1.6.3). Major and minor are the
-same for all roles of one release. The first-install releases all have Software Type
-`ist`, so they need three different versions; the patch level gives them that, and it
-names the role in nRF Cloud and in `tools\make_nrfcloud_csv.ps1` as well.
-
-All three build configurations read the one `VERSION` file, so set `PATCHLEVEL` for a
-role, **Pristine Build** that role, and repeat for the next. For a new release raise
-`VERSION_MINOR` (never only the patch level): the version must be higher than what every
-board runs (overAir 1.1.0 the first time, the previous release's `.3` after that),
-because nRF Cloud does not offer downgrades. Leave `VERSION_TWEAK` at 0 and
-`EXTRAVERSION` empty.
-
-In VS Code: **APPLICATIONS → dwm1001\_twr → + Add build configuration**, one per role:
-
-| Field | Value |
-| --- | --- |
-| SDK / Toolchain | nRF Connect SDK v3.4.0 / v3.4.0 |
-| Board target | `decawave_dwm1001_dev` |
-| Base configuration files | `prj.conf` |
-| Extra Kconfig fragments, Devicetree overlays | leave empty |
-| Extra CMake arguments | `-DCONFIG_TWR_ROLE_HUB=y`, `-DCONFIG_TWR_ROLE_ANCHOR=y` or `-DCONFIG_TWR_ROLE_TAG=y` |
-| Build directory name | `build_hub`, `build_anchor` or `build_tag` (matching the role; keep the repository path short because of the Windows 259-character path limit) |
-| System build (sysbuild) | **Use sysbuild** |
-
-The build log shows `dwm1001_twr role: hub` (or `anchor`, `tag`). **Do not click Flash.**
-Never add `-DFLEET=OFF` to these configurations, or the boards lose OTA.
-
-Then collect the labelled files at the repository root:
-
-```powershell
-$env:TWR_COLLECT_ONLY=1
-tools\build_twr.cmd
-```
-
-Collect-only reads each image's version from its build folder, so each file carries its
-role's version. Without the first line, `tools\build_twr.cmd` rebuilds all three roles
-from the one `VERSION` file, which gives them all the same patch level; build one role
-at a time instead (`tools\build_twr.cmd tag` after setting `PATCHLEVEL = 3`). Result:
-`dwm1001_twr\dist\ist-anchor-v1.6.1`, `ist-hub-v1.6.2` and `ist-tag-v1.6.3`, each as
-`.signed.bin` (the single payload of that role's nRF Cloud release, whose Software
-Version is the same number) and `.elf` (the symbol file).
-Each image reports its role's Software Type (`ist-hub`, `ist-anchor`, `ist-tag`), but
-nRF Cloud does not read it from the payload: put each file into its own role's release.
-
-Command-line equivalent of one VS Code configuration:
-
-```powershell
-tools\ncs.cmd west build -p always -b decawave_dwm1001_dev --sysbuild -d dwm1001_twr\build_hub dwm1001_twr -- -DCONFIG_TWR_ROLE_HUB=y
-```
-
-If the hub image ever stops fitting its 200 KB slot, drop its Bluetooth link to the PC with
-`-DCONFIG_TWR_HUB_BLE=n` (about 2 KB) and use the USB link.
+Step by step: [ist guide, 1.3](../docs/guides/ist-guide.md#13-build-the-role-images). In
+short: one sysbuild build per role (`-DCONFIG_TWR_ROLE_HUB=y`, `_ANCHOR=y`, `_TAG=y`) from
+the same [`VERSION`](VERSION), whose `PATCHLEVEL` names the role (anchor `1`, hub `2`, tag
+`3`); `tools\build_twr.cmd` with `TWR_COLLECT_ONLY=1` copies them to `dwm1001_twr\dist`
+as `ist-<role>-v<version>.signed.bin` and `.elf`. A new release raises `VERSION_MINOR`.
+Never add `-DFLEET=OFF` to a release build (the board would lose OTA). If the hub image
+ever stops fitting its slot, `-DCONFIG_TWR_HUB_BLE=n` drops its Bluetooth link to the PC
+(about 2 KB); use USB then.
 
 ### Low-power mode (tags and anchors)
 
@@ -204,7 +151,7 @@ is pushing a stage flat onto its mark read the way from the tag's own four LEDs.
 PC works everything out; the board does no floating point and never knows where it is.
 The host side (scenes, record and track mode, `scenes.json`) is in
 [`host/README.md`](../host/README.md#scenes-and-target-placement); this is the firmware's
-half. **None of it has been run on hardware.**
+half. **The LEDs and the button have not been checked on hardware yet** (ist guide B4, Part E).
 
 `CONFIG_TWR_GUIDE` (the LEDs and `uwb guide`) and `CONFIG_TWR_GUIDE_MARK_BUTTON` (the
 button) are on by default for tags and not built into the hub or anchors. A tag built
@@ -227,7 +174,7 @@ P0.22 and P0.31. The host lights at most one LED of each pair:
 | `led3` | P0.31 | blue | push stage left (+y) | `0x40`, `0xc0` |
 
 The colours and which physical LED (D9 to D12) each alias drives are what the Zephyr
-aliases say; **neither has been checked on a board** (first item of the bench checklist).
+aliases say; **neither has been checked on a board** (ist guide, test B4).
 An axis that is within tolerance has its LED dark, so both pairs dark is "on the mark".
 
 | Pattern | What it looks like | Byte |
@@ -300,7 +247,7 @@ prints `@L guide <n>`.
 
 **Mounting.** Two of the four LEDs are red, so the pairs are told apart by their
 position in the column, not by colour. A tag must carry a physical index mark on its
-enclosure's upstage end: see [*Mounting a tag*](../docs/guides/firmware-guide.md#mounting-a-tag-the-index-mark).
+enclosure's upstage end: see [*Mount a tag*](../docs/guides/ist-guide.md#211-mount-a-tag-the-index-mark).
 
 ### Board layer
 
@@ -313,23 +260,21 @@ overlay with the alias; the node needs `reset-gpios`, and `int-gpios` (the IRQ l
 the radio thread sleep instead of polling. Its fleet partitions come from the fleet layer's
 own board layer (`fleet/boards/`).
 
-## Checking a board (guide Part 4.7)
+## Checking a board
 
-After the update the board advertises as `ist-hub`, `ist-anchor` or `ist-tag`. On the
-serial console (115200 8N1) the boot banner shows the role and version, followed by the
-identity line once the DW1000 is up:
+After the update the board advertises as `ist-hub`, `ist-anchor` or `ist-tag`. The boot
+banner and the identity line (115200 8N1):
 
 ```text
-*** ist hub v1.6.2 ***
-@I 6b36 1dd877a33515cdf3 40584058 16445 1500 20261116 hub 4
+*** ist hub v1.7.2 ***
+@I 6b36 1dd877a33515cdf3 40584058 16445 1500 20261116 hub 5
 ```
 
-The `@I` fields are: UWB address, hardware ID (the nRF Cloud device serial), factory
-antenna-delay word from the DW1000 OTP, antenna delay in use, reply delay (UWB µs, the
-first response slot), calibration ID (0 = not calibrated; here the bench calibration of
-2026-11-16), role, protocol version (4 since 1.6, 3 in 1.5). `uwb id` prints the line
-again; `fleet_info` prints `software: ist-hub 1.6.2` (an anchor `ist-anchor 1.6.1`, a tag
-`ist-tag 1.6.3`).
+`@I` fields: UWB address, hardware ID (the nRF Cloud device serial), factory antenna-delay
+word (DW1000 OTP), antenna delay in use, reply delay (UWB µs, the first response slot),
+calibration ID (0 = not calibrated; here the bench calibration of 2026-11-16), role,
+protocol version (5 since 1.7, 4 in 1.6, 3 in 1.5). `uwb id` prints it again; `fleet_info`
+prints `software: ist-hub 1.7.2`.
 
 ## How a measurement works
 
@@ -431,128 +376,16 @@ On every board, `cal show`, `cal set <delay> [id]` and `cal clear` show and chan
 stored calibration, and the `fleet_*` commands are unchanged. Anchors and tags also have
 `uwb id`, and with low power `uwb lp`, `uwb sleeptest` and `uwb idle off`; tags have `motion` and `uwb guide <byte>`.
 
-## Testing with three boards
+## Testing
 
-1. Install the role images (guide Part 4) and power all three boards. Only the hub needs
-   to be connected to the PC (USB, or Bluetooth in range); the others only need power.
-2. Lay them along a tape measure in a zig-zag with clear line of sight, for example hub at 0 m, anchor at 1 m and 0.5 m to the left of the tape, tag at 2 m (layout and distances: [`host/README.md`, bench](../host/README.md#bench)). With one anchor the result is a position along the hub-anchor line; each further anchor adds a dimension, up to three. Leave `--ble` out to use USB; `host\build\istcal.exe --ble console` runs the steps on one connection. The hub, anchors and tags need dwm1001\_twr 1.4.0 or later (1.5 for low power).
-3. Run the steps (details in [`host/README.md`](../host/README.md)):
-
-```powershell
-host\build\istcal.exe --ble scan
-host\build\istcal.exe --ble track --seconds 20
-host\build\istcal.exe --ble bench --pos hub=0 --pos anchor=1,0.5 --pos tag=2
-host\build\istcal.exe --ble field
-host\build\istcal.exe --ble track --cal both
-```
-
-The whole flow can be rehearsed with no boards: `host\build\istcal.exe --sim 1,1 all --pos hub=0 --pos anchor=1,0.5 --pos tag=2`.
-
-With one hub, three anchors and one tag on a floor (2D), the field step needs the axes:
-`field --x-anchor anchor1 --y-anchor anchor2` (add `--side -1` if the y anchor is to the
-right, seen from the hub facing the x anchor). This set-up has been run on hardware.
-
-### Bench checklist: target placement (not yet run)
-
-Started on 2026-11-26: the [test guide](../docs/testing/test-guide.md) walks these items
-in Parts B, C, E and G, and its results go to `docs/testing/results/`. It is one ordered
-session at the bench with a tag, the hub, an anchor, the PC and a stopwatch. Tick each
-as it is done and write the result beside it; the answers to items 2 and 3 go into the
-LED table of [the design](../docs/target-placement/target-placement-design.md).
-Items 1 to 10 need only a tag on 1.6. From item 11 on the hub must run 1.6 as well, so
-decide first which board is going to be the hub for the session.
-
-*A tag alone, on its serial console (`uwb guide <byte>`):*
-
-1. [ ] Boot: every LED is dark until something is sent.
-2. [ ] **Which physical LED each alias drives.** Send `0x01`, `0x04`, `0x10`, `0x40` in
-   turn (`led0` to `led3` far). Write down which of D9 to D12 lights each time, its
-   colour, and its place in the column. The legend depends on this and has not been
-   printed; do not print it before this is done.
-3. [ ] Which end of the column the enclosure's index mark belongs at, given that answer
-   (see *Mounting a tag* in the guide).
-4. [ ] `0x01`, `0x02`, `0x03` on one LED: far 400 ms, medium 1 s, near 2 s, each a
-   smooth fade up and down. Are the three readable as three speeds at arm's length in a
-   dark room? If not, the `PERIOD_*` values in `src/leds.c` are the knob. `uwb bright 20`
-   dims the pulse, `uwb bright` shows the setting.
-5. [ ] `0x30` lights `led2` near (slow); `0x0f` lights both of the first pair (never produced
-   by the host).
-6. [ ] `0xff`: all four LEDs pulse together in step, a short pip once a second.
-7. [ ] **Medium and the lost-fix pip tellable apart through one visible LED**: cover
-   three, compare `0x02` (a fade) with `0xff` (a hard pip, mostly dark).
-8. [ ] `0x00`: every LED fully off (they are active-low).
-9. [ ] `0xfe`: one green flash of about 100 ms. Sending `uwb guide 0xfe` again does
-   **not** flash again. `0x01` then `0xfe` resumes the far (quick) red pulse afterwards;
-   `0xfe`, another byte, then `0xfe` again flashes again.
-10. [ ] A byte sent by hand stays lit with no host (no dark timeout), and `uwb guide 0`
-    clears it.
-
-*With the hub and the PC, tracking (`istcal --ble track --scene NAME`, a scene with a
-mark for the tag):*
-
-11. [ ] The LEDs follow the bytes as the tag is walked towards its mark, within one poll
-    of each change, and go dark on the mark and stay dark.
-12. [ ] **The 2.5 s dark timeout.** The 2.5 s runs from the last byte the tag
-    *received*. Kill the host (or its Bluetooth link) while the LEDs are lit with a
-    steady pattern, then again while they show the `0xff` pip. The hub keeps re-sending
-    its cached byte for up to 2 s after the host's last line, so by the stopwatch from the
-    moment the host stopped, pass is **dark between 2.5 s and about 4.5 s**, and stays
-    dark; dark sooner than 2.5 s, or still lit at 5 s, is a fail. Switch the hub off
-    mid-run: the tag goes dark after two missed polls or 2.5 s, whichever is first
-    (within 3 s of the hub going off). This item needs the host running, so run it as its
-    own `track`, not in the host-free session of item 14.
-13. [ ] After `stop` and a new `track`: no LED output until the host sends guidance
-    again.
-14. [ ] **Guidance on a 1 s poll (this is why the dark timeout is 2.5 s).** Run this
-    one **without the host**. The host ungates any tag that has a mark and is off it, and
-    while it tracks it re-sends `motion` to match `devices.json` about every second, so a
-    gated, still tag with guidance cannot be produced from a `track` run by `istcal`.
-    (Nor can it be typed to a running `istcal`: `track` has no prompt while it runs.) With
-    `istcal` not running, so that nothing holds the hub's port, open a serial terminal on
-    the hub's own USB port (115200 8N1) and type, each with the `uwb ` prefix; `<addr>` is
-    the tag's 4-hex-digit short address, as `scan` prints it in `@N`:
-    1. `uwb scan`, to identify the boards.
-    2. `uwb motion <addr> on`. The hub answers `@X <addr> gating 1`; `@X <addr> missing`
-       means that tag has no accelerometer and the check cannot be run. Gating is only
-       accepted like this outside a session, so it comes before step 3, and nothing now
-       undoes it.
-    3. `uwb mode track`. Keep the tag still, so it drops to one poll a second (after about
-       2 s without motion).
-    4. `uwb guide <addr> 03`, then again about once a second, never more than 1.5 s apart.
-       (The hub keeps a byte for 2 s, so 2 s apart is the cliff itself, with no margin for
-       a human typing.)
-    The LEDs must stay lit with no drop-out between polls. Repeat with tag low power off
-    (`uwb lp tags off` before step 3) and on. `uwb mode idle` ends it and turns gating off.
-15. [ ] Several minutes of a steady byte at 1 s polls: no momentary dark glitches.
-16. [ ] **No LED flicker under sustained traffic on a full roster** (eight tags). The
-    host's keepalive is 1 s against the hub's 2 s window, so one lost line is tolerated
-    and two in a row blink a tag dark. Also watch for stack or heap complaints on the
-    hub console during a long `track`.
-17. [ ] Hub command errors: `guide 1 -1`, `guide 1 +f` and `guide 1 zz` each answer
-    `@E guide: bad arguments`; so does a valid address of the hub or an anchor; an
-    address the last scan did not find answers `@E <addr> not identified: scan first`.
-
-*The button (record mode: `track --record`):*
-
-18. [ ] **One press gives exactly one `@X <addr> mark 1`** at the PC and exactly one
-    mark recorded, and the tag then flashes green once.
-19. [ ] A long press (hold 5 s, then 10 s) and a rapid bouncing press: one report each,
-    and the tag still sleeps and polls normally after release.
-20. [ ] Two presses more than 10 s apart while tracking: two reports.
-21. [ ] **A press while idle, then a 15 s wait, then `track`: nothing is reported.**
-    Also press while idle and start `track` within 10 s: nothing (the latch is cleared at
-    session start).
-22. [ ] A press made while the tag cannot poll (radio off or hub away) is not reported
-    after the 10 s are up.
-23. [ ] The same press in track mode (no `--record`): the console says the press was
-    ignored, nothing is recorded, the tag does not flash.
-
-*Outstanding, needs the PPK2 rig ([`docs/hil/closed-loop-hil-plan.md`](../docs/hil/closed-loop-hil-plan.md)):*
-
-24. [ ] The tag's current while guiding (worst case: both pairs lit at the fast rate)
-    against the same tag on its mark with the LEDs dark. **This has not been measured and
-    no number is claimed.** While any pattern is lit the 50 ms LED timer also keeps the
-    CPU from sleeping; the timer stops when the LEDs go dark.
+Every test, from the simulator to the full system, is in the
+[ist guide, section 3](../docs/guides/ist-guide.md#3-test-procedures): one board on its
+console (Part B, including the tag's LEDs by hand), the hub's raw commands (Part C), the PC
+program against the boards (Part D), scenes, guidance and the mark button (Part E). Power
+measurements (including what the LEDs cost while guiding) are in the
+[HIL plan](../docs/hil/closed-loop-hil-plan.md). The smallest set is one hub, one anchor and
+one tag; `host\build\istcal.exe --sim 1,1 all --pos hub=0 --pos anchor=1,0.5 --pos tag=2`
+rehearses the flow with no boards.
 
 ## Implementation notes
 
@@ -578,7 +411,7 @@ mark for the tag):*
   `src/uwb_node` (the exchange engine, the anchor/tag loop, tag deep sleep and the
   anchors' receive-window schedule), `src/hub` (command set, scheduling, low power,
   output queue), `src/hub_ble` (the Nordic UART service link), `src/motion` (the tag's
-  LIS2DH12 set-up, `moving` state, gating flag and Saleae markers), `src/leds` (the tag's four guidance LEDs on one 50 ms timer), `src/mark_button` (the
+  LIS2DH12 set-up, `moving` state, gating flag and Saleae markers), `src/leds` (the tag's four guidance LEDs on one 20 ms timer), `src/mark_button` (the
   tag's button and its 10 s latch), `src/dw_port` (SPI, reset
   and IRQ port for the vendored driver). Every function is described at its declaration.
 - Antenna delay: a board uses its stored calibration, or the nominal 16436 without one.
@@ -600,10 +433,10 @@ mark for the tag):*
 | File | Purpose |
 | --- | --- |
 | `CMakeLists.txt` | Picks the role and its Software Type (`ist-<role>`), checks the `uwb0` alias, pulls in `../fleet/fleet.cmake` |
-| `Kconfig` | Role choice, role name, Bluetooth name, hub Bluetooth link, default timing and tracking period, low power (`TWR_LOW_POWER`, `TWR_LP_DW_SLEEP`, `TWR_LP_ANCHOR_SYNC`, `FLEET_BT_SLOW_ADV`), motion detection (`TWR_MOTION_*`), target placement (`TWR_GUIDE`: the LEDs and `uwb guide`; `TWR_GUIDE_PWM`, `TWR_GUIDE_BRIGHTNESS`: fading pulses and `uwb bright`; `TWR_GUIDE_MARK_BUTTON`: the mark button; both default on for tags) |
+| `Kconfig` | Role choice, role name, Bluetooth name, hub Bluetooth link, default timing and tracking period, low power (`TWR_LOW_POWER`, `TWR_LP_DW_SLEEP`, `TWR_LP_ANCHOR_SYNC`, `TWR_LP_IDLE_SLEEP`, `FLEET_BT_SLOW_ADV`), motion detection (`TWR_MOTION_*`), target placement (`TWR_GUIDE`: the LEDs and `uwb guide`; `TWR_GUIDE_PWM`, `TWR_GUIDE_BRIGHTNESS`: fading pulses and `uwb bright`; `TWR_GUIDE_MARK_BUTTON`: the mark button; both default on for tags) |
 | `prj.conf` | App settings: GPIO, SPI, console, shell, stack size, hardware ID |
 | `sysbuild.conf` | Builds MCUboot as well, with the same layout and key as overAir |
-| `VERSION` | Image version: boot banner, MCUboot header, nRF Cloud Software Version. `PATCHLEVEL` is the role: 1 anchor, 2 hub, 3 tag |
+| `VERSION` | Image version: boot banner, MCUboot header, nRF Cloud Software Version. `PATCHLEVEL` is the role: 1 anchor, 2 hub, 3 tag (0 matches no role: set it before each build) |
 | `boards/decawave_dwm1001_dev.overlay` | Board layer: the `uwb0` and `accel0` aliases, Zephyr's DW1000 driver off, LIS2DH12 any-motion on INT1, the Saleae marker pins |
 | `src/` | See *Implementation notes*; `leds.c`, `mark_button.c` are the tag's guidance LEDs and button |
 | `vendor/decadriver/` | Decawave DW1000 driver (unchanged) |
