@@ -34,7 +34,6 @@ struct Args {
     double tag_z = 0.0;
     bool no_ekf = false;
     double every = 1.0;
-    double average = 1.0;  // track: seconds of fixes averaged into each shown position (0: none)
     bool push = false;
     bool fixed_only = false;
     bool tags_on_line = false;

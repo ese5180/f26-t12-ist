@@ -38,22 +38,6 @@ V get_or(const M& m, const K& k, V dflt) {
 
 double dist(const Vec3& a, const Vec3& b) { return norm(sub(a, b)); }
 
-Vec3 PositionAverage::add(double t, const Vec3& pos) {
-    if (!(window_ > 0)) return pos;
-    // Older than the window, or from a clock that went backwards (a new run): gone.
-    std::erase_if(samples_, [&](const auto& s) { return s.first <= t - window_ || s.first > t; });
-    auto mean = [&] {
-        Vec3 m{0, 0, 0};
-        for (auto& [ts, p] : samples_)
-            for (int i = 0; i < 3; ++i) m[i] += p[i];
-        for (auto& c : m) c /= static_cast<double>(samples_.size());
-        return m;
-    };
-    if (!samples_.empty() && dist(mean(), pos) > AVERAGE_JUMP_M) samples_.clear();
-    samples_.emplace_back(t, pos);
-    return mean();
-}
-
 // --------------------------------------------------------------------------
 // Small dense linear algebra
 // --------------------------------------------------------------------------

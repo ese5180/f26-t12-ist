@@ -1755,13 +1755,6 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
     if (dim)
         for (auto& v : variants)
             for (auto t : tags) trackers[v].emplace(t->addr, Tracker(dim, args.tag_z, !args.no_ekf, plane_of(v)));
-    // What the window, the console, the LEDs and a captured mark see: each
-    // fix averaged over --average seconds, because a still tag's fixes jitter
-    // by centimetres. track.csv and the returned rows keep every fix as it came.
-    std::map<std::string, std::map<int, PositionAverage>> averages;
-    if (dim)
-        for (auto& v : variants)
-            for (auto t : tags) averages[v].emplace(t->addr, PositionAverage(args.average));
     s.last_fix.clear();
     s.marked_left.clear();
     s.run_capture_requests();  // a press left from before this run is refused now, not written into it
@@ -1972,9 +1965,6 @@ std::vector<TrackRow> cmd_track(Session& s, const Args& args) {
             rows.push_back(row);
             f << std::format("{:.3f},{},{},{},{:.3f},{:.3f},{:.3f},{},{:.3f},{:.3f},{}\r\n", row.t, row.cycle, row.tag,
                              row.cal, row.pos[0], row.pos[1], row.pos[2], row.ranges, row.rms, row.off, row.method);
-            // A fix with no range accepted is only the filter's guess (untrusted, so the
-            // LEDs show "lost"): shown as it is and kept out of the average.
-            if (got->n > 0) got->pos = averages[v].at(tag).add(t_now, got->pos);
             est.emplace_back(v, *got);
         }
         for (auto& [v, e] : est) {

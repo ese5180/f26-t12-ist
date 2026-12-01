@@ -164,10 +164,6 @@ std::vector<Cmd> build_commands() {
                   flag("--no-ekf", &Args::no_ekf, "independent fixes, no filter"),
                   float_opt("--every", &Args::every, "EVERY",
                             "seconds between printed positions per tag (default 1; 0: all)"),
-                  float_opt("--average", &Args::average, "SECONDS",
-                            "average each tag's position over this many seconds before it is shown, "
-                            "steers the LEDs or is captured as a mark (default 1; 0: every fix as it "
-                            "comes; track.csv always has every fix)"),
                   flag("--push", &Args::push, "send each tag its position (reported to nRF Cloud)"),
                   {{"--anchor-lp"}, Kind::Value, "{on,off}",
                    "anchor low power: anchors receive only in the tag slots the hub schedules (hub default: on)",

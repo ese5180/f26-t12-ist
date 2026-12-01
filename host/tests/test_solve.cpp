@@ -512,45 +512,6 @@ TEST(plane_three_flat_anchors_with_range_noise) {
     }
 }
 
-TEST(average_window_zero_passes_positions_through) {
-    PositionAverage a(0.0);
-    CHECK(a.add(0.0, v3({1, 2})) == v3({1, 2}));
-    CHECK(a.add(0.1, v3({1.2, 2})) == v3({1.2, 2}) && a.size() == 0);
-}
-
-TEST(average_is_the_mean_of_the_last_window) {
-    PositionAverage a(0.25);
-    CHECK(a.add(0.0, v3({0.0})) == v3({0.0}));
-    CHECK(std::abs(a.add(0.1, v3({0.1}))[0] - 0.05) < 1e-12);
-    CHECK(std::abs(a.add(0.2, v3({0.2}))[0] - 0.1) < 1e-12);
-    // t = 0.0 is now a full window old and drops out: (0.1 + 0.2 + 0.3) / 3.
-    CHECK(std::abs(a.add(0.3, v3({0.3}))[0] - 0.2) < 1e-12 && a.size() == 3);
-    // A gap longer than the window leaves only the new fix.
-    CHECK(a.add(2.0, v3({0.31})) == v3({0.31}) && a.size() == 1);
-}
-
-TEST(average_starts_over_after_a_jump) {
-    PositionAverage a(1.0);
-    for (int i = 0; i < 5; ++i) a.add(i * 0.1, v3({1, 1}));
-    CHECK(a.add(0.5, v3({2, 1})) == v3({2, 1}) && a.size() == 1);
-    // A clock that went backwards (a new run) is a fresh start too.
-    CHECK(a.add(0.0, v3({2, 2})) == v3({2, 2}) && a.size() == 1);
-}
-
-TEST(average_steadies_a_still_tag) {
-    Rng rng(7);
-    PositionAverage a(1.0);
-    double raw = 0, avg = 0;
-    for (int i = 0; i < 400; ++i) {
-        Vec3 p = v3({1 + rng.gauss(0, 0.03), 2 + rng.gauss(0, 0.03)});
-        Vec3 m = a.add(i * 0.1, p);
-        if (i < 10) continue;  // the first window is still filling
-        raw = std::max(raw, std::hypot(p[0] - 1, p[1] - 2));
-        avg = std::max(avg, std::hypot(m[0] - 1, m[1] - 2));
-    }
-    CHECK_MSG(avg < raw / 2.5, std::format("worst raw {:.3f} m, averaged {:.3f} m", raw, avg));
-}
-
 // A range between boards 1 and 2 whose receive power is `nlos` dB above its
 // first-path power (NaN: no diagnostics, as in an older file).
 Range range_12(double m, double nlos) {

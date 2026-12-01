@@ -119,7 +119,7 @@ host\build.cmd test
    `cmake -S host -B host\build -G Ninja -DIST_IMGUI_DIR=C:\src\imgui`.
 3. It builds `host\build\istcal.exe`, `host\build\istgui.exe` and
    `host\build\ist_tests.exe`, then (with `test`) runs the tests, which include
-   the window's controller against the simulator. Expect `226 passed, 0 failed`.
+   the window's controller against the simulator. Expect `222 passed, 0 failed`.
 
 Later runs only rebuild what changed. To start over, delete `host\build\`.
 `-DIST_GUI=OFF` builds only the terminal program.
@@ -385,10 +385,7 @@ How a position is computed:
   range against its prediction, so a blocked path (which reads long) is rejected.
   `--no-ekf` gives independent fixes.
 - The position shown (console and window), the one the LEDs steer by and the one a
-  mark captures is the mean of the last second of fixes, so a tag standing still does
-  not jitter by centimetres. It trails a moving tag by about half the window.
-  `--average 0.5` shortens the window, `--average 0` turns it off. A jump of more than
-  0.5 m starts the average over, and `track.csv` always has every fix as it came.
+  mark captures is each cycle's fix as it comes, the same as in `track.csv`.
 
 Other options: `--tags tag1 tag2` tracks only those; `--push` sends each tag its
 position, which it reports to nRF Cloud; `--dim` forces fewer dimensions;

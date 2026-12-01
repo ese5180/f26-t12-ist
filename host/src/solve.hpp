@@ -142,29 +142,6 @@ bool level_plane(const std::vector<Vec3>& boards, double tol = 0.02);
 std::optional<Fix> fix_plane(const std::vector<Vec3>& anchors, const std::vector<double>& ranges,
                              std::optional<Vec3> prev = std::nullopt);
 
-// A jump this large (metres) from the running mean is not jitter: the filter
-// re-seeded, or the tag was picked up and moved. The average starts over there
-// instead of dragging the old position along for a whole window.
-constexpr double AVERAGE_JUMP_M = 0.5;
-
-// Moving average of one tag's positions over the last `window` seconds, so a
-// tag that stands still, or moves slowly, does not jitter about with the
-// ranging noise. The cost is lag: at 10 Hz a 1 s window averages 10 fixes and
-// trails a tag moving at v by about v/2. window <= 0 passes positions through.
-class PositionAverage {
-public:
-    explicit PositionAverage(double window_s) : window_(window_s) {}
-    // Add the position at time t (seconds, non-decreasing) and return the mean
-    // of every position from the last `window` seconds, this one included.
-    Vec3 add(double t, const Vec3& pos);
-    void reset() { samples_.clear(); }
-    size_t size() const { return samples_.size(); }
-
-private:
-    double window_;
-    std::vector<std::pair<double, Vec3>> samples_;  // oldest first; a window holds a handful
-};
-
 // Constant-velocity Kalman filter in 1, 2 or 3 dimensions.
 class Ekf {
 public:
