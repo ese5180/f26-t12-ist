@@ -1,204 +1,220 @@
 /*
- * Adapted from https://github.com/foldedtoad/dwm1001/tree/master
- * Examples 05a and 05b
-*/
+ * ist ranging firmware for the DWM1001-DEV: one image per
+ * role (hub, anchor, tag), with the shared fleet layer for Bluetooth OTA and
+ * nRF Cloud (Memfault) reporting.
+ *
+ * Every board runs one radio-owning thread (this one). The hub runs the
+ * exchanges the PC asks for and forwards their raw results (hub.c);
+ * anchors and tags answer the hub and each other (uwb_node.c). All
+ * calibration and position math runs on the PC (host/: istcal, istgui).
+ *
+ * The ranging exchange adapts https://github.com/foldedtoad/dwm1001
+ * examples 05a and 05b.
+ */
 #include <errno.h>
-#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+#include <zephyr/app_version.h>
 #include <zephyr/kernel.h>
-#include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/printk.h>
-#include "deca_device_api.h"
-#include "deca_regs.h"
-#include "dw_port.h"
+#ifdef CONFIG_SHELL
+#include <zephyr/shell/shell.h>
+#endif
+#include "fleet_management.h"
+#ifdef CONFIG_TWR_GUIDE
+#include "leds.h"
+#endif
+#include "mark_button.h"
+#include "motion.h"
+#include "uwb_node.h"
+#include "uwb_radio.h"
+#if defined(CONFIG_TWR_ROLE_HUB)
+#include "hub.h"
+#endif
 
-#define ANT_DELAY 16436
-#define REPLY_UUS 6000ULL
-#define UUS_TO_DTU 65536ULL
-#define RX_EVENTS (SYS_STATUS_RXFCG | SYS_STATUS_ALL_RX_TO | SYS_STATUS_ALL_RX_ERR)
-#define CLEAR_EVENTS (RX_EVENTS | SYS_STATUS_TXFRS)
-#define POLL_LEN 12
-#define RESP_LEN 15
-#define FINAL_LEN 24
-
-static dwt_config_t phy = {
-    .chan = 5, .prf = DWT_PRF_64M, .txPreambLength = DWT_PLEN_128,
-    .rxPAC = DWT_PAC8, .txCode = 9, .rxCode = 9, .nsSFD = 0,
-    .dataRate = DWT_BR_6M8, .phrMode = DWT_PHRMODE_STD, .sfdTO = 129,
-};
-/* Nominal channel 5 / PRF64 smart-power settings; not per-board calibrated. */
-static dwt_txconfig_t txrf = { .PGdly = 0xc0, .power = 0x25456585UL };
-static uint8_t poll_msg[POLL_LEN] =
-    {0x41,0x88,0,0xca,0xde,'W','A','V','E',0x21,0,0};
-static uint8_t resp_msg[RESP_LEN] =
-    {0x41,0x88,0,0xca,0xde,'V','E','W','A',0x10,0x02,0,0,0,0};
-static uint8_t final_msg[FINAL_LEN] =
-    {0x41,0x88,0,0xca,0xde,'W','A','V','E',0x23};
-
-static uint64_t timestamp(int tx)
-{
-    uint8_t b[5];
-    uint64_t t = 0;
-    if (tx) { dwt_readtxtimestamp(b); } else { dwt_readrxtimestamp(b); }
-    for (int i = 4; i >= 0; --i) { t = (t << 8) | b[i]; }
-    return t;
-}
-
-static void recover(void)
-{
-    dwt_forcetrxoff();
-    dwt_write32bitreg(SYS_STATUS_ID, CLEAR_EVENTS);
-    dwt_rxreset();
-}
-
-static int wait_event(uint32_t mask, int timeout_ms, uint32_t *status)
-{
-    int64_t deadline = k_uptime_get() + timeout_ms;
-    do {
-        *status = (uint32_t)dwt_read32bitreg(SYS_STATUS_ID);
-        if (*status & mask) { return 0; }
-        k_busy_wait(100);
-    } while (k_uptime_get() < deadline);
-    return -ETIMEDOUT;
-}
-
-/* Match exact frame length, PAN, addresses, function, and optionally sequence.
- * Exclude FCS: DW1000 already verified it before setting RXFCG. */
-static int receive(uint8_t *out, const uint8_t *expected, size_t len,
-                   int sequence, int timeout_ms)
-{
-    uint32_t status;
-    int rc = wait_event(RX_EVENTS, timeout_ms, &status);
-    if (rc) { return rc; }
-    if (!(status & SYS_STATUS_RXFCG)) { return -EIO; }
-    uint32_t n = dwt_read32bitreg(RX_FINFO_ID) & RX_FINFO_RXFLEN_MASK;
-    if (n != len) { return -EBADMSG; }
-    dwt_readrxdata(out, (uint16)len, 0);
-    dwt_write32bitreg(SYS_STATUS_ID, SYS_STATUS_RXFCG | SYS_STATUS_TXFRS);
-    if (memcmp(out, expected, 2) || memcmp(out + 3, expected + 3, 7)) {
-        return -EBADMSG;
-    }
-    if (sequence >= 0 && out[2] != (uint8_t)sequence) { return -EBADMSG; }
-    return 0;
-}
-
-static int send(uint8_t *frame, size_t len, uint8_t sequence, uint8_t mode)
-{
-    frame[2] = sequence;
-    dwt_write32bitreg(SYS_STATUS_ID, SYS_STATUS_TXFRS);
-    if (dwt_writetxdata((uint16)len, frame, 0) != DWT_SUCCESS) { return -EINVAL; }
-    dwt_writetxfctrl((uint16)len, 0, 1);
-    return dwt_starttx(mode) == DWT_SUCCESS ? 0 : -ETIME;
-}
-
-#if TWR_INITIATOR
-static int exchange(uint8_t seq)
-{
-    uint8_t received[RESP_LEN];
-    uint32_t status;
-    recover();
-    dwt_setrxaftertxdelay(300);
-    dwt_setrxtimeout(15000);
-    int rc = send(poll_msg, POLL_LEN, seq,
-                  DWT_START_TX_IMMEDIATE | DWT_RESPONSE_EXPECTED);
-    if (rc) { return rc; }
-    rc = receive(received, resp_msg, RESP_LEN, seq, 40);
-    if (rc) { return rc; }
-
-    uint64_t poll_tx = timestamp(1);
-    uint64_t resp_rx = timestamp(0);
-    uint32_t scheduled = (uint32_t)((resp_rx + REPLY_UUS * UUS_TO_DTU) >> 8);
-    dwt_setdelayedtrxtime(scheduled);
-    uint64_t final_tx = ((uint64_t)(scheduled & 0xfffffffeUL) << 8) + ANT_DELAY;
-    sys_put_le32((uint32_t)poll_tx, final_msg + 10);
-    sys_put_le32((uint32_t)resp_rx, final_msg + 14);
-    sys_put_le32((uint32_t)final_tx, final_msg + 18);
-    rc = send(final_msg, FINAL_LEN, seq, DWT_START_TX_DELAYED);
-    if (rc) { return rc; }
-    return wait_event(SYS_STATUS_TXFRS, 30, &status);
-}
+#if defined(CONFIG_TWR_ROLE_HUB)
+#define ROLE UWB_ROLE_HUB
+#elif defined(CONFIG_TWR_ROLE_ANCHOR)
+#define ROLE UWB_ROLE_ANCHOR
 #else
-static int exchange(void)
-{
-    uint8_t received[FINAL_LEN];
-    recover();
-    dwt_setrxtimeout(0);
-    int rc = dwt_rxenable(DWT_START_RX_IMMEDIATE);
-    if (rc != DWT_SUCCESS) { return -EIO; }
-    rc = receive(received, poll_msg, POLL_LEN, -1, 1000);
-    if (rc) { return rc; }
-    uint8_t seq = received[2];
-    uint64_t poll_rx = timestamp(0);
-    uint32_t scheduled = (uint32_t)((poll_rx + REPLY_UUS * UUS_TO_DTU) >> 8);
-    dwt_setdelayedtrxtime(scheduled);
-    dwt_setrxaftertxdelay(300);
-    dwt_setrxtimeout(15000);
-    rc = send(resp_msg, RESP_LEN, seq,
-              DWT_START_TX_DELAYED | DWT_RESPONSE_EXPECTED);
-    if (rc) { printk("Late response TX\n"); return rc; }
-    rc = receive(received, final_msg, FINAL_LEN, seq, 40);
-    if (rc) { printk("Final missing/invalid: %d\n", rc); return rc; }
+#define ROLE UWB_ROLE_TAG
+#endif
 
-    uint32_t resp_tx = (uint32_t)timestamp(1);
-    uint32_t final_rx = (uint32_t)timestamp(0);
-    uint32_t poll_tx = sys_get_le32(received + 10);
-    uint32_t resp_rx = sys_get_le32(received + 14);
-    uint32_t final_tx = sys_get_le32(received + 18);
-    /* Cast each subtraction BEFORE conversion to double: modulo-2^32
-     * arithmetic handles timestamp wrap (intervals must be <67 ms). */
-    double ra = (uint32_t)(resp_rx - poll_tx);
-    double rb = (uint32_t)(final_rx - resp_tx);
-    double da = (uint32_t)(final_tx - resp_rx);
-    double db = (uint32_t)(resp_tx - (uint32_t)poll_rx);
-    double denominator = ra + rb + da + db;
-    if (denominator <= 0) { return -ERANGE; }
-    double tof = (ra * rb - da * db) / denominator;
-    double meters = tof * DWT_TIME_UNITS * 299702547.0;
-    /* Guard conversion and reject impossible bench-test results. */
-    if (!(meters > -100.0 && meters < 1000.0)) { return -ERANGE; }
-    int32_t mm = (int32_t)(meters * 1000.0 + (meters >= 0 ? 0.5 : -0.5));
-    uint32_t magnitude = mm < 0 ? (uint32_t)-mm : (uint32_t)mm;
-    printk("seq=%u distance=%s%u.%03u m\n", seq, mm < 0 ? "-" : "",
-           (unsigned int)(magnitude / 1000), (unsigned int)(magnitude % 1000));
-    return 0;
+static volatile bool radio_ready;
+
+int main(void)
+{
+	printk("\n*** ist " CONFIG_TWR_ROLE_NAME " v" APP_VERSION_STRING " ***\n");
+	/* Start OTA/diagnostics first so a board whose DW1000 fails to come up
+	 * can still be updated and still uploads its reboot reason.
+	 */
+	fleet_set_power_source(ROLE == UWB_ROLE_TAG ? FLEET_POWER_BATTERY : FLEET_POWER_EXTERNAL);
+	fleet_set_tracking_active(false);
+	fleet_bt_start();
+	/* Tags: LIS2DH12 motion detection (@X ok / @X missing). A missing
+	 * sensor does not stop ranging.
+	 */
+	motion_init();
+	mark_init();
+#ifdef CONFIG_TWR_GUIDE
+	leds_init();
+	leds_off(); /* dark at boot, until the hub sends a guidance byte */
+#endif
+
+	int rc = uwb_radio_init(ROLE);
+
+	if (rc) {
+		printk("UWB unavailable (%d); Bluetooth OTA still works\n", rc);
+		return 0;
+	}
+	radio_ready = true;
+#if defined(CONFIG_TWR_ROLE_HUB)
+	hub_run();
+#else
+	node_run();
+#endif
+	return 0;
+}
+
+#if defined(CONFIG_SHELL) && !defined(CONFIG_TWR_ROLE_HUB)
+/* Shell `uwb id` on anchors and tags: the boot banner and @I line again, for
+ * a terminal opened after boot. (On the hub, `uwb` takes the full command
+ * set; see hub.c.)
+ */
+static int cmd_uwb_id(const struct shell *sh, size_t argc, char **argv)
+{
+	char line[96];
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	shell_print(sh, "*** ist " CONFIG_TWR_ROLE_NAME " v" APP_VERSION_STRING " ***");
+	if (!radio_ready) {
+		shell_error(sh, "DW1000 not initialised");
+		return -ENODEV;
+	}
+	(void)node_identity(line, sizeof(line));
+	shell_print(sh, "%s", line);
+	return 0;
+}
+
+#if defined(CONFIG_TWR_LP_DW_SLEEP)
+/* `uwb lp`: low-power counters. @L lp <sleeps> <wake_fail> <wake_us_last>
+ * <wake_us_max> <asleep_ms> <uptime_ms>, and on anchors @L async (below)
+ */
+static int cmd_uwb_lp(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	shell_print(sh, "@L lp %u %u %u %u %llu %lld", (unsigned int)uwb_lp.sleeps,
+		    (unsigned int)uwb_lp.wake_fail, (unsigned int)uwb_lp.wake_us_last,
+		    (unsigned int)uwb_lp.wake_us_max, (unsigned long long)uwb_lp.asleep_ms,
+		    (long long)k_uptime_get());
+#if defined(CONFIG_TWR_LP_ANCHOR_SYNC)
+	/* @L async <windows> <polls> <syncs> <lease_exp> <drift_us_last> <drift_us_max> */
+	shell_print(sh, "@L async %u %u %u %u %d %u", (unsigned int)uwb_lp.windows,
+		    (unsigned int)uwb_lp.polls, (unsigned int)uwb_lp.syncs,
+		    (unsigned int)uwb_lp.lease_exp, (int)uwb_lp.drift_us_last,
+		    (unsigned int)uwb_lp.drift_us_max);
+#endif
+#if defined(CONFIG_TWR_LP_IDLE_SLEEP)
+	/* @L idle <listens> <heard> <wakes> <asleep_ms> <awake_ms> */
+	shell_print(sh, "@L idle %u %u %u %llu %llu", (unsigned int)uwb_lp.idle_listens,
+		    (unsigned int)uwb_lp.idle_heard, (unsigned int)uwb_lp.idle_wakes,
+		    (unsigned long long)uwb_lp.asleep_ms, (unsigned long long)uwb_lp.idle_awake_ms);
+#endif
+	return 0;
+}
+
+#if defined(CONFIG_TWR_LP_IDLE_SLEEP)
+/* `uwb idle off`: leave idle sleep at the next listen. */
+static int cmd_uwb_idle(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc != 2 || strcmp(argv[1], "off") != 0) {
+		shell_error(sh, "usage: uwb idle off");
+		return -EINVAL;
+	}
+	node_request_idle_exit();
+	shell_print(sh, "@L idle exit requested");
+	return 0;
 }
 #endif
 
-int main(void) {
-    printk("\nDWM1001 DS-TWR / %s\n", TWR_INITIATOR ? "INITIATOR" : "RESPONDER");
-    int rc = dw_port_init();
-    if (rc) { printk("Port initialization failed: %d\n", rc); return 0; }
-    uint32_t id = (uint32_t)dwt_readdevid();
-    printk("DW1000 ID: 0x%08x\n", (unsigned int)id);
-    if (id != 0xdeca0130U || dwt_initialise(DWT_LOADUCODE) != DWT_SUCCESS) {
-        printk("DW1000 initialization failed\n"); return 0;
-    }
-    dw_port_fast();
-    dwt_configure(&phy);
-    dwt_setsmarttxpower(1);
-    dwt_configuretxrf(&txrf);
-    dwt_setrxantennadelay(ANT_DELAY);
-    dwt_settxantennadelay(ANT_DELAY);
-    dwt_setpreambledetecttimeout(0);
-    dwt_setinterrupt(0xffffffffUL, 0);
-    printk("Ready: channel 5, PRF64, 6.8 Mbps; antenna delay uncalibrated\n");
-#if TWR_INITIATOR
-    uint8_t seq = 0;
-    while (1) {
-        rc = exchange(seq);
-        if (rc) { printk("seq=%u exchange failed: %d\n", seq, rc); }
-        else { printk("seq=%u final sent; distance is on responder\n", seq); }
-        recover();
-        seq++;
-        k_msleep(500);
-    }
-#else
-    while (1) {
-        rc = exchange();
-        if (rc && rc != -ETIMEDOUT) { printk("Exchange reset: %d\n", rc); }
-        recover();
-        k_msleep(1);
-    }
-#endif
-    return 0;
+/* `uwb sleeptest [cycles] [sleep_ms]`: DW1000 deep-sleep/wake self-test. */
+static int cmd_uwb_sleeptest(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t n = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 0) : 20U;
+	uint32_t ms = argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 0) : 90U;
+
+	if (!radio_ready) {
+		shell_error(sh, "DW1000 not initialised");
+		return -ENODEV;
+	}
+	if (n == 0 || n > 100000 || ms == 0 || ms > 60000) {
+		shell_error(sh, "usage: uwb sleeptest [cycles 1..100000] [sleep_ms 1..60000]");
+		return -EINVAL;
+	}
+	node_request_sleeptest(n, ms);
+	return 0;
 }
+#endif
+
+#if defined(CONFIG_TWR_GUIDE)
+/* `uwb guide <byte>`: render a guidance state on the LEDs by hand. Debug only:
+ * it has no timeout of its own, so the pattern stays lit until the next
+ * guidance byte or the end of a tracking session.
+ */
+static int cmd_uwb_guide(const struct shell *sh, size_t argc, char **argv)
+{
+	char *end;
+	unsigned long v = strtoul(argv[1], &end, 0);
+
+	if (*argv[1] == '\0' || *end != '\0' || v > 0xFF) {
+		shell_error(sh, "usage: uwb guide <0..255>");
+		return -EINVAL;
+	}
+	leds_set((uint8_t)v);
+	shell_print(sh, "@L guide %u", (unsigned int)v);
+	return 0;
+}
+#endif
+
+#if defined(CONFIG_TWR_GUIDE_PWM)
+/* `uwb bright [1..100]`: the guidance LEDs' peak brightness in percent, until
+ * the next reboot (CONFIG_TWR_GUIDE_BRIGHTNESS at boot). No argument: show it.
+ */
+static int cmd_uwb_bright(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc > 1) {
+		char *end;
+		unsigned long v = strtoul(argv[1], &end, 10);
+
+		if (*argv[1] == '\0' || *end != '\0' || v < 1 || v > 100) {
+			shell_error(sh, "usage: uwb bright [1..100]");
+			return -EINVAL;
+		}
+		leds_set_brightness((uint8_t)v);
+	}
+	shell_print(sh, "@L bright %u", (unsigned int)leds_brightness());
+	return 0;
+}
+#endif
+
+SHELL_STATIC_SUBCMD_SET_CREATE(uwb_cmds,
+	SHELL_CMD_ARG(id, NULL, "Print this board's @I identity line", cmd_uwb_id, 1, 0),
+#if defined(CONFIG_TWR_GUIDE)
+	SHELL_CMD_ARG(guide, NULL, "<byte>: debug only, show an LED state (no dark timeout)", cmd_uwb_guide, 2, 0),
+#endif
+#if defined(CONFIG_TWR_GUIDE_PWM)
+	SHELL_CMD_ARG(bright, NULL, "[1..100]: guidance LED peak brightness in percent", cmd_uwb_bright, 1, 1),
+#endif
+#if defined(CONFIG_TWR_LP_DW_SLEEP)
+	SHELL_CMD_ARG(lp, NULL, "Low-power counters (@L lp ...)", cmd_uwb_lp, 1, 0),
+	SHELL_CMD_ARG(sleeptest, NULL, "[cycles] [sleep_ms]: DW1000 deep-sleep self-test",
+		      cmd_uwb_sleeptest, 1, 2),
+#endif
+#if defined(CONFIG_TWR_LP_IDLE_SLEEP)
+	SHELL_CMD_ARG(idle, NULL, "off: leave idle sleep at the next listen", cmd_uwb_idle, 2, 0),
+#endif
+	SHELL_SUBCMD_SET_END);
+SHELL_CMD_REGISTER(uwb, &uwb_cmds, "UWB commands", NULL);
+#endif

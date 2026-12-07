@@ -1,9 +1,0 @@
-/* Course-required power status. Values: 0 unknown, 1 external, 2 battery. */
-MEMFAULT_METRICS_KEY_DEFINE_WITH_RANGE(power_source,
-				       kMemfaultMetricType_Unsigned, 0, 2)
-
-/* Product-critical tracking health. */
-MEMFAULT_METRICS_KEY_DEFINE_WITH_RANGE(tracking_active,
-				       kMemfaultMetricType_Unsigned, 0, 1)
-MEMFAULT_METRICS_KEY_DEFINE(uwb_range_samples, kMemfaultMetricType_Unsigned)
-MEMFAULT_METRICS_KEY_DEFINE(last_uwb_range_mm, kMemfaultMetricType_Signed)

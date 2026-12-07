@@ -1,6 +1,7 @@
 # Zephyr / nRF Connect SDK build directories (both ranging roles)
 /build/
 /build_*/
+/b_*/
 /build-*/
 
 # CMake and Ninja output from in-source builds
@@ -27,3 +28,6 @@ __pycache__/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Labelled OTA images and symbol files collected by tools/build_twr.cmd
+/dist/

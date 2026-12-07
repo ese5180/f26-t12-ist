@@ -1,4 +1,0 @@
-&ieee802154 {
-    status = "disabled";
-    spi-max-frequency = <2000000>;
-};

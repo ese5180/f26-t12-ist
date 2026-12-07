@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="780" viewBox="0 0 1440 780" font-family="Arial, Helvetica, sans-serif">
+  <rect width="1440" height="780" fill="#ffffff"/>
+  <text x="720" y="38" text-anchor="middle" font-size="26" font-weight="bold">DWM1001-DEV: Saleae and PPK2 connection points</text>
+  <text x="720" y="64" text-anchor="middle" font-size="15" fill="#555">Drawn from the DWM1001-DEV schematic (datasheet v1.4, p.14). Header pin 1 is the square pad, so check it on the board.</text>
+
+  <!-- J7 -->
+  <text x="60" y="110" font-size="20" font-weight="bold">J7: module GPIO header (2×4, 0.1", marked DNF: may be bare pads)</text>
+  <g font-size="15">
+    <rect x="540" y="125" width="140" height="210" rx="6" fill="#fff8d6" stroke="#7a1f1f" stroke-width="3"/>
+    <!-- rows: y = 150, 200, 250, 300 -->
+    <g>
+      <circle cx="580" cy="150" r="13" fill="#ddd" stroke="#333"/><text x="580" y="155" text-anchor="middle">1</text>
+      <circle cx="640" cy="150" r="13" fill="#ddd" stroke="#333"/><text x="640" y="155" text-anchor="middle">2</text>
+      <circle cx="580" cy="200" r="13" fill="#ddd" stroke="#333"/><text x="580" y="205" text-anchor="middle">3</text>
+      <circle cx="640" cy="200" r="13" fill="#ffb347" stroke="#333"/><text x="640" y="205" text-anchor="middle">4</text>
+      <circle cx="580" cy="250" r="13" fill="#7fd27f" stroke="#333"/><text x="580" y="255" text-anchor="middle">5</text>
+      <circle cx="640" cy="250" r="13" fill="#7fd27f" stroke="#333"/><text x="640" y="255" text-anchor="middle">6</text>
+      <circle cx="580" cy="300" r="13" fill="#ffb347" stroke="#333"/><text x="580" y="305" text-anchor="middle">7</text>
+      <circle cx="640" cy="300" r="13" fill="#ffb347" stroke="#333"/><text x="640" y="305" text-anchor="middle">8</text>
+    </g>
+    <!-- left labels -->
+    <text x="525" y="155" text-anchor="end" fill="#777">M_PIN21 · GPIO_1 (P0.01), unused</text>
+    <text x="525" y="205" text-anchor="end" fill="#777">M_PIN6 · GPIO_12 (P0.12), spare</text>
+    <text x="525" y="255" text-anchor="end" font-weight="bold" fill="#1b7a1b">Saleae CH0 ← I2C SDA (P0.29) · M_PIN14</text>
+    <text x="525" y="305" text-anchor="end" font-weight="bold" fill="#c05f00">Saleae CH3 ← "moving" marker (P0.23) · M_PIN16</text>
+    <!-- right labels -->
+    <text x="695" y="155" fill="#777">M_PIN22 · GPIO_0 (P0.00), unused</text>
+    <text x="695" y="205" font-weight="bold" fill="#c05f00">M_PIN13 · P0.27 → Saleae CH2 ← interrupt marker</text>
+    <text x="695" y="255" font-weight="bold" fill="#1b7a1b">M_PIN15 · I2C SCL (P0.28) → Saleae CH1</text>
+    <text x="695" y="305" font-weight="bold" fill="#c05f00">M_PIN17 · P0.13 → Saleae CH4 and PPK2 D0 ← DW1000-awake marker</text>
+  </g>
+  <text x="60" y="365" font-size="14" fill="#555">The LIS2DH12 INT1 line (P0.25) is inside the module and cannot be probed. The firmware copies it to the CH2 marker in its interrupt handler.</text>
+  <text x="60" y="385" font-size="14" fill="#555">The markers (orange) are pins the Part 1/2 firmware will drive. They are not in the firmware yet.</text>
+
+  <!-- J10 -->
+  <text x="60" y="430" font-size="20" font-weight="bold">J10: Raspberry Pi header (ground only)</text>
+  <g font-size="15">
+    <rect x="60" y="445" width="640" height="110" rx="6" fill="#f4f8ff" stroke="#1a4fd6" stroke-width="2"/>
+    <text x="80" y="475"><tspan font-weight="bold" fill="#1a4fd6">Pin 9 = GND</tspan>  → Saleae GND and PPK2 GND (6, 14, 20, 25 are GND too)</text>
+    <text x="80" y="503" fill="#c00000" font-weight="bold">Do NOT use pins 3/5 (SDA_RPI / SCL_RPI) for the accelerometer:</text>
+    <text x="80" y="525" fill="#c00000">they are module pins 23/25 (P0.15 / P0.08), not the LIS2DH12 bus.</text>
+    <text x="80" y="546" fill="#555">Pins 2/4 are the 5 V input from a Raspberry Pi. Leave them unconnected.</text>
+  </g>
+
+  <!-- PPK2 -->
+  <text x="760" y="430" font-size="20" font-weight="bold">J4 / J2: module current (PPK2)</text>
+  <g font-size="15">
+    <line x1="780" y1="500" x2="880" y2="500" stroke="#7a1f1f" stroke-width="4"/>
+    <text x="780" y="478" fill="#7a1f1f" font-weight="bold">3V4 rail (board regulator)</text>
+    <ellipse cx="920" cy="500" rx="30" ry="18" fill="#d9c6f0" stroke="#6a2bb0" stroke-width="3"/>
+    <text x="920" y="505" text-anchor="middle" font-weight="bold">J4</text>
+    <line x1="960" y1="500" x2="1080" y2="500" stroke="#7a1f1f" stroke-width="4"/>
+    <text x="1085" y="505" font-weight="bold" fill="#7a1f1f">module VCC (pin 12)</text>
+    <rect x="880" y="545" width="80" height="40" fill="#d9c6f0" stroke="#6a2bb0" stroke-width="3"/>
+    <text x="920" y="571" text-anchor="middle" font-weight="bold">J2</text>
+    <line x1="895" y1="500" x2="895" y2="545" stroke="#333" stroke-width="2"/>
+    <line x1="945" y1="500" x2="945" y2="545" stroke="#333" stroke-width="2"/>
+    <text x="880" y="605">pin 2</text><text x="935" y="605">pin 1</text>
+    <text x="760" y="630" font-weight="bold" fill="#6a2bb0">Ampere-meter mode (recommended):</text>
+    <text x="760" y="652">open solder bridge J4 · PPK2 VIN → J2 pin 2 (3V4) · VOUT → J2 pin 1 (module)</text>
+    <text x="760" y="674">PPK2 GND → J10 pin 9 · board stays on USB (console + J-Link)</text>
+    <text x="760" y="696">Logic port: D0 ← J7 pin 8 · VCC ref → 3V4 · GND → GND</text>
+    <text x="760" y="722" fill="#555">Fit a 2-pin header on J2 and a jumper shunt when not measuring,</text><text x="760" y="742" fill="#555">so the board works without the PPK2.</text>
+  </g>
+
+  <!-- legend -->
+  <g font-size="14">
+    <circle cx="70" cy="615" r="9" fill="#7fd27f" stroke="#333"/><text x="88" y="620">I2C to the LIS2DH12 (Saleae CH0/CH1)</text>
+    <circle cx="70" cy="642" r="9" fill="#ffb347" stroke="#333"/><text x="88" y="647">firmware marker GPIOs (Saleae CH2-CH4, PPK2 D0)</text>
+    <rect x="61" y="660" width="18" height="16" fill="#d9c6f0" stroke="#6a2bb0"/><text x="88" y="673">current-measurement points</text>
+    <text x="60" y="705" fill="#555">Saleae threshold: 3.3 V. Logic level is 3.4 V (3V4 rail).</text>
+  </g>
+</svg>

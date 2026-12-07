@@ -4,21 +4,25 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+/*
+ * overAir: the small app flashed by cable together with MCUboot. It starts
+ * the fleet layer (Bluetooth SMP for OTA, Memfault, MDS diagnostics relay)
+ * and blinks the LED chosen by its version, so the next image can arrive
+ * over the air and a successful update is visible without a serial port.
+ */
 
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/app_version.h>
 
-#define LOG_LEVEL LOG_LEVEL_DBG
 #include <zephyr/logging/log.h>
-LOG_MODULE_REGISTER(smp_sample);
+LOG_MODULE_REGISTER(overair);
 
-#include "common.h"
 #include "fleet_management.h"
 
-/* The minor version picks which of the four DK LEDs blinks, so a
- * successful update is visible without a serial terminal:
- * 1.0.0 -> LED1, 1.1.0 -> LED2, 1.2.0 -> LED3, 1.3.0 -> LED4.
+/* The minor version picks which DWM1001-DEV LED blinks:
+ * 1.0.0 -> LED1 red (P0.14), 1.1.0 -> LED2 green (P0.30),
+ * 1.2.0 -> LED3 red (P0.22), 1.3.0 -> LED4 blue (P0.31).
  */
 static const struct gpio_dt_spec leds[] = {
 	GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios),
@@ -27,9 +31,22 @@ static const struct gpio_dt_spec leds[] = {
 	GPIO_DT_SPEC_GET(DT_ALIAS(led3), gpios),
 };
 
+#ifdef FLEET_ENABLED
+#define OVERAIR_SOFTWARE_TYPE FLEET_SOFTWARE_TYPE
+#else
+#define OVERAIR_SOFTWARE_TYPE "none (built with -DFLEET=OFF)"
+#endif
+
 int main(void)
 {
 	const struct gpio_dt_spec *led = &leds[APP_VERSION_MINOR % ARRAY_SIZE(leds)];
+
+	/* Bring up OTA first, before anything that might fail, so the board
+	 * always stays updatable over Bluetooth.
+	 */
+	fleet_set_power_source(FLEET_POWER_EXTERNAL);
+	fleet_set_tracking_active(false);
+	fleet_bt_start();
 
 	if (!gpio_is_ready_dt(led) ||
 	    gpio_pin_configure_dt(led, GPIO_OUTPUT_INACTIVE) < 0) {
@@ -37,27 +54,16 @@ int main(void)
 		led = NULL;
 	}
 
-	/* The demo board is USB powered. Product firmware can switch this to
-	 * battery power when its power-source detector says external power is
-	 * absent.
-	 */
-	fleet_set_power_source(FLEET_POWER_EXTERNAL);
-	fleet_set_tracking_active(false);
-
-#ifdef CONFIG_MCUMGR_TRANSPORT_BT
-	start_smp_bluetooth_adverts();
-#endif
-
-	/* printk is used rather than LOG_INF because the nRF52832 board
-	 * config limits logging to warnings to save flash. Using __TIME__
-	 * ensures that a new binary is built on every compile, which is
-	 * convenient when testing firmware upgrade.
+	/* printk is used rather than LOG_INF because the fleet layer limits
+	 * logging to warnings to save flash. __TIME__ makes every compile a
+	 * new binary, which is convenient when testing firmware upgrade.
 	 */
 	printk("*** overAir firmware v" APP_VERSION_STRING " (LED%d), built "
 	       __DATE__ " " __TIME__ " ***\n",
 	       (int)(APP_VERSION_MINOR % ARRAY_SIZE(leds)) + 1);
+	printk("software type: " OVERAIR_SOFTWARE_TYPE "\n");
 
-	/* The system work queue handles all incoming mcumgr requests.  Let the
+	/* The system work queue handles all incoming mcumgr requests. Let the
 	 * main thread blink the version LED while the mcumgr server runs.
 	 */
 	while (1) {

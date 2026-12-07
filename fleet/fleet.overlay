@@ -1,0 +1,11 @@
+/* Board-independent part of the fleet devicetree. The board layer
+ * (boards/<board>.overlay, applied first by fleet.cmake) defines the two
+ * partitions; this file only points the Memfault coredump and Zephyr
+ * settings chosen nodes at them.
+ */
+/ {
+	chosen {
+		nordic,memfault-coredump-partition = &memfault_coredump_partition;
+		zephyr,settings-partition = &settings_partition;
+	};
+};
