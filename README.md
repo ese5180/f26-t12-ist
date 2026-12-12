@@ -13,6 +13,8 @@
 
 **GitHub Repository URL: https://github.com/ese5180/Team_XII**
 
+**GitHub Pages URL: https://ese5180.github.io/f26-t12-ist/**
+
 ## Concept Development
 
 ### Product Function
