@@ -122,7 +122,7 @@ I think the biggest change we would make would be to re-target the automated fol
 
 ### Video intro to our project
 
-
+[Link to demonstration of our project working](https://drive.google.com/file/d/1XCdCrS766E07myB76WUH7N5G3zLnbCaI/view?usp=sharing)
 
 ### AI Disclosure: How did you leverage AI throughout this project?
 
