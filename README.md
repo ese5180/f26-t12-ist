@@ -19,11 +19,11 @@
 
 ### Product Function
 
-Our product will provide a way to track performers, props, set pieces, and other items on a stage, and utilize that information for various purposes. Some planned integrations:
+Our product, Invisible Cue, will provide a way for stage crew in a theater to accurately position sets and props on a stage without the need for brightly visible spike tape. We use Ultra Wideband positioning to save and recall locations so that the items can be positioned the same way every time.
 
+In addition, we also will include APIs for OSC, PSN, Art-Net, and sACN to be able to interface with any modern lighting/sound console so that our product can be used for any kind of automation that you could think of, including:
 - Automated Follow Spotlight
 - Long-distance directional microphones
-- A system to help stage crew ensure that set pieces are in the correct position
 
 ### Target Market & Demographics
 
@@ -40,15 +40,20 @@ We have communicated with:
 - Kyle Amick, Director of Production, Temple University School of Theater, Film and Media Arts
 - Megan Lampron, Assistant Production Manager, Walnut Street Theater
 
-### System-Level Diagrams
+### System-Level Diagram
 
-![1790560825286](image/README/1790560825286.png)
+![alt text](image/diagram_final.png)
+
+### Pricing
+
+- $1000: Starter kit including 1x Hub, 3x Anchors, and 4x Tags
+- $300:  Expansion kit including 2x additional tags
+- $8 / day: Access to additional lighting and sound automation interfaces
 
 ### Security Requirements Specification
 
-
 | ID     | Requirement                                                               |
-| -------- | --------------------------------------------------------------------------- |
+| ------ | ------------------------------------------------------------------------- |
 | SEC-01 | User data shall not be easily tracked from transactions.                  |
 | SEC-02 | User identifiable data collect shall not be tampered with or intercepted. |
 | SEC-03 | Messages from tampered systems shall be ignored.                          |
