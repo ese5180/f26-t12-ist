@@ -4,8 +4,9 @@
 
 **Team Name: \#XII**
 
+
 | Team Member Name | Email Address                 |
-| ---------------- | ----------------------------- |
+| ------------------ | ------------------------------- |
 | Ben Sirota       | sirotab@engineering.upenn.edu |
 | Alexander Yu     | ayu2126@engineering.upenn.edu |
 | Bowen Wang       | wangbw@engineering.upenn.edu  |
@@ -43,8 +44,9 @@ We have communicated with:
 
 ### Security Requirements Specification
 
+
 | ID     | Requirement                                                               |
-| ------ | ------------------------------------------------------------------------- |
+| -------- | --------------------------------------------------------------------------- |
 | SEC-01 | User data shall not be easily tracked from transactions.                  |
 | SEC-02 | User identifiable data collect shall not be tampered with or intercepted. |
 | SEC-03 | Messages from tampered systems shall be ignored.                          |
@@ -52,8 +54,9 @@ We have communicated with:
 
 ### Hardware Requirements Specification
 
+
 | ID     | Requirement                                                                                                                                                |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | HRS-01 | Any wireless link should operate in an environment heavily congested by cell phones (Avoid WiFi, Bluetooth, and cellular bands).                           |
 | HRS-02 | Any wireless link should not transmit on any frequencies commonly used by wireless microphones, such as 470-608 MHz, 614-616 MHz, and 653-657 MHz.         |
 | HRS-03 | The tracking hardware shall support simultaneous operation of at least four uniquely identified mobile tags throughout the defined 15 m by 15 m test area. |
@@ -64,8 +67,9 @@ We have communicated with:
 
 ### Software Requirements Specification
 
+
 | ID     | Requirement                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | SRS-01 | The local application shall publish at least 10 distinct position updates per second per tag, including device ID, measurement timestamp, and stage coordinates. Exception (MOT-09): while the hub's motion gating is on, a still tag may report once per second, returning to 10 per second within one second of moving.                                                                                      |
 | SRS-02 | The operator interface shall display each tag's assigned label and current position on a calibrated stage map.                                                                                                                                                                                                                                                                                                 |
 | SRS-03 | The application shall mark a tag's position as stale within 100 ms after its measurement age exceeds 500 ms and exclude stale positions from any automated-control output. Exception (MOT-09): while the hub's motion gating is on and the tag's last report flags it as still, the limit is the still polling period plus 500 ms (1.5 s by default); a motion report from the tag ends the exception at once. |
@@ -105,7 +109,8 @@ The Test and Confirm mechanism allows the device to temporarily boot the new fir
 
 <<<<<<< HEAD
 (3.11.3) Submit a PDF of your current GitHub README to Gradescope
-=======
+=================================================================
+
 ## 3.7 Closing the Loop: HIL Testing + AI
 
 ### Why this feature
@@ -201,8 +206,9 @@ We have communicated with:
 
 ### Security Requirements Specification
 
+
 | ID     | Requirement                                                               |
-| ------ | ------------------------------------------------------------------------- |
+| -------- | --------------------------------------------------------------------------- |
 | SEC-01 | User data shall not be easily tracked from transactions.                  |
 | SEC-02 | User identifiable data collect shall not be tampered with or intercepted. |
 | SEC-03 | Messages from tampered systems shall be ignored.                          |
@@ -210,8 +216,9 @@ We have communicated with:
 
 ### Hardware Requirements Specification
 
+
 | ID     | Requirement                                                                                                                                                |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | HRS-01 | Any wireless link should operate in an environment heavily congested by cell phones (Avoid WiFi, Bluetooth, and cellular bands).                           |
 | HRS-02 | Any wireless link should not transmit on any frequencies commonly used by wireless microphones, such as 470-608 MHz, 614-616 MHz, and 653-657 MHz.         |
 | HRS-03 | The tracking hardware shall support simultaneous operation of at least four uniquely identified mobile tags throughout the defined 15 m by 15 m test area. |
@@ -222,8 +229,9 @@ We have communicated with:
 
 ### Software Requirements Specification
 
+
 | ID     | Requirement                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | SRS-01 | The local application shall publish at least 10 distinct position updates per second per tag, including device ID, measurement timestamp, and stage coordinates. Exception (MOT-09): while the hub's motion gating is on, a still tag may report once per second, returning to 10 per second within one second of moving.                                                                                      |
 | SRS-02 | The operator interface shall display each tag's assigned label and current position on a calibrated stage map.                                                                                                                                                                                                                                                                                                 |
 | SRS-03 | The application shall mark a tag's position as stale within 100 ms after its measurement age exceeds 500 ms and exclude stale positions from any automated-control output. Exception (MOT-09): while the hub's motion gating is on and the tag's last report flags it as still, the limit is the still polling period plus 500 ms (1.5 s by default); a motion report from the tag ends the exception at once. |
@@ -233,17 +241,110 @@ We have communicated with:
 
 (3.8.2) Create a rough power budget for your end device.
 
-[https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
+[https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
 
 (3.8.3) Create a detailed Bill of Materials for the physical elements of your product.
 
-[https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
+[https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
 
 (3.8.4) Estimate the software costs of operation in your product.
 
-[https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
+[https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
 
 (3.8.5) Complete your product’s financial model, including a pricing strategy and sale price.
 
-[https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
+[https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid#gid=2020998309](https://docs.google.com/spreadsheets/d/1q_c8UjJ-GOsbpDtIWRV2_fU-aJskCVIiGIXV05UGJcc/edit?gid=2020998309#gid=2020998309)
+
 >>>>>>> PC-host-GUI-application
+>>>>>>>
+>>>>>>
+>>>>>
+>>>>
+>>>
+>>
+
+3.13 Final Report (Website)
+It’s time for a retrospective (sometimes called a post-mortem). Reflect on and respond to the following questions
+to gain a deeper understanding of your successes and failures.
+(3.13.1) Create a website & list your GitHub Website URL
+(3.13.2) SRS Validation:
+
+
+| ID     | Requirement                                                                                                                                                                                                                                                                                                                                                                                                    |  |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -- |
+| SRS-01 | The local application shall publish at least 10 distinct position updates per second per tag, including device ID, measurement timestamp, and stage coordinates. Exception (MOT-09): while the hub's motion gating is on, a still tag may report once per second, returning to 10 per second within one second of moving.                                                                                      |  |
+| SRS-02 | The operator interface shall display each tag's assigned label and current position on a calibrated stage map.                                                                                                                                                                                                                                                                                                 |  |
+| SRS-03 | The application shall mark a tag's position as stale within 100 ms after its measurement age exceeds 500 ms and exclude stale positions from any automated-control output. Exception (MOT-09): while the hub's motion gating is on and the tag's last report flags it as still, the limit is the still polling period plus 500 ms (1.5 s by default); a motion report from the tag ends the exception at once. |  |
+| SRS-04 | The system shall report each embedded device's ID, firmware version, and uptime to the selected device-management platform at least once every 60 seconds while internet access is available, without requiring internet access for local tracking.                                                                                                                                                            |  |
+
+● Based on your quantified system performance, comment on how you achieved or fell short of your
+expected software requirements.
+● Validate at least three software requirements, showing how you tested and your proof of work (videos,
+images, logic analyzer/oscilloscope captures, etc.).
+
+### (3.13.3) HRS Validation
+
+
+| ID     | Requirement                                                                                                                                                |  |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | -- |
+| HRS-01 | Any wireless link should operate in an environment heavily congested by cell phones (Avoid WiFi, Bluetooth, and cellular bands).                           |  |
+| HRS-02 | Any wireless link should not transmit on any frequencies commonly used by wireless microphones, such as 470-608 MHz, 614-616 MHz, and 653-657 MHz.         |  |
+| HRS-03 | The tracking hardware shall support simultaneous operation of at least four uniquely identified mobile tags throughout the defined 15 m by 15 m test area. |  |
+| HRS-04 | The installed tracking system shall achieve horizontal position error of at most 1 ft for at least 95% of samples.                                         |  |
+| HRS-05 | Each mobile tag shall operate for at least four hours on one battery set or charge.                                                                        |  |
+| HRS-06 | The system shall work in a dark/blackout environment.                                                                                                      |  |
+| HRS-07 | Any external on-the-fly control should follow the DMX512 specification.                                                                                    |  |
+
+● Based on your quantified system performance, comment on how you achieved or fell short of your
+expected hardware requirements.
+● Validate at least three hardware requirements, showing how you tested and your proof of work (videos,
+images, logic analyzer/oscilloscope captures, etc.).
+(3.13.4) What parts of your project would you consider a success? Why?
+(3.13.5) What parts of your project didn’t go well? Why?
+(3.13.6) If you had to do it again, how might you change your development approach given the finite time and
+money resources?
+(3.13.7) Would you change your system design after this development cycle? For example:
+● Was your wireless communication protocol the correct choice?
+● Would other sensors or actuators work better?
+● Did your target market want something different?
+27
+
+In addition to these questions, include evidence of your product working.
+(3.13.8) Images of your final product hardware implementation
+
+<p align="center">
+  <img src="image/README/1797076796424.jpg" width="45%">
+  <img src="image/README/1797077232711.jpg" width="45%">
+</p>
+
+<p align="center">
+  <img src="image/README/1797077285375.jpg" width="45%">
+  <img src="image/README/1797076807958.jpg" width="45%">
+</p>
+
+<p align="center">
+  <img src="image/README/1797076850130.jpg" width="45%">
+  <img src="image/README/1797076853726.jpg" width="45%">
+</p>
+
+<p align="center">
+  <img src="image/README/1797076893151.jpg" width="45%">
+  <img src="image/README/1797076984981.jpg" width="45%">
+</p>
+
+<p align="center">
+  <img src="image/README/1797076954870.jpg" width="45%">
+  <img src="image/README/1797076970301.jpg" width="45%">
+</p>
+
+● Remember, we have a light box in the Detkin Lab for taking nicer photos with good lighting.
+● You might not want a sterile environment for these photos - consider taking the photos where your
+device would be operating!
+(3.13.9) A <=5 minute video demonstrating:
+● A brief introduction to your product
+● Your product’s hardware is operating as designed (sensors collect data, actuators perform operations,
+algorithms manipulate data, etc.)
+● Memfault and/or AWS IoT integration features for device management and data collection
+● And… anything else you think is critical!
+(3.13.10) Ensure your source code for all firmware and software is uploaded into this repository.
+(3.13.11) AI Disclosure: How did you leverage AI throughout this project?
