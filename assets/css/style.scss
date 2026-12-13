@@ -1,0 +1,29 @@
+---
+---
+
+@import "jekyll-theme-time-machine";
+
+.wrapper {
+    width: 90%;
+    max-width: 1200px;
+    margin: 0 auto;
+}
+
+.markdown-body table {
+    width: 100%;
+    margin-left: 0;
+    margin-right: 0;
+}
+
+.markdown-body td:first-child,
+.markdown-body th:first-child {
+    width: auto;
+}
+
+.current-section {
+    width: 90%;
+    max-width: 1200px;
+    margin-left: 0;
+    transform: translateX(-50%);
+    box-sizing: border-box;
+}
